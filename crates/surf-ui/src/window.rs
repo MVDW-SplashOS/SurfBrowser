@@ -537,10 +537,25 @@ pub fn style_private_windows() {
     tab_groups::style();
 }
 
-/// What the free space above the tab strip stands for.
+/// What the free space around the tabs stands for.
 enum Edge {
     Tab(gtk::Widget, adw::TabPage),
     NewTab,
+}
+
+/// How far beside a tab its free space reaches: over the gap to the
+/// window's edge and between tabs, not into the space to drag the window by.
+const EDGE_REACH: f64 = 16.0;
+
+/// Which of the spans (from, to) holds `x`, or is nearest within
+/// [`EDGE_REACH`].
+fn nearest_span(x: f64, spans: impl Iterator<Item = (f64, f64)>) -> Option<usize> {
+    spans
+        .map(|(from, to)| (from - x).max(x - to).max(0.0))
+        .enumerate()
+        .filter(|(_, distance)| *distance <= EDGE_REACH)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 /// The bar's tabs (AdwTab is private, but has a "page").
@@ -1435,13 +1450,13 @@ impl Inner {
         card.hover(&self.tab_bar, tab, page, view.as_ref());
     }
 
-    /// What the free space above the tab strip at `x`, `y` (window
-    /// coordinates) stands for: the tab or new-tab button below it. None
-    /// where a tab or button is itself under the pointer.
+    /// What the free space around the tabs at `x`, `y` (window coordinates)
+    /// stands for: the tab or new-tab button below it, or the nearest one
+    /// beside it. None where a tab or button is itself under the pointer.
     fn edge_target(&self, x: f64, y: f64) -> Option<Edge> {
         let window = self.window.upcast_ref::<gtk::Widget>();
         let bar = self.tab_bar.compute_bounds(window)?;
-        if y >= bar.y() as f64 {
+        if y >= (bar.y() + bar.height()) as f64 {
             return None;
         }
         let mut picked = window.pick(x, y, gtk::PickFlags::DEFAULT);
@@ -1451,17 +1466,19 @@ impl Inner {
             }
             picked = w.parent();
         }
-        let above = |w: &gtk::Widget| {
-            w.is_mapped()
-                && w.compute_bounds(window).is_some_and(|b| {
-                    let (bx, by) = (b.x() as f64, b.y() as f64);
-                    x >= bx && x < bx + b.width() as f64 && y < by
-                })
+        let (left, right) = (bar.x() as f64, (bar.x() + bar.width()) as f64);
+        // (with many tabs, the scrolled-off part of one is not there)
+        let span = |w: &gtk::Widget, clip: bool| {
+            let b = w.compute_bounds(window).filter(|_| w.is_mapped())?;
+            let (from, to) = (b.x() as f64, (b.x() + b.width()) as f64);
+            let (from, to) = if clip { (from.max(left), to.min(right)) } else { (from, to) };
+            (from < to).then_some((from, to))
         };
-        if let Some((tab, page)) = tabs_in(&self.tab_bar).into_iter().find(|(t, _)| above(t)) {
-            return Some(Edge::Tab(tab, page));
-        }
-        above(self.new_tab_button.upcast_ref()).then_some(Edge::NewTab)
+        let tabs = tabs_in(&self.tab_bar).into_iter().filter_map(|(t, p)| Some((span(&t, true)?, Edge::Tab(t, p))));
+        let new_tab = span(self.new_tab_button.upcast_ref(), false).map(|s| (s, Edge::NewTab));
+        let targets: Vec<_> = tabs.chain(new_tab).collect();
+        let at = nearest_span(x, targets.iter().map(|(s, _)| *s))?;
+        targets.into_iter().nth(at).map(|(_, edge)| edge)
     }
 
     /// Shows or hides the bars above the page for a video's fullscreen, at
@@ -1480,9 +1497,9 @@ impl Inner {
         }
     }
 
-    /// The free space above a tab (or the new-tab button) acts as part of
-    /// it: with the window maximized or fullscreen, a flick to the screen's
-    /// top edge lands there. Hovering there lights the tab and shows its
+    /// The free space above and beside a tab (or the new-tab button) acts as
+    /// part of it: with the window maximized or fullscreen, a flick to the
+    /// screen's top edge or corner lands there. Hovering there lights the tab and shows its
     /// card; a click picks it. The tabs look as before.
     fn connect_edge_clicks(self: &Rc<Self>, card: HoverCard) {
         let gesture = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -2986,5 +3003,22 @@ impl DraggedTab {
 
     fn page(&self) -> Option<adw::TabPage> {
         self.imp().page.borrow().clone()
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    #[test]
+    fn the_nearest_tab_takes_the_gap() {
+        let nearest = |x| super::nearest_span(x, [(11.0, 219.0), (225.0, 433.0), (439.0, 473.0)].into_iter());
+        // the screen's corner
+        assert_eq!(nearest(0.0), Some(0));
+        assert_eq!(nearest(100.0), Some(0));
+        // between two tabs
+        assert_eq!(nearest(221.0), Some(0));
+        assert_eq!(nearest(223.5), Some(1));
+        // past the new-tab button: a little, then the window's
+        assert_eq!(nearest(480.0), Some(2));
+        assert_eq!(nearest(500.0), None);
     }
 }
