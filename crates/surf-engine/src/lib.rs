@@ -38,6 +38,7 @@ mod menu;
 mod page_frame;
 mod paywall;
 mod pip;
+mod print;
 mod prompts;
 mod pump;
 mod query;
@@ -64,6 +65,7 @@ pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
+pub use print::Paper;
 pub use prompts::{
     JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
     set_site_permission, site_permissions,
@@ -77,4 +79,4 @@ pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
     start as retry_tor, tor_status,
 };
-pub use webview::{WebView, connect_gpu_frames_failed};
+pub use webview::{HoldOpen, WebView, connect_gpu_frames_failed};

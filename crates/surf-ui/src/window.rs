@@ -101,7 +101,27 @@ struct Tab {
 /// Opens an empty window (of a session, at a size); its tab view.
 type WindowFactory = Rc<dyn Fn(Session, Option<(i32, i32)>) -> Option<adw::TabView>>;
 
+/// A closed tab, to open again.
+#[derive(Clone, Debug)]
+struct ClosedTab {
+    uri: String,
+    position: i32,
+    pinned: bool,
+    group: Option<GroupId>,
+}
+
+#[derive(Clone, Debug)]
+enum Closed {
+    Tab(ClosedTab),
+    /// All tabs of a window, and which was in front.
+    Window(Vec<ClosedTab>, usize),
+}
+
+const MAX_CLOSED: usize = 25;
+
 thread_local! {
+    /// What was closed in the normal windows, the last at the end.
+    static CLOSED: RefCell<Vec<Closed>> = const { RefCell::new(Vec::new()) };
     /// Every browser window, to find where a dragged tab came from.
     static ALL_WINDOWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
     /// Opens an empty window (private or not) for a tab dragged out.
@@ -133,6 +153,14 @@ pub(crate) struct Inner {
     side_panel: crate::side_panel::SidePanel,
     toolbar: adw::ToolbarView,
     layer: gtk::Overlay,
+    find: Rc<crate::find_bar::FindBar>,
+    /// Tabs the user closed whose pages are closing now.
+    user_closed: RefCell<Vec<WebView>>,
+    /// The tabs of this window while it closes.
+    closing_tabs: RefCell<(Vec<ClosedTab>, usize)>,
+    /// Closed tabs to reopen, the last at the end: a private window's
+    /// own, forgotten with it (the others share CLOSED).
+    closed: RefCell<Vec<Closed>>,
     entry: gtk::Entry,
     bookmarks_menu: gio::Menu,
     back: gtk::Button,
@@ -223,6 +251,7 @@ impl BrowserWindow {
         zoom.append_item(&zoom_item);
         menu.append_section(None, &zoom);
         let windows = gio::Menu::new();
+        windows.append(Some("Reopen Closed Tab"), Some("win.reopen-tab"));
         windows.append(Some("New Window"), Some("app.new-window"));
         windows.append(Some("New Private Window"), Some("app.new-private-window"));
         windows.append(Some("New Tor Window"), Some("app.new-tor-window"));
@@ -239,6 +268,8 @@ impl BrowserWindow {
         marks.append_submenu(Some("Bookmarks"), &bookmarks_menu);
         menu.append_section(None, &marks);
         let page = gio::Menu::new();
+        page.append(Some("Find in Page…"), Some("win.find"));
+        page.append(Some("Print…"), Some("win.print"));
         page.append(Some("Save Page…"), Some("win.save-page"));
         page.append(Some("History"), Some("win.history"));
         page.append(Some("Downloads"), Some("win.downloads"));
@@ -328,9 +359,12 @@ impl BrowserWindow {
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&nav);
         let side_panel = crate::side_panel::SidePanel::new();
+        let find = crate::find_bar::FindBar::new();
+        let pages = gtk::Overlay::builder().child(&tab_view).build();
+        pages.add_overlay(&find.root);
         let content = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .start_child(&tab_view)
+            .start_child(&pages)
             .end_child(&side_panel.root)
             .resize_start_child(true)
             .resize_end_child(false)
@@ -368,6 +402,10 @@ impl BrowserWindow {
             side_panel,
             toolbar: toolbar.clone(),
             layer,
+            find,
+            user_closed: RefCell::default(),
+            closing_tabs: RefCell::default(),
+            closed: RefCell::default(),
             nav: nav.clone(),
             menu_button: menu_button.clone(),
             entry,
@@ -622,6 +660,7 @@ pub fn style_private_windows() {
          tabbar tab { min-width: 200px; }
          popover.tab-hover-card > contents { padding: 0; }
          .tab-hover-picture { border-top: 1px solid alpha(currentColor, 0.1); }
+         .find-bar { margin: 6px 14px; padding: 4px; border-radius: 10px; background: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 5px alpha(black, 0.3); }
          .bookmarks-bar button, button.bookmark { font-weight: normal; }",
     );
     tab_groups::style();
@@ -864,6 +903,43 @@ impl Inner {
             with(|s| {
                 if let Some(page) = s.tab_view.selected_page() {
                     s.tab_view.close_page(&page);
+                }
+            }),
+        );
+        ui::action(app, w, "win", "reopen-tab", &["<Control><Shift>t"], with(|s| s.reopen_closed()));
+        ui::action(
+            app,
+            w,
+            "win",
+            "find",
+            &["<Control>f"],
+            with(|s| {
+                if let Some(v) = s.current() {
+                    s.find.open(&v);
+                }
+            }),
+        );
+        for (name, keys, forward) in
+            [("find-next", ["<Control>g", "F3"], true), ("find-previous", ["<Control><Shift>g", "<Shift>F3"], false)]
+        {
+            let this = Rc::downgrade(self);
+            ui::action(app, w, "win", name, &keys, move || {
+                if let Some(this) = this.upgrade()
+                    && let Some(v) = this.current()
+                {
+                    this.find.again(&v, forward);
+                }
+            });
+        }
+        ui::action(
+            app,
+            w,
+            "win",
+            "print",
+            &["<Control>p"],
+            with(|s| {
+                if let Some(v) = s.current() {
+                    crate::print::print(s.window.upcast_ref(), &v, "");
                 }
             }),
         );
@@ -1399,6 +1475,7 @@ impl Inner {
         let this = Rc::downgrade(self);
         self.tab_view.connect_selected_page_notify(move |_| {
             if let Some(this) = this.upgrade() {
+                this.find.hide(false);
                 // the page has the focus first, so the address bar shows
                 // its address
                 if let Some(view) = this.current() {
@@ -1420,6 +1497,7 @@ impl Inner {
                 // Finished in on_view_closed once CEF has closed the browser.
                 Some(view) => {
                     log::info!("{}: closing a tab ({})", this.log_name(), view.uri());
+                    this.user_closed.borrow_mut().push(view.clone());
                     view.close();
                     glib::Propagation::Stop
                 }
@@ -1436,7 +1514,11 @@ impl Inner {
             }
             this.closing.set(true);
             this.expand_all();
-            let pages: Vec<adw::TabPage> = this.tabs.borrow().iter().map(|t| t.page.clone()).collect();
+            let pages: Vec<adw::TabPage> = (0..this.tab_view.n_pages()).map(|i| this.tab_view.nth_page(i)).collect();
+            let front = this.tab_view.selected_page();
+            let kept: Vec<_> = pages.iter().filter_map(|p| Some((p, this.closed_tab(p)?))).collect();
+            let selected = kept.iter().position(|(p, _)| Some(*p) == front.as_ref()).unwrap_or(0);
+            *this.closing_tabs.borrow_mut() = (kept.into_iter().map(|(_, t)| t).collect(), selected);
             for page in pages {
                 this.tab_view.close_page(&page);
             }
@@ -1990,6 +2072,14 @@ impl Inner {
             }
         });
         let this = owner.clone();
+        view.connect_print_requested(move |view, html| {
+            if let Some(this) = this.borrow().upgrade() {
+                // the dialog is about the page in front
+                this.show_view(view);
+                crate::print::print(this.window.upcast_ref(), view, html);
+            }
+        });
+        let this = owner.clone();
         view.connect_show_requested(move |view| {
             if let Some(this) = this.borrow().upgrade() {
                 this.show_view(view);
@@ -2234,6 +2324,7 @@ impl Inner {
             }
             Command::SavePage => downloads::save_page(self.window.upcast_ref(), view),
             Command::BookmarkPage => self.bookmark_current(),
+            Command::Print => crate::print::print(self.window.upcast_ref(), view, ""),
             Command::Inspect(x, y) => {
                 let page = self.tabs.borrow().iter().find(|t| t.view == *view).map(|t| t.page.clone());
                 if let Some(page) = page {
@@ -2335,6 +2426,75 @@ impl Inner {
         }
     }
 
+    /// What to keep of a tab that closes; None: nothing worth reopening
+    /// (an empty tab, an extension's page or window).
+    fn closed_tab(&self, page: &adw::TabPage) -> Option<ClosedTab> {
+        let tabs = self.tabs.borrow();
+        let tab = tabs.iter().find(|t| &t.page == page)?;
+        let uri = tab.view.uri();
+        if self.popup.get() || uri.is_empty() || uri.starts_with("about:") || uri.starts_with("chrome-extension:") {
+            return None;
+        }
+        Some(ClosedTab {
+            uri,
+            position: self.tab_view.page_position(page).max(0),
+            pinned: page.is_pinned(),
+            group: tab.group,
+        })
+    }
+
+    /// The closed tabs this window can reopen.
+    fn with_closed<T>(&self, f: impl FnOnce(&mut Vec<Closed>) -> T) -> T {
+        if self.private { f(&mut self.closed.borrow_mut()) } else { CLOSED.with_borrow_mut(f) }
+    }
+
+    fn remember_closed(&self, closed: Closed) {
+        self.with_closed(|l| {
+            l.push(closed);
+            if l.len() > MAX_CLOSED {
+                l.remove(0);
+            }
+        });
+    }
+
+    /// Ctrl+Shift+T: the tab (or window) closed last, where it was.
+    fn reopen_closed(self: &Rc<Self>) {
+        match self.with_closed(Vec::pop) {
+            None => {}
+            Some(Closed::Tab(tab)) => {
+                let id = self.reopen(&tab, true);
+                // a group that is still there takes it back
+                if let Some(group) = tab.group.filter(|g| self.groups.borrow().iter().any(|x| x.id == *g)) {
+                    self.set_group(&self.page_of(id), Some(group));
+                }
+            }
+            Some(Closed::Window(tabs, selected)) => {
+                let Some(factory) = EMPTY_WINDOW.with_borrow(Clone::clone) else { return };
+                let Some(view) = factory(self.session, None) else { return };
+                let window =
+                    ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| w.tab_view == view));
+                let Some(window) = window else { return };
+                for (i, tab) in tabs.iter().enumerate() {
+                    window.reopen(tab, i == selected);
+                }
+                window.window.present();
+            }
+        }
+    }
+
+    fn reopen(self: &Rc<Self>, tab: &ClosedTab, select: bool) -> TabId {
+        let id = self.add_tab(&tab.uri, select);
+        let page = self.page_of(id);
+        if tab.pinned {
+            self.tab_view.set_page_pinned(&page, true);
+        }
+        // pinned tabs stay before the others
+        let (pinned, all) = (self.tab_view.n_pinned_pages(), self.tab_view.n_pages());
+        let (first, last) = if tab.pinned { (0, pinned - 1) } else { (pinned, all - 1) };
+        self.move_page(&page, tab.position.clamp(first, last));
+        id
+    }
+
     fn on_view_closed(self: &Rc<Self>, view: &WebView) {
         log::info!("{}: a tab's page closed ({})", self.log_name(), view.uri());
         // closed while in Picture-in-Picture: its window goes too
@@ -2342,6 +2502,19 @@ impl Inner {
             self.pips.borrow().iter().filter(|(v, _)| v == view).map(|(_, w)| w.clone()).collect();
         for pip in pips {
             pip.close();
+        }
+        let by_user = {
+            let mut closed = self.user_closed.borrow_mut();
+            let before = closed.len();
+            closed.retain(|v| v != view);
+            closed.len() != before
+        };
+        let Some(page) = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone()) else { return };
+        if by_user
+            && !self.closing.get()
+            && let Some(tab) = self.closed_tab(&page)
+        {
+            self.remember_closed(Closed::Tab(tab));
         }
         let tab = {
             let mut tabs = self.tabs.borrow_mut();
@@ -2364,6 +2537,10 @@ impl Inner {
         // Closing the last tab closes the window, as in other browsers.
         if self.tabs.borrow().is_empty() {
             log::info!("{}: last tab closed, closing the window", self.log_name());
+            let (tabs, selected) = self.closing_tabs.take();
+            if !tabs.is_empty() {
+                self.remember_closed(Closed::Window(tabs, selected));
+            }
             self.window.destroy();
             return;
         }
@@ -2853,6 +3030,7 @@ impl Inner {
             tab.append(Some(if page.is_pinned() { "Unpin" } else { "Pin" }), Some("tab.pin"));
             menu.append_section(None, &tab);
             let close = gio::Menu::new();
+            close.append(Some("Reopen Closed Tab"), Some("win.reopen-tab"));
             close.append(Some("Close Tab"), Some("tab.close"));
             close.append(Some("Close Other Tabs"), Some("tab.close-others"));
             if tv.page_position(page) + 1 < tv.n_pages() {

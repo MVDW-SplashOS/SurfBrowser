@@ -212,6 +212,7 @@ fn client(view: &WebView) -> Client {
         crate::file_dialog::SurfDialogHandler::new(view.downgrade()),
         crate::prompts::SurfJsDialogHandler::new(view.downgrade()),
         crate::prompts::SurfPermissionHandler::new(view.downgrade()),
+        SurfFindHandler::new(weak.clone()),
         weak,
     )
 }
@@ -274,6 +275,7 @@ wrap_client! {
         dialog: DialogHandler,
         jsdialog: JsdialogHandler,
         permission: PermissionHandler,
+        find: FindHandler,
         view: View,
     }
 
@@ -287,6 +289,7 @@ wrap_client! {
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
         fn dialog_handler(&self) -> Option<DialogHandler> { Some(self.dialog.clone()) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.jsdialog.clone()) }
+        fn find_handler(&self) -> Option<FindHandler> { Some(self.find.clone()) }
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
 
         fn on_process_message_received(
@@ -303,6 +306,7 @@ wrap_client! {
             }
             (crate::query::on_browser_message(message)
                 || crate::media::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
+                || crate::print::on_browser_message(self.view.upgrade(), message)
                 || crate::pip::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::store::on_browser_message(self.view.upgrade(), frame, message)) as _
         }
@@ -605,9 +609,36 @@ wrap_life_span_handler! {
             }
         }
 
+        /// A page closing itself while it is being printed waits for that.
+        fn do_close(&self, _browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
+            self.view.upgrade().is_some_and(|v| v.close_must_wait()) as _
+        }
+
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             if let Some(view) = self.view.upgrade() {
                 view.browser_closed();
+            }
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct SurfFindHandler {
+        view: View,
+    }
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: ::std::os::raw::c_int,
+            count: ::std::os::raw::c_int,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: ::std::os::raw::c_int,
+            final_update: ::std::os::raw::c_int,
+        ) {
+            if let Some(view) = self.view.upgrade() {
+                view.find_result(count, active_match_ordinal, final_update != 0);
             }
         }
     }

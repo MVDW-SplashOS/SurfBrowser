@@ -21,6 +21,7 @@ pub enum Command {
     Search(String),
     BookmarkPage,
     SavePage,
+    Print,
     /// DevTools on the element at this point of the view.
     Inspect(i32, i32),
 }
@@ -140,6 +141,8 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         let s = gio::Menu::new();
         let run1 = run.clone();
         add(&s, "Save Page As…", "save-page", true, Box::new(move || run1(Command::SavePage)));
+        let run1 = run.clone();
+        add(&s, "Print…", "print", true, Box::new(move || run1(Command::Print)));
         let run1 = run.clone();
         add(&s, "Bookmark This Page", "bookmark", true, Box::new(move || run1(Command::BookmarkPage)));
         let v1 = v.clone();

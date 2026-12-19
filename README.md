@@ -22,6 +22,19 @@ windows (`Ctrl+Shift+N`), Tor windows (`Alt+Shift+N`, below), copy and paste wit
 right-click menu, tab groups (right-click a tab; click a group's chip to
 collapse it), and Chrome extensions from the Chrome Web Store.
 
+### Find, print, reopen
+
+- **Find in page** (Ctrl+F): Enter, F3 or Ctrl+G for the next match, with
+  Shift for the one before, Escape to close (`surf-ui/src/find_bar.rs`).
+- **Print** (Ctrl+P, or a page's own button): the system's print dialog,
+  then the page as a PDF for the chosen paper; "Print to File" saves it.
+  `window.print()` in a frame prints that frame's document, and a page that
+  prints and closes itself stays until its PDF is made
+  (`surf-engine/src/print.rs`).
+- **Reopen Closed Tab** (Ctrl+Shift+T): the last 25 closed tabs and windows
+  while the browser runs, where they were, without their back history (CEF
+  cannot restore it). A private window has its own list, gone with it.
+
 ### Importing from another browser
 
 On the first start, Surf welcomes you and offers to bring over what you had

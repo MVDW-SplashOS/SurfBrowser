@@ -396,6 +396,7 @@ wrap_render_process_handler! {
             crate::store::on_context_created(frame, context);
             crate::media::on_context_created(frame, context);
             crate::pip::on_context_created(frame, context);
+            crate::print::on_context_created(frame, context);
             crate::shields::on_context_created(browser.as_deref(), frame, context);
             let top = crate::shields::renderer_top_url(browser.as_deref(), frame);
             let shields = crate::shields::renderer_shields(&top);

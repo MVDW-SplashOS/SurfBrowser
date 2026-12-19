@@ -165,6 +165,9 @@ mod imp {
         pub(super) auto_resize: Cell<Option<super::SizeRange>>,
         /// A page opened this one (window.open, target=_blank).
         pub(super) opened_by_page: Cell<bool>,
+        /// Reasons a page that closes itself has to wait (see `hold_open`).
+        pub(super) holds: Cell<u32>,
+        pub(super) close_after_holds: Cell<bool>,
         /// Pages in the in-memory private session (set before the browser starts).
         pub(super) private: Cell<bool>,
         /// Pages in the Tor session (also private; set before the browser starts).
@@ -252,6 +255,14 @@ mod imp {
                     Signal::builder("picture-in-picture-window")
                         .param_types([super::WebView::static_type(), i32::static_type(), i32::static_type()])
                         .build(),
+                    // How a search went: matches, the one in front (1 is the
+                    // first; 0: none), and whether the count is final.
+                    Signal::builder("find-result")
+                        .param_types([i32::static_type(), i32::static_type(), bool::static_type()])
+                        .build(),
+                    // window.print(): the printing frame's document, or empty
+                    // for the whole page.
+                    Signal::builder("print-requested").param_types([String::static_type()]).build(),
                     // The user wants to see this page (Picture-in-Picture's
                     // "back to tab").
                     Signal::builder("show-requested").build(),
@@ -345,6 +356,20 @@ glib::wrapper! {
     pub struct WebView(ObjectSubclass<imp::WebView>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+/// Keeps a page from closing itself; see [`WebView::hold_open`].
+pub struct HoldOpen(glib::WeakRef<WebView>);
+
+impl Drop for HoldOpen {
+    fn drop(&mut self) {
+        let Some(view) = self.0.upgrade() else { return };
+        let imp = view.imp();
+        imp.holds.set(imp.holds.get() - 1);
+        if imp.holds.get() == 0 && imp.close_after_holds.take() {
+            view.close();
+        }
+    }
 }
 
 impl Default for WebView {
@@ -606,6 +631,84 @@ impl WebView {
         };
         self.set_zoom_percent(next);
         next
+    }
+
+    // ---- find in page ------------------------------------------------------
+
+    /// Highlights `text` in the page and goes to the next match (`forward`)
+    /// or the one before; `new`: the first search for this text.
+    /// "find-result" tells how it went.
+    pub fn find(&self, text: &str, forward: bool, new: bool) {
+        if let Some(h) = self.host().filter(|_| !text.is_empty()) {
+            h.find(Some(&text.into()), forward as _, 0, !new as _);
+        }
+    }
+
+    /// Ends the search; the match in front stays selected (`keep`).
+    pub fn stop_finding(&self, keep: bool) {
+        if let Some(h) = self.host() {
+            h.stop_finding(!keep as _);
+        }
+    }
+
+    pub(crate) fn find_result(&self, count: i32, active: i32, last: bool) {
+        self.emit_by_name::<()>("find-result", &[&count, &active, &last]);
+    }
+
+    /// See "find-result": (view, matches, the one in front, final).
+    pub fn connect_find_result<F: Fn(&Self, i32, i32, bool) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("find-result", false, move |v| {
+            let view = v[0].get::<Self>().expect("WebView");
+            f(&view, v[1].get().expect("count"), v[2].get().expect("active"), v[3].get().expect("final"));
+            None
+        })
+    }
+
+    // ---- printing (print.rs) -----------------------------------------------
+
+    /// Writes the page to `path` as a PDF for `paper`; `done` gets whether
+    /// that worked.
+    pub fn print_to_pdf(&self, path: &std::path::Path, paper: crate::Paper, done: impl FnOnce(bool) + 'static) {
+        match self.host() {
+            Some(h) => crate::print::to_pdf(&h, path, paper, Box::new(done)),
+            None => done(false),
+        }
+    }
+
+    pub(crate) fn print_requested(&self, html: &str) {
+        self.emit_by_name::<()>("print-requested", &[&html.to_owned()]);
+    }
+
+    /// The page called `window.print()`: gets the document of the frame
+    /// that did, empty for the page itself.
+    pub fn connect_print_requested<F: Fn(&Self, &str) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("print-requested", false, move |v| {
+            f(&v[0].get::<Self>().expect("WebView"), &v[1].get::<String>().expect("html"));
+            None
+        })
+    }
+
+    /// A page closing itself (`window.close()`) stays until the guard is
+    /// dropped. [`WebView::close`] doesn't wait.
+    pub fn hold_open(&self) -> HoldOpen {
+        self.imp().holds.set(self.imp().holds.get() + 1);
+        HoldOpen(self.downgrade())
+    }
+
+    pub(crate) fn close_must_wait(&self) -> bool {
+        let imp = self.imp();
+        let wait = imp.holds.get() > 0 && !imp.close_requested.get();
+        imp.close_after_holds.set(wait);
+        wait
+    }
+
+    /// Another page of the same session (private, Tor).
+    pub fn new_sibling(&self) -> Self {
+        match (self.is_tor(), self.is_private()) {
+            (true, _) => Self::new_tor(),
+            (_, true) => Self::new_private(),
+            _ => Self::new(),
+        }
     }
 
     pub fn stop_loading(&self) {
