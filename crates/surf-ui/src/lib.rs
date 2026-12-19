@@ -15,6 +15,7 @@ pub mod extensions;
 mod favicons;
 pub mod file_chooser;
 mod find_bar;
+mod fullscreen_pill;
 pub mod history;
 pub mod import;
 mod keyring;

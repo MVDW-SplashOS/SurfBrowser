@@ -20,6 +20,7 @@ use surf_engine::WebView;
 
 use crate::bookmarks::{self, Target};
 use crate::context_menu::{self, Command};
+use crate::fullscreen_pill::FullscreenPill;
 use crate::history;
 use crate::omnibox;
 use crate::prefs::{self, Prefs};
@@ -153,6 +154,7 @@ pub(crate) struct Inner {
     side_panel: crate::side_panel::SidePanel,
     toolbar: adw::ToolbarView,
     layer: gtk::Overlay,
+    fullscreen_pill: Rc<FullscreenPill>,
     find: Rc<crate::find_bar::FindBar>,
     /// Tabs the user closed whose pages are closing now.
     user_closed: RefCell<Vec<WebView>>,
@@ -374,6 +376,8 @@ impl BrowserWindow {
         toolbar.set_content(Some(&content));
         // floats over everything: the address bar's suggestions
         let layer = gtk::Overlay::builder().child(&toolbar).build();
+        let fullscreen_pill = FullscreenPill::new();
+        layer.add_overlay(&fullscreen_pill.root);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -403,6 +407,7 @@ impl BrowserWindow {
             side_panel,
             toolbar: toolbar.clone(),
             layer,
+            fullscreen_pill,
             find,
             user_closed: RefCell::default(),
             closing_tabs: RefCell::default(),
@@ -1319,17 +1324,34 @@ impl Inner {
         });
         self.window.add_controller(keys);
 
+        // the pill's button, and the pointer at the top brings the pill back
+        let this = Rc::downgrade(self);
+        self.fullscreen_pill.connect_exit(move || {
+            if let Some(view) = this.upgrade().and_then(|t| t.current()) {
+                view.exit_fullscreen();
+            }
+        });
+        let motion = gtk::EventControllerMotion::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let pill = Rc::downgrade(&self.fullscreen_pill);
+        motion.connect_motion(move |_, _, y| {
+            if let Some(pill) = pill.upgrade() {
+                pill.pointer(y);
+            }
+        });
+        self.window.add_controller(motion);
+
         // leaving fullscreen some other way (window manager, tab switch)
         // ends the page's fullscreen too
         let this = Rc::downgrade(self);
         self.window.connect_fullscreened_notify(move |w| {
             let Some(this) = this.upgrade() else { return };
             if w.is_fullscreen() {
-                if this.current().is_some_and(|v| v.is_fullscreen()) {
-                    this.reveal_bars(false);
+                if let Some(view) = this.current().filter(|v| v.is_fullscreen()) {
+                    this.page_fills_window(&view);
                 }
                 return;
             }
+            this.fullscreen_pill.leave();
             this.reveal_bars(true);
             let views: Vec<WebView> = this.tabs.borrow().iter().map(|t| t.view.clone()).collect();
             for v in views.iter().filter(|v| v.is_fullscreen()) {
@@ -1673,6 +1695,12 @@ impl Inner {
         let targets: Vec<_> = tabs.chain(buttons).collect();
         let at = nearest_span(x, targets.iter().map(|(s, _)| *s))?;
         targets.into_iter().nth(at).map(|(_, edge)| edge)
+    }
+
+    /// The page in fullscreen gets the whole window, and the pill says so.
+    fn page_fills_window(&self, view: &WebView) {
+        self.reveal_bars(false);
+        self.fullscreen_pill.enter(&crate::prompts::site_name(&view.uri()));
     }
 
     /// Shows or hides the bars above the page for a video's fullscreen, at
@@ -2166,7 +2194,7 @@ impl Inner {
                 // the bars go when the window is fullscreen, so that the page
                 // changes size once
                 if this.window.is_fullscreen() {
-                    this.reveal_bars(false);
+                    this.page_fills_window(view);
                 } else {
                     this.window.fullscreen();
                 }
@@ -2176,6 +2204,7 @@ impl Inner {
             } else {
                 // (or one still on its way to fullscreen)
                 this.window.unfullscreen();
+                this.fullscreen_pill.leave();
                 this.reveal_bars(true);
             }
         });
