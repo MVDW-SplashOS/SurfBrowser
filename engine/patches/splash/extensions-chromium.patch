@@ -1087,3 +1087,142 @@
      // Only the tab id is useful to platform apps for internal use. The
      // unnecessary bits will be stripped out in
      // MessagingBindings::DispatchOnConnect().
+--- a/chrome/browser/extensions/extension_service.cc
++++ b/chrome/browser/extensions/extension_service.cc
+@@ -139,6 +139,12 @@
+ using content::BrowserThread;
+ using extensions::mojom::ManifestLocation;
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -459,9 +465,21 @@
+       t(path_list, FILE_PATH_LITERAL(","));
+   while (t.GetNext()) {
+     std::string extension_id;
+-    UnpackedInstaller::Create(profile_)->LoadFromCommandLine(
+-        base::FilePath(t.token_piece()), &extension_id,
+-        /*only-allow-apps=*/false);
++    scoped_refptr<UnpackedInstaller> installer =
++        UnpackedInstaller::Create(profile_);
++#if BUILDFLAG(ENABLE_CEF)
++    // SplashBrowser: they load too late for Chromium's own onStartup.
++    installer->set_completion_callback(base::BindOnce(
++        [](const Extension* extension, const base::FilePath&,
++           const std::u16string& error) {
++          if (extension && error.empty()) {
++            splash::SendStartup(extension->id());
++          }
++        }));
++#endif
++    installer->LoadFromCommandLine(base::FilePath(t.token_piece()),
++                                   &extension_id,
++                                   /*only-allow-apps=*/false);
+     if (switch_name == switches::kDisableExtensionsExcept) {
+       extension_registrar_->AddDisableFlagExemptedExtension(extension_id);
+     }
+--- a/extensions/browser/extension_registrar.h
++++ b/extensions/browser/extension_registrar.h
+@@ -298,6 +298,9 @@
+ 
+   // Finishes installing `extension` and notifying the observers.
+   void FinishInstallation(const Extension* extension);
++  // `ran_version`: the version of a command-line extension that ran before.
++  void FinishInstallation(const Extension* extension,
++                          const std::string& ran_version);
+ 
+   // Helper method to determine if an extension can be blocked.
+   bool CanBlockExtension(const Extension* extension) const;
+--- a/extensions/browser/extension_registrar.cc
++++ b/extensions/browser/extension_registrar.cc
+@@ -52,6 +52,14 @@
+ namespace extensions {
+ 
+ namespace {
++// The version of an extension from the command line that ran last, and its
++// folder.
++constexpr char kSplashRanVersion[] = "splash_ran_version";
++constexpr char kSplashRanPath[] = "splash_ran_path";
++}  // namespace
++
++
++namespace {
+ 
+ BASE_FEATURE(kExtensionUpdatesImmediatelyUnregisterWorker,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -274,6 +282,33 @@
+     const std::string& install_parameter,
+     base::DictValue ruleset_install_prefs) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  // SplashBrowser loads its extensions with --load-extension at every start:
++  // one that ran before, in this version, is not installed again. That would
++  // clear its alarms, registered scripts, enabled rulesets and the events it
++  // listens to, and send it onInstalled instead of onStartup.
++  std::string ran_version;
++  if (extension->location() == ManifestLocation::kCommandLine) {
++    const std::string version = extension->version().GetString();
++    const std::string path = extension->path().AsUTF8Unsafe();
++    std::string ran_path;
++    if (!registry_->GetInstalledExtension(extension->id())) {
++      extension_prefs_->ReadPrefAsString(extension->id(), kSplashRanVersion,
++                                         &ran_version);
++      extension_prefs_->ReadPrefAsString(extension->id(), kSplashRanPath,
++                                         &ran_path);
++    }
++    if (ran_version == version && ran_path == path) {
++      AddExtension(extension);
++      return;
++    }
++    if (ran_version == version) {
++      ran_version.clear();
++    }
++    extension_prefs_->UpdateExtensionPref(extension->id(), kSplashRanVersion,
++                                          base::Value(version));
++    extension_prefs_->UpdateExtensionPref(extension->id(), kSplashRanPath,
++                                          base::Value(path));
++  }
+   base::flat_set<int> disable_reasons =
+       delegate_->GetDisableReasonsOnInstalled(extension, install_flags);
+   extension_prefs_->OnExtensionInstalled(
+@@ -284,7 +319,7 @@
+ 
+   delegate_->OnAddNewOrUpdatedExtension(extension);
+ 
+-  FinishInstallation(extension);
++  FinishInstallation(extension, ran_version);
+ }
+ 
+ void ExtensionRegistrar::OnExtensionInstalled(
+@@ -806,6 +841,11 @@
+ }
+ 
+ void ExtensionRegistrar::FinishInstallation(const Extension* extension) {
++  FinishInstallation(extension, std::string());
++}
++
++void ExtensionRegistrar::FinishInstallation(const Extension* extension,
++                                            const std::string& ran_version) {
+   const Extension* existing_extension =
+       registry_->GetInstalledExtension(extension->id());
+   bool is_update = false;
+@@ -816,6 +856,14 @@
+   }
+   registry_->TriggerOnWillBeInstalled(extension, is_update, old_name);
+ 
++  if (!ran_version.empty()) {
++    // SplashBrowser: updated while the browser was closed. The version
++    // before, for onInstalled (see LazyEventDispatchUtil).
++    extension_prefs_->UpdateExtensionPref(
++        extension->id(), "pending_on_installed_event_dispatch_info",
++        base::Value(base::DictValue().Set("previous_version", ran_version)));
++  }
++
+   // Unpacked extensions default to allowing file access, but if that has been
+   // overridden, don't reset the value.
+   if (Manifest::ShouldAlwaysAllowFileAccess(extension->location()) &&

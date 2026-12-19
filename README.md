@@ -111,7 +111,9 @@ extensions on or off takes effect at once (our CEF's `extension_load` and
 gets a new extension's scripts when it is reloaded, and an extension that
 stops takes its own tabs along. With a CEF that lacks them (Spotify's, the
 development tree's) extensions load only at start-up (`--load-extension`) and
-a change shows a "Restart" banner. Installed extensions are in
+a change shows a "Restart" banner. At the next start our CEF does not take
+them for newly installed, so they keep their alarms (a missed one goes off
+then), registered scripts and rulesets. Installed extensions are in
 `$XDG_DATA_HOME/surf-browser/extensions` (`SURF_EXTENSIONS_DIR`), listed in
 `registry.json`. An installed copy's manifest loses `use_dynamic_url` (its
 per-session resource addresses don't load in CEF's pages, so pictures an
@@ -571,7 +573,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.5`, arguments in its notes). The
+  build with them (release `cef-158.0.7.6`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools has Elements, Console and Network, not Chrome's Sources
