@@ -111,7 +111,7 @@ pub(crate) fn string_list(list: &mut CefStringList) -> Vec<String> {
 /// `play()`.
 const WATCH_JS: &str = r#"(function (report) {
   const playing = new Set();
-  let last = false;
+  let last = false, timer = 0;
   // play() alone makes `paused` false, also while the media waits to load (a
   // tab opened in the background): only "playing" says that it plays
   const started = new WeakSet();
@@ -120,6 +120,10 @@ const WATCH_JS: &str = r#"(function (report) {
     for (const m of playing) if (m.paused || m.ended) playing.delete(m);
     const now = [...playing].some(audible);
     if (now !== last) { last = now; report(now); }
+    // while it plays, look again: a page or an extension may keep an event
+    // from us
+    if (now && !timer) timer = setInterval(check, 1000);
+    if (!now && timer) { clearInterval(timer); timer = 0; }
   };
   const seen = new WeakSet();
   const note = ev => {
@@ -137,6 +141,9 @@ const WATCH_JS: &str = r#"(function (report) {
     setTimeout(check, 0);
   };
   for (const e of ['play', 'playing', 'volumechange']) document.addEventListener(e, ev => { watch(ev.target); if (ev.type === 'playing') started.add(ev.target); }, true);
+  // a page kept for the back button
+  addEventListener('pagehide', () => { if (last) { last = false; report(false); } });
+  addEventListener('pageshow', () => setTimeout(check, 0));
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { const r = play.apply(this, arguments); watch(this); return r; };
 })"#;

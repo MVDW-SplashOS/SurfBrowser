@@ -92,7 +92,7 @@ struct Target {
 }
 
 /// Most buffers alive per surface; with more in flight frames are dropped.
-const MAX_TARGETS: usize = 4;
+const MAX_TARGETS: usize = 6;
 
 pub struct Blitter {
     egl: Egl,

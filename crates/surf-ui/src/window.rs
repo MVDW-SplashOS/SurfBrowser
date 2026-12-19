@@ -2174,6 +2174,8 @@ impl Inner {
                 // the bars come back with the window's old size
                 this.window.unfullscreen();
             } else {
+                // (or one still on its way to fullscreen)
+                this.window.unfullscreen();
                 this.reveal_bars(true);
             }
         });

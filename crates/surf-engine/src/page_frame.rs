@@ -5,6 +5,10 @@
 //! (the page would look squished): as in Chromium it stays at its own scale
 //! in the top left corner, cut off or with the page's color next to it. Of a
 //! page in fullscreen (a video) it is fitted to the screen, on black.
+//!
+//! Going to fullscreen and back is one step (`start_switch`): the page gets
+//! its new size first, and its last frame stays until a frame of that size
+//! has come and the view has taken it as well.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::time::{Duration, Instant};
@@ -24,10 +28,24 @@ mod imp {
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         /// Device pixels per logical pixel of the texture.
         pub(super) scale: Cell<f64>,
+        /// Going to or from fullscreen.
+        pub(super) switch: RefCell<Option<Switch>>,
         /// Fit a frame of another size, on black (fullscreen).
         pub(super) fit: Cell<bool>,
         pub(super) color: Cell<Option<(Instant, gdk::RGBA)>>,
+        /// The sizes last drawn: the view's and the frame's.
+        pub(super) drawn: Cell<((f64, f64), (f64, f64))>,
         pub(super) on_resize: OnceCell<Box<dyn Fn()>>,
+    }
+
+    pub struct Switch {
+        pub(super) started: Instant,
+        /// The view's size when it started, and the one it will get.
+        pub(super) from: (i32, i32),
+        pub(super) to: (i32, i32),
+        pub(super) fullscreen: bool,
+        /// The page's last frame of the new size, with its scale.
+        pub(super) next: Option<(gdk::Texture, f64)>,
     }
 
     #[glib::object_subclass]
@@ -42,6 +60,10 @@ mod imp {
     impl WidgetImpl for PageFrame {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
+            // the window has changed: in this same picture, the page too
+            if self.switch.borrow().as_ref().is_some_and(|s| (width, height) != s.from) {
+                self.obj().end_switch();
+            }
             if let Some(f) = self.on_resize.get() {
                 f();
             }
@@ -54,6 +76,9 @@ mod imp {
             let size = (texture.width() as f64, texture.height() as f64);
             let all = graphene::Rect::new(0.0, 0.0, view.0 as f32, view.1 as f32);
             let place = place(view, size, self.scale.get(), self.fit.get());
+            if self.drawn.replace((view, size)) != (view, size) {
+                log::debug!("page drawn: {size:?} in {view:?}, fitted: {}", place.is_some() && self.fit.get());
+            }
             let Some((x, y, w, h)) = place else {
                 // only the texture: GtkGraphicsOffload can pass it on as it is
                 snapshot.append_texture(texture, &all);
@@ -115,10 +140,52 @@ impl PageFrame {
         self.imp().texture.borrow().clone()
     }
 
-    pub fn set_texture(&self, texture: Option<&gdk::Texture>, scale: f64) {
+    /// The view is about to get the size `to`: keeps the last frame until
+    /// it has, and a frame of that size has come.
+    pub fn start_switch(&self, to: (i32, i32), fullscreen: bool) {
+        let from = (self.width(), self.height());
+        self.imp().switch.replace(Some(imp::Switch { started: Instant::now(), from, to, fullscreen, next: None }));
+    }
+
+    pub fn is_switching(&self) -> bool {
+        self.imp().switch.borrow().is_some()
+    }
+
+    /// Shows what there is.
+    pub fn end_switch(&self) {
+        let Some(switch) = self.imp().switch.take() else { return };
+        let had = if switch.next.is_some() { "with" } else { "without" };
+        log::debug!("fullscreen {}: shown after {:?}, {had} its frame", switch.fullscreen, switch.started.elapsed());
+        if let Some((texture, scale)) = switch.next {
+            self.imp().texture.replace(Some(texture));
+            self.imp().scale.set(scale);
+        }
+        self.imp().fit.set(switch.fullscreen);
+        self.queue_draw();
+    }
+
+    /// True when this is the first frame a switch waited for.
+    pub fn set_texture(&self, texture: Option<&gdk::Texture>, scale: f64) -> bool {
+        if let (Some(switch), Some(texture)) = (self.imp().switch.borrow_mut().as_mut(), texture) {
+            let to = (switch.to.0 as f64, switch.to.1 as f64);
+            if place(to, (texture.width() as f64, texture.height() as f64), scale, false).is_some() {
+                return false;
+            }
+            if switch.to != switch.from {
+                let first = switch.next.replace((texture.clone(), scale)).is_none();
+                if first {
+                    log::debug!("fullscreen {}: frame after {:?}", switch.fullscreen, switch.started.elapsed());
+                }
+                return first;
+            }
+        }
+        // (a switch to the size it has needs nothing but this frame)
+        let first = self.is_switching();
+        self.end_switch();
         self.imp().texture.replace(texture.cloned());
         self.imp().scale.set(scale);
         self.queue_draw();
+        first
     }
 
     pub fn set_fit(&self, fit: bool) {

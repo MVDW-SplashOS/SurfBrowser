@@ -44,6 +44,9 @@ pub(crate) enum FrameMode {
 /// Least and greatest (width, height).
 type SizeRange = ((i32, i32), (i32, i32));
 
+/// How long a page may take for its first frame in fullscreen.
+const FULLSCREEN_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// First frames of a page checked for emptiness; all empty is a failure.
 const EMPTY_CHECKS: u32 = 12;
 /// GPU frames that fail in a row before giving up on them.
@@ -130,6 +133,12 @@ mod imp {
         /// window should fill the screen with this view alone.
         #[property(get)]
         pub(super) is_fullscreen: Cell<bool>,
+        /// What the page wants; `is_fullscreen` follows once it has a frame
+        /// of the new size.
+        pub(super) wants_fullscreen: Cell<bool>,
+        /// The view's size before the page's fullscreen.
+        pub(super) windowed_size: Cell<(i32, i32)>,
+        pub(super) fullscreen_switches: Cell<u32>,
         #[property(get, set = Self::set_muted)]
         pub(super) muted: Cell<bool>,
         pub(super) audible_frames: RefCell<std::collections::HashSet<String>>,
@@ -346,6 +355,7 @@ mod imp {
         fn unmap(&self) {
             let view = self.obj();
             view.keep_thumbnail();
+            view.end_fullscreen_switch();
             if let Some(host) = view.host() {
                 host.was_hidden(true as _);
             }
@@ -1235,13 +1245,65 @@ impl WebView {
         self.update_security();
     }
 
+    /// The page goes to fullscreen or leaves it. As in Chrome that is one
+    /// step on screen: the page gets its new size together with the news
+    /// (CEF asks for the size right after this), its last frame stays, and
+    /// only when the new one is there `is-fullscreen` tells the window.
     pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
-        if self.imp().is_fullscreen.replace(fullscreen) != fullscreen {
-            if let Some(p) = self.imp().picture.get() {
-                p.set_fit(fullscreen);
+        let imp = self.imp();
+        if imp.wants_fullscreen.replace(fullscreen) == fullscreen {
+            return;
+        }
+        let picture = imp.picture.get().unwrap();
+        let now = (picture.width(), picture.height());
+        if fullscreen && !picture.is_switching() {
+            imp.windowed_size.set(now);
+        }
+        let to = if fullscreen { self.monitor_size() } else { Some(imp.windowed_size.get()) };
+        let Some(to) = to.filter(|s| self.is_mapped() && s.0 > 0 && s.1 > 0) else {
+            picture.set_fit(fullscreen);
+            self.follow_fullscreen();
+            return;
+        };
+        picture.start_switch(to, fullscreen);
+        imp.size.set(to);
+        let switch = imp.fullscreen_switches.get().wrapping_add(1);
+        imp.fullscreen_switches.set(switch);
+        // a page too busy to draw: without it
+        let weak = self.downgrade();
+        let current = move || weak.upgrade().filter(|v| v.imp().fullscreen_switches.get() == switch);
+        let view = current.clone();
+        glib::timeout_add_local_once(FULLSCREEN_WAIT, move || {
+            if let Some(view) = view() {
+                view.follow_fullscreen();
             }
+        });
+        // a window that does not change its size
+        glib::timeout_add_local_once(FULLSCREEN_WAIT * 3, move || {
+            if let Some(view) = current() {
+                view.end_fullscreen_switch();
+            }
+        });
+    }
+
+    fn end_fullscreen_switch(&self) {
+        if let Some(picture) = self.imp().picture.get() {
+            picture.end_switch();
+        }
+        self.follow_fullscreen();
+    }
+
+    fn follow_fullscreen(&self) {
+        let wanted = self.imp().wants_fullscreen.get();
+        if self.imp().is_fullscreen.replace(wanted) != wanted {
             self.notify_is_fullscreen();
         }
+    }
+
+    fn monitor_size(&self) -> Option<(i32, i32)> {
+        let surface = self.native()?.surface()?;
+        let area = surface.display().monitor_at_surface(&surface)?.geometry();
+        Some((area.width(), area.height()))
     }
 
     /// Leaves the page's fullscreen (the window left fullscreen, or the
@@ -1251,6 +1313,9 @@ impl WebView {
             host.exit_fullscreen(1);
         }
         self.set_fullscreen(false);
+        if let Some(host) = self.host() {
+            host.was_resized();
+        }
     }
 
     pub(crate) fn set_favicon(&self, icon: Option<gdk::Texture>) {
@@ -1258,7 +1323,21 @@ impl WebView {
         self.notify_favicon();
     }
 
+    /// Another page loads: frames that are gone play nothing (a page left
+    /// while it played may not have got to say so).
+    pub(crate) fn forget_gone_frames(&self, browser: &cef::Browser) {
+        let mut ids = cef::CefStringList::new();
+        browser.frame_identifiers(Some(&mut ids));
+        let ids = crate::media::string_list(&mut ids);
+        let gone: Vec<String> =
+            self.imp().audible_frames.borrow().iter().filter(|f| !ids.contains(f)).cloned().collect();
+        for frame in gone {
+            self.set_frame_audible(&frame, false);
+        }
+    }
+
     pub(crate) fn set_frame_audible(&self, frame: &str, audible: bool) {
+        log::debug!("frame {frame} is {}", if audible { "audible" } else { "silent" });
         let imp = self.imp();
         let now = {
             let mut frames = imp.audible_frames.borrow_mut();
@@ -1348,7 +1427,17 @@ impl WebView {
         if popup {
             imp.popup.get().unwrap().set_paintable(Some(texture));
         } else {
-            imp.picture.get().unwrap().set_texture(Some(texture), imp.scale.get());
+            let first = imp.picture.get().unwrap().set_texture(Some(texture), imp.scale.get());
+            if first {
+                // (not in CEF's paint callback)
+                let weak = self.downgrade();
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                    if let Some(view) = weak.upgrade() {
+                        view.follow_fullscreen();
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
         }
     }
 
@@ -1484,7 +1573,12 @@ impl WebView {
         let host = self.host();
         let size = (self.width(), self.height());
         let scale = self.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale());
-        if size.0 > 0 && size.1 > 0 && size != imp.size.get() {
+        // (on the way to or from fullscreen the page has its next size)
+        let switching = imp.picture.get().is_some_and(PageFrame::is_switching);
+        if !switching {
+            self.follow_fullscreen();
+        }
+        if !switching && size.0 > 0 && size.1 > 0 && size != imp.size.get() {
             imp.size.set(size);
             if let Some(host) = &host {
                 host.was_resized();

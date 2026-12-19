@@ -534,11 +534,14 @@ wrap_load_handler! {
             }
         }
 
-        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
             if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
                 && frame.is_main() == 1
             {
                 view.set_load_error(0, "", "");
+                if let Some(browser) = browser {
+                    view.forget_gone_frames(browser);
+                }
             }
         }
 
