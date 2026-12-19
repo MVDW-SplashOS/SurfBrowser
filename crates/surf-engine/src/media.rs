@@ -112,23 +112,31 @@ pub(crate) fn string_list(list: &mut CefStringList) -> Vec<String> {
 const WATCH_JS: &str = r#"(function (report) {
   const playing = new Set();
   let last = false;
-  const audible = m => !m.paused && !m.ended && !m.muted && m.volume > 0;
+  // play() alone makes `paused` false, also while the media waits to load (a
+  // tab opened in the background): only "playing" says that it plays
+  const started = new WeakSet();
+  const audible = m => started.has(m) && !m.paused && !m.ended && !m.muted && m.volume > 0;
   const check = () => {
     for (const m of playing) if (m.paused || m.ended) playing.delete(m);
     const now = [...playing].some(audible);
     if (now !== last) { last = now; report(now); }
   };
   const seen = new WeakSet();
+  const note = ev => {
+    if (ev.type === 'playing') started.add(ev.target);
+    else if (ev.type !== 'volumechange') started.delete(ev.target);
+    setTimeout(check, 0);
+  };
   const watch = m => {
     if (!(m instanceof HTMLMediaElement)) return;
     playing.add(m);
     if (!seen.has(m)) {
       seen.add(m);
-      for (const e of ['pause', 'ended', 'volumechange', 'emptied', 'playing']) m.addEventListener(e, () => setTimeout(check, 0));
+      for (const e of ['pause', 'ended', 'volumechange', 'emptied', 'playing']) m.addEventListener(e, note);
     }
     setTimeout(check, 0);
   };
-  for (const e of ['play', 'playing', 'volumechange']) document.addEventListener(e, ev => watch(ev.target), true);
+  for (const e of ['play', 'playing', 'volumechange']) document.addEventListener(e, ev => { watch(ev.target); if (ev.type === 'playing') started.add(ev.target); }, true);
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { const r = play.apply(this, arguments); watch(this); return r; };
 })"#;
