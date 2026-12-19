@@ -119,6 +119,9 @@ pub(crate) struct Inner {
     ext_key: String,
     tab_bar: adw::TabBar,
     new_tab_button: gtk::Button,
+    /// Tabs opened in front, each with the tab that was in front before,
+    /// until the user goes to another tab: closing one goes back there.
+    opened_from: RefCell<Vec<(adw::TabPage, adw::TabPage)>>,
     /// `<` and `>`, shown while the tabs do not fit.
     scroll_buttons: [gtk::Button; 2],
     /// Shows the page title in popup windows (in place of the tabs).
@@ -357,6 +360,7 @@ impl BrowserWindow {
             ext_key: if private { String::new() } else { format!("w{}", NEXT_KEY.fetch_add(1, Ordering::Relaxed)) },
             tab_bar: tab_bar.clone(),
             new_tab_button: new_tab.clone(),
+            opened_from: RefCell::default(),
             scroll_buttons,
             popup_title: popup_title.clone(),
             popup: Cell::new(false),
@@ -1249,6 +1253,17 @@ impl Inner {
                 v.exit_fullscreen();
             }
         });
+        // going to another tab forgets where the new ones were opened from
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |tv| {
+            if let Some(this) = this.upgrade() {
+                let mut from = this.opened_from.borrow_mut();
+                if from.last().map(|(new, _)| new) != tv.selected_page().as_ref() {
+                    from.clear();
+                }
+            }
+        });
+
         let this = Rc::downgrade(self);
         self.tab_view.connect_selected_page_notify(move |_| {
             let Some(this) = this.upgrade() else { return };
@@ -2102,6 +2117,9 @@ impl Inner {
 
         view.load_uri(uri);
         if select {
+            if let Some(before) = self.tab_view.selected_page().filter(|p| *p != page) {
+                self.opened_from.borrow_mut().push((page.clone(), before));
+            }
             self.tab_view.set_selected_page(&page);
         }
         id
@@ -2290,6 +2308,30 @@ impl Inner {
         self.window.present();
     }
 
+    /// `page` closes: when it is the tab in front, and was opened there and
+    /// not left since, the tab it was opened from comes back to the front
+    /// (AdwTabView would take its neighbour, for a new tab the last one).
+    fn select_before_closing(&self, page: &adw::TabPage) {
+        let mut from = self.opened_from.take();
+        let in_front = self.tab_view.selected_page().as_ref() == Some(page);
+        let Some(i) = from.iter().position(|(new, _)| new == page) else {
+            self.opened_from.replace(from);
+            return;
+        };
+        let (_, before) = from.remove(i);
+        // a tab opened from this one goes back to where this one came from
+        for (_, b) in from.iter_mut().filter(|(_, b)| b == page) {
+            *b = before.clone();
+        }
+        let open = (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == before);
+        if in_front && open {
+            self.opened_from.replace(from);
+            self.tab_view.set_selected_page(&before);
+        } else if !in_front {
+            self.opened_from.replace(from);
+        }
+    }
+
     fn on_view_closed(self: &Rc<Self>, view: &WebView) {
         log::info!("{}: a tab's page closed ({})", self.log_name(), view.uri());
         // closed while in Picture-in-Picture: its window goes too
@@ -2308,6 +2350,7 @@ impl Inner {
             // a page in a collapsed group closed itself (window.close())
             self.parking.close_page(&tab.page);
         } else {
+            self.select_before_closing(&tab.page);
             self.tab_view.close_page_finish(&tab.page, true);
         }
         // Closing the last tab closes the window, as in other browsers.
