@@ -995,7 +995,7 @@ impl Inner {
         extensions::connect_changed(glib::clone!(
             #[weak]
             banner,
-            move || banner.set_revealed(true)
+            move || banner.set_revealed(extensions::restart_needed())
         ));
         // the graphics card could not draw pages for us: CPU frames, for the
         // pages open now after a restart
@@ -2777,6 +2777,25 @@ impl Inner {
 
     pub(crate) fn close_tab_page(&self, page: &adw::TabPage) {
         self.tab_view.close_page(page);
+    }
+
+    /// Closes the tabs whose address starts with `prefix` (never the window:
+    /// an empty tab stays when there were no others).
+    pub(crate) fn close_tabs_of(self: &Rc<Self>, prefix: &str) {
+        let tabs: Vec<(adw::TabPage, WebView)> =
+            self.tabs.borrow().iter().map(|t| (t.page.clone(), t.view.clone())).collect();
+        let (gone, kept): (Vec<_>, Vec<_>) = tabs.into_iter().partition(|(_, v)| v.uri().starts_with(prefix));
+        if !gone.is_empty() && kept.is_empty() {
+            self.add_tab("about:blank", true);
+        }
+        for (page, view) in gone {
+            if (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == page) {
+                self.tab_view.close_page(&page);
+            } else {
+                // in a collapsed group
+                view.close();
+            }
+        }
     }
 
     /// An extension's popup window: the page alone, no tab strip.

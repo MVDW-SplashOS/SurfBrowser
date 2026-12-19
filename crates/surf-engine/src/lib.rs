@@ -57,7 +57,9 @@ pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, continue_download, pause_download,
     resume_download, set_download_handler, set_download_observer, set_scheme_handler,
 };
-pub use extension_tabs::{post_host_message, query_host, set_host_handler};
+pub use extension_tabs::{
+    can_load_extensions, load_extension, post_host_message, query_host, set_host_handler, unload_extension,
+};
 pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};

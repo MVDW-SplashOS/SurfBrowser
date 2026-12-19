@@ -2,9 +2,9 @@
 //! "Add to Chrome" button, a store link, or a folder), the Extensions
 //! dialog, the toolbar buttons with their popups, and the restart banner.
 //!
-//! Chromium loads extensions only at start-up (see surf-extensions), so
-//! every change asks for a restart; until then the browser runs the set it
-//! started with ([`loaded`]).
+//! Changes take effect at once ([`loaded`] is what runs now). An older or
+//! stock CEF loads extensions only at start-up: there every change asks for
+//! a restart.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ pub const RESTART_ACTION: &str = "app.restart";
 
 struct State {
     root: PathBuf,
-    loaded: Vec<Extension>,
+    loaded: RefCell<Vec<Extension>>,
     restart: Cell<bool>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
 }
@@ -51,7 +51,7 @@ pub fn init(root: &Path) -> Vec<PathBuf> {
     STATE.with(|s| {
         let _ = s.set(Rc::new(State {
             root: root.to_path_buf(),
-            loaded,
+            loaded: RefCell::new(loaded),
             restart: Cell::new(false),
             listeners: RefCell::new(Vec::new()),
         }));
@@ -61,22 +61,106 @@ pub fn init(root: &Path) -> Vec<PathBuf> {
 
 /// The extensions running in this session.
 pub fn loaded() -> Vec<Extension> {
-    state().loaded.clone()
+    state().loaded.borrow().clone()
 }
 
 pub fn restart_needed() -> bool {
     state().restart.get()
 }
 
-/// `f` runs when the installed set changes (and so a restart is needed).
+/// `f` runs when the installed or running set changes.
 pub fn connect_changed(f: impl Fn() + 'static) {
     state().listeners.borrow_mut().push(Rc::new(f));
 }
 
-fn changed() {
+/// What changed about an extension, in the registry already.
+enum Change {
+    /// Added, switched on, or a newer version installed.
+    Start,
+    Stop,
+    Remove,
+}
+
+/// Carries out a change now, or asks for a restart when the engine cannot.
+fn changed(id: &str, change: Change) {
     let s = state();
-    s.restart.set(true);
-    let listeners: Vec<_> = s.listeners.borrow().clone();
+    if !surf_engine::can_load_extensions() {
+        s.restart.set(true);
+        return notify();
+    }
+    let stop = |uninstall| {
+        close_pages(id);
+        surf_engine::unload_extension(id, uninstall);
+        s.loaded.borrow_mut().retain(|e| e.id != id);
+    };
+    match change {
+        Change::Start => {
+            let registry = registry();
+            if registry.has_update(id) {
+                stop(false);
+                registry.apply_update(id);
+            }
+            // in `loaded` once it runs (`extension_loaded`)
+            if let Some(e) = registry.get(id)
+                && !surf_engine::load_extension(&e.dir)
+            {
+                s.restart.set(true);
+            }
+        }
+        Change::Stop => stop(false),
+        Change::Remove => {
+            stop(true);
+            registry().delete_files(id);
+        }
+    }
+    running_changed();
+}
+
+/// Tabs, popups and side panels of an extension that stops: their pages go
+/// with it, as in Chrome.
+fn close_pages(id: &str) {
+    crate::extension_host::close_extension_pages(id);
+}
+
+/// The engine's answer to a start: `error` when it could not.
+pub(crate) fn extension_loaded(path: &Path, error: Option<&str>) {
+    let s = state();
+    let Some(e) = registry().list().into_iter().find(|e| e.dir == path) else { return };
+    if let Some(error) = error {
+        log::warn!("extension {} ({}) does not start: {error}", e.manifest.name, e.id);
+        if let Some(window) = crate::extension_host::front_window() {
+            error_dialog(window.upcast_ref(), &format!("“{}” could not start", e.manifest.name), error);
+        }
+    } else if !e.enabled {
+        // switched off again meanwhile
+        surf_engine::unload_extension(&e.id, false);
+    } else {
+        log::info!("extension {} {} ({}) runs", e.manifest.name, e.manifest.version, e.id);
+        let mut loaded = s.loaded.borrow_mut();
+        loaded.retain(|l| l.id != e.id);
+        loaded.push(e);
+        // in the registry's order, as after a restart
+        let order: Vec<String> = registry().list().into_iter().map(|e| e.id).collect();
+        loaded.sort_by_key(|l| order.iter().position(|id| *id == l.id));
+    }
+    running_changed();
+}
+
+/// Toolbars, menus, shortcuts and the dialog follow the running set.
+fn running_changed() {
+    let toolbars: Vec<_> = PIN_LISTENERS.with_borrow(|l| l.clone());
+    for f in toolbars {
+        f();
+    }
+    let windows: Vec<gtk::Window> = CURRENT_TABS.with_borrow(|l| l.iter().filter_map(|(w, _)| w.upgrade()).collect());
+    for w in windows {
+        sync_shortcuts(&w);
+    }
+    notify();
+}
+
+fn notify() {
+    let listeners: Vec<_> = state().listeners.borrow().clone();
     for f in listeners {
         f();
     }
@@ -154,8 +238,8 @@ pub enum Import {
 /// Adds an unpacked extension (a developer's folder; loaded from there).
 pub fn add_folder(parent: &gtk::Widget, path: &std::path::Path) -> bool {
     match registry().add_folder(path) {
-        Ok(_) => {
-            changed();
+        Ok(e) => {
+            changed(&e.id, Change::Start);
             true
         }
         Err(e) => {
@@ -224,7 +308,9 @@ pub fn install_with(parent: &gtk::Widget, id: &str, name: &str, import: Import, 
                 body.push_str(&format!("• {w}\n"));
             }
         }
-        body.push_str("\nThe browser restarts to start it.");
+        if !surf_engine::can_load_extensions() {
+            body.push_str("\nThe browser restarts to start it.");
+        }
         let ask = adw::AlertDialog::builder().heading(format!("Add “{}”?", m.name)).body(body.trim_end()).build();
         ask.add_responses(&[("cancel", "Cancel"), ("add", "Add Extension")]);
         ask.set_response_appearance("add", adw::ResponseAppearance::Suggested);
@@ -241,8 +327,8 @@ pub fn install_with(parent: &gtk::Widget, id: &str, name: &str, import: Import, 
             }
             let name = staged.manifest.name.clone();
             match registry().commit(staged) {
-                Ok(_) => {
-                    changed();
+                Ok(e) => {
+                    changed(&e.id, Change::Start);
                     done(true);
                 }
                 Err(e) => {
@@ -268,7 +354,7 @@ fn confirm_remove(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(
     dialog.connect_response(None, move |_, response| {
         let Some(done) = done.take() else { return };
         if response == "remove" && registry().remove(&id).is_ok() {
-            changed();
+            changed(&id, Change::Remove);
             done(true);
         } else {
             done(false);
@@ -356,7 +442,10 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
                 let id = e.id.clone();
                 switch.connect_active_notify(move |s| {
                     if registry().set_enabled(&id, s.is_active()).is_ok() {
-                        changed();
+                        // the rows are made anew: not from inside the
+                        // switch's own signal
+                        let (id, change) = (id.clone(), if s.is_active() { Change::Start } else { Change::Stop });
+                        glib::idle_add_local_once(move || changed(&id, change));
                     }
                 });
                 row.add_suffix(&switch);

@@ -562,7 +562,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,827 @@
+@@ -0,0 +1,910 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -585,6 +585,7 @@
 +#include "cef/libcef/browser/alloy/alloy_tab_interface.h"
 +#include "cef/libcef/browser/browser_host_base.h"
 +#include "cef/libcef/browser/thread_util.h"
++#include "chrome/browser/browser_process.h"
 +#include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
 +#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
 +#include "chrome/browser/extensions/commands/command_service.h"
@@ -605,6 +606,7 @@
 +#include "ui/menus/simple_menu_model.h"
 +#include "chrome/browser/extensions/extension_tab_util.h"
 +#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
 +#include "chrome/common/extensions/api/windows.h"
 +#include "components/sessions/content/session_tab_helper.h"
 +#include "components/sessions/core/session_id.h"
@@ -612,7 +614,11 @@
 +#include "extensions/browser/event_router.h"
 +#include "extensions/browser/extension_action.h"
 +#include "extensions/browser/extension_action_manager.h"
++#include "extensions/browser/extension_registrar.h"
 +#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/uninstall_reason.h"
++#include "extensions/browser/unloaded_extension_reason.h"
++#include "extensions/browser/unpacked_installer.h"
 +#include "extensions/common/constants.h"
 +#include "extensions/common/event_args.h"
 +#include "third_party/skia/include/core/SkColor.h"
@@ -1085,6 +1091,76 @@
 +  return result;
 +}
 +
++// ---- installing and removing while the browser runs ----
++
++// The profile extensions run in (private contexts are off its record).
++Profile* ExtensionProfile() {
++  for (Profile* profile :
++       g_browser_process->profile_manager()->GetLoadedProfiles()) {
++    if (profile->IsRegularProfile() && !profile->IsOffTheRecord()) {
++      return profile;
++    }
++  }
++  return nullptr;
++}
++
++void ExtensionLoaded(const std::string& path,
++                     const extensions::Extension* extension,
++                     const base::FilePath&,
++                     const std::u16string& error) {
++  base::DictValue message;
++  message.Set("type", "extension_loaded");
++  message.Set("path", path);
++  if (extension && error.empty()) {
++    message.Set("extension", extension->id());
++  } else {
++    message.Set("error", base::UTF16ToUTF8(error));
++  }
++  Notify(std::move(message));
++}
++
++// {"type":"extension_load","path"}: as --load-extension does at start-up
++// (so Chromium keeps no list of its own). An older version of it that runs
++// is replaced. Answered with "extension_loaded" {path, extension | error}.
++bool LoadExtension(const base::DictValue& m) {
++  const std::string* path = m.FindString("path");
++  Profile* profile = ExtensionProfile();
++  if (!path || !profile) {
++    return false;
++  }
++  scoped_refptr<extensions::UnpackedInstaller> installer =
++      extensions::UnpackedInstaller::Create(profile);
++  installer->set_be_noisy_on_failure(false);
++  installer->set_completion_callback(base::BindOnce(&ExtensionLoaded, *path));
++  std::string id;
++  installer->LoadFromCommandLine(base::FilePath::FromUTF8Unsafe(*path), &id,
++                                 /*only_allow_apps=*/false);
++  return true;
++}
++
++// {"type":"extension_unload","extension","uninstall"}: stops it; with
++// "uninstall" its data goes too.
++bool UnloadExtension(const base::DictValue& m) {
++  const std::string* extension = m.FindString("extension");
++  Profile* profile = ExtensionProfile();
++  if (!extension || !profile) {
++    return false;
++  }
++  const std::string id = *extension;
++  auto* registrar = extensions::ExtensionRegistrar::Get(profile);
++  if (!extensions::ExtensionRegistry::Get(profile)->GetInstalledExtension(
++          id)) {
++    return true;
++  }
++  if (m.FindBool("uninstall").value_or(false)) {
++    std::u16string error;
++    return registrar->UninstallExtension(
++        id, extensions::UNINSTALL_REASON_USER_INITIATED, &error);
++  }
++  registrar->RemoveExtension(id, extensions::UnloadedExtensionReason::DISABLE);
++  return true;
++}
++
 +// {"type":"command","extension","name","browser"}: the user pressed it.
 +void RunCommand(const base::DictValue& m) {
 +  const std::string* extension_id = m.FindString("extension");
@@ -1340,6 +1416,10 @@
 +    }
 +  } else if (*type == "command") {
 +    splash::RunCommand(*m);
++  } else if (*type == "extension_load") {
++    return splash::LoadExtension(*m);
++  } else if (*type == "extension_unload") {
++    return splash::UnloadExtension(*m);
 +  } else if (*type == "reply") {
 +    auto& pending = splash::Pending();
 +    auto it = pending.find(m->FindInt("request").value_or(0));
@@ -1375,6 +1455,9 @@
 +    result = splash::SidePanelState(*m);
 +  } else if (type == "commands") {
 +    result = splash::Commands(*m);
++  } else if (type == "extension_runtime") {
++    // "extension_load" and "extension_unload" work
++    result.Set("load", true);
 +  } else {
 +    return nullptr;
 +  }

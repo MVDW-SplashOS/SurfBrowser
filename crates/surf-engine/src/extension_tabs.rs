@@ -122,6 +122,24 @@ pub fn post_host_message(message: &serde_json::Value) -> bool {
     unsafe { post(json.as_ptr()) == 1 }
 }
 
+/// Whether extensions can be started and stopped while the browser runs
+/// ([`load_extension`], [`unload_extension`]). False with an older or stock
+/// CEF: changes then wait for a restart.
+pub fn can_load_extensions() -> bool {
+    query_host(&serde_json::json!({"type": "extension_runtime"})).is_some_and(|v| v["load"] == true)
+}
+
+/// Starts the extension in `dir`, replacing an older version that runs. The
+/// host handler gets "extension_loaded" ({path, extension | error}).
+pub fn load_extension(dir: &std::path::Path) -> bool {
+    post_host_message(&serde_json::json!({"type": "extension_load", "path": dir.to_string_lossy()}))
+}
+
+/// Stops extension `id`; `uninstall` also removes its settings and data.
+pub fn unload_extension(id: &str, uninstall: bool) -> bool {
+    post_host_message(&serde_json::json!({"type": "extension_unload", "extension": id, "uninstall": uninstall}))
+}
+
 /// Asks CEF ("action_state").
 pub fn query_host(question: &serde_json::Value) -> Option<serde_json::Value> {
     let (query, free) = (api().query?, api().free?);

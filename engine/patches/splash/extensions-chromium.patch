@@ -715,10 +715,11 @@
    tab_object.status = GetLoadingStatus(contents);
 --- a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
 +++ b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
-@@ -50,6 +50,12 @@
+@@ -50,6 +50,13 @@
  #include "ui/base/page_transition_types.h"
  #include "ui/base/window_open_disposition.h"
  
++#include "base/functional/callback_helpers.h"
 +#include "cef/libcef/features/features.h"
 +
 +#if BUILDFLAG(ENABLE_CEF)
@@ -728,7 +729,28 @@
  #if BUILDFLAG(IS_CHROMEOS)
  #include "chromeos/components/kiosk/kiosk_utils.h"
  #include "chromeos/dbus/power/power_manager_client.h"
-@@ -401,6 +407,27 @@
+@@ -281,6 +288,20 @@
+ }
+ 
+ void ChromeRuntimeAPIDelegate::OpenURL(const GURL& uninstall_url) {
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser opens it in a tab; a Chrome window cannot.
++  if (splash::HasWindows()) {
++    base::DictValue message;
++    message.Set("type", "create_tab");
++    message.Set("url", uninstall_url.spec());
++    message.Set("window", std::string());
++    message.Set("active", true);
++    message.Set("index", -1);
++    splash::Request(std::move(message), base::DoNothing());
++    return;
++  }
++#endif
++
+   Profile* profile = Profile::FromBrowserContext(browser_context_);
+ 
+   NavigateParams params(profile, uninstall_url,
+@@ -401,6 +422,27 @@
      return;
    }
  

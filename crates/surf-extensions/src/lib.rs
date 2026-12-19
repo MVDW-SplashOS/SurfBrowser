@@ -1,21 +1,22 @@
 //! Chrome extensions for SurfBrowser.
 //!
 //! Chromium's extension system runs inside CEF, but its installer needs
-//! Chrome's windows (its dialogs crash a windowless browser) and CEF has no
-//! API to load an extension at run time. So SurfBrowser installs
-//! extensions itself and hands Chromium the folders at start-up
-//! (`--load-extension`):
+//! Chrome's windows (its dialogs crash a windowless browser). So
+//! SurfBrowser installs extensions itself and hands Chromium the folders, at
+//! start-up (`--load-extension`) and as they are added, with our CEF's
+//! `extension_load` message (a stock CEF has no such API):
 //!
 //! ```text
 //! <root>/registry.json            what is installed, enabled or not
 //! <root>/<id>/current/            a Web Store extension, unpacked
 //! <root>/<id>/update/             a newer version, swapped in at the next start
+//!                                 (at once when the user installs it again)
 //! ```
 //!
 //! Web Store packages are verified (see [`crx`]) and unpacked with the
 //! developer's key in the manifest, so Chromium gives them their store id.
 //! Extensions loaded from a folder ("unpacked", for developers) stay where
-//! they are. Changes take effect at the next start of the browser.
+//! they are.
 
 pub mod crx;
 pub mod manifest;
@@ -142,23 +143,43 @@ impl Registry {
                 let _ = std::fs::remove_dir_all(&path);
                 continue;
             }
-            let update = path.join("update");
-            if update.join("manifest.json").is_file() {
-                let old = path.join("old");
-                let _ = std::fs::remove_dir_all(&old);
-                let swapped = std::fs::rename(path.join("current"), &old)
-                    .or_else(|e| if path.join("current").exists() { Err(e) } else { Ok(()) })
-                    .and_then(|()| std::fs::rename(&update, path.join("current")));
-                match swapped {
-                    Ok(()) => log::info!("extension {name}: updated"),
-                    Err(e) => log::warn!("extension {name}: cannot apply its update: {e}"),
-                }
-                let _ = std::fs::remove_dir_all(&old);
-            }
+            self.apply_update(&name);
             fix_manifest(&path.join("current"));
             for leftover in ["new", "old"] {
                 let _ = std::fs::remove_dir_all(path.join(leftover));
             }
+        }
+    }
+
+    /// A newer version of `id` waits to be swapped in.
+    pub fn has_update(&self, id: &str) -> bool {
+        self.root.join(id).join("update/manifest.json").is_file()
+    }
+
+    /// Swaps in `id`'s staged update, if there is one (it must not run).
+    pub fn apply_update(&self, id: &str) {
+        let path = self.root.join(id);
+        let update = path.join("update");
+        if !update.join("manifest.json").is_file() {
+            return;
+        }
+        let old = path.join("old");
+        let _ = std::fs::remove_dir_all(&old);
+        let swapped = std::fs::rename(path.join("current"), &old)
+            .or_else(|e| if path.join("current").exists() { Err(e) } else { Ok(()) })
+            .and_then(|()| std::fs::rename(&update, path.join("current")));
+        match swapped {
+            Ok(()) => log::info!("extension {id}: updated"),
+            Err(e) => log::warn!("extension {id}: cannot apply its update: {e}"),
+        }
+        let _ = std::fs::remove_dir_all(&old);
+    }
+
+    /// Deletes a removed extension's files (it no longer runs). Folders the
+    /// user added stay.
+    pub fn delete_files(&self, id: &str) {
+        if crx::is_id(id) && !self.entries.iter().any(|e| e["id"] == id) {
+            let _ = std::fs::remove_dir_all(self.root.join(id));
         }
     }
 
@@ -180,10 +201,12 @@ impl Registry {
         let target = ext_dir.join(if installed && ext_dir.join("current").exists() { "update" } else { "current" });
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&staging, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        // (an update changes nothing in the registry, which may have changed
+        // since the update check in the background read it)
         if !installed {
             self.entries.push(json!({ "id": id, "enabled": true }));
+            self.save()?;
         }
-        self.save()?;
         Ok(Extension {
             id: id.to_string(),
             source: Source::Store,
@@ -239,7 +262,8 @@ impl Registry {
         self.save()
     }
 
-    /// Removes `id`; its files go at the next start (it is still loaded now).
+    /// Removes `id`; its files go with [`Registry::delete_files`], or at the
+    /// next start while it is still loaded.
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
         self.entries.retain(|e| e["id"] != id);
         self.save()

@@ -163,6 +163,12 @@ fn handle(m: Value) {
                 }
             });
         }
+        "extension_loaded" => {
+            let path = std::path::PathBuf::from(str_of(&m, "path"));
+            let error = m.get("error").and_then(Value::as_str).map(str::to_owned);
+            // once CEF is done adding it
+            glib::idle_add_local_once(move || crate::extensions::extension_loaded(&path, error.as_deref()));
+        }
         "permission_request" => {
             let Some(w) = current_window() else { return error(&m, "No window") };
             let warnings: Vec<String> = m
@@ -178,6 +184,19 @@ fn handle(m: Value) {
             });
         }
         other => log::debug!("extension host: unknown request {other}"),
+    }
+}
+
+/// The window to show a message in.
+pub(crate) fn front_window() -> Option<adw::ApplicationWindow> {
+    current_window().map(|w| w.gtk_window().clone())
+}
+
+/// Closes the tabs and side panels showing pages of `extension`.
+pub(crate) fn close_extension_pages(extension: &str) {
+    for w in windows() {
+        w.close_side_panel(extension);
+        w.close_tabs_of(&format!("chrome-extension://{extension}/"));
     }
 }
 
