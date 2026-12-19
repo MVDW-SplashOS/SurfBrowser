@@ -1928,12 +1928,18 @@ impl Inner {
     }
 
     fn add_tab(self: &Rc<Self>, uri: &str, select: bool) -> TabId {
-        let id = TabId::next();
         let view = match self.session {
             Session::Normal => WebView::new(),
             Session::Private => WebView::new_private(),
             Session::Tor => WebView::new_tor(),
         };
+        self.add_view(view, Some(uri), select)
+    }
+
+    /// A tab for `view`; `uri` None: its page loads by itself (one another
+    /// page opened).
+    fn add_view(self: &Rc<Self>, view: WebView, uri: Option<&str>, select: bool) -> TabId {
+        let id = TabId::next();
         view.set_vexpand(true);
         let (prefs, v) = (self.prefs.clone(), view.downgrade());
         let search: Rc<dyn Fn(&str)> = Rc::new(move |words| {
@@ -2096,6 +2102,12 @@ impl Inner {
             }
         });
         let this = owner.clone();
+        view.connect_page_opened(move |opener, popup, select| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.add_opened_page(Some(opener), popup, select);
+            }
+        });
+        let this = owner.clone();
         view.connect_context_menu(move |view, menu| {
             let Some(this) = this.borrow().upgrade() else { return };
             let weak = Rc::downgrade(&this);
@@ -2115,7 +2127,9 @@ impl Inner {
             glib::idle_add_local_once(move || this.on_view_closed(&view));
         });
 
-        view.load_uri(uri);
+        if let Some(uri) = uri {
+            view.load_uri(uri);
+        }
         if select {
             self.tab_view.set_selected_page(&page);
         }
@@ -2340,7 +2354,12 @@ impl Inner {
             self.parking.close_page(&tab.page);
         } else {
             self.select_before_closing(&tab.page);
-            self.tab_view.close_page_finish(&tab.page, true);
+            // a page that closed itself (window.close()) isn't closing for the
+            // tab view yet: this does it all; else it does nothing
+            self.tab_view.close_page(&tab.page);
+            if (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == tab.page) {
+                self.tab_view.close_page_finish(&tab.page, true);
+            }
         }
         // Closing the last tab closes the window, as in other browsers.
         if self.tabs.borrow().is_empty() {
@@ -2359,12 +2378,25 @@ impl Inner {
 
     /// A new tab opened from `opener` (a link) joins the opener's group.
     fn add_tab_from(self: &Rc<Self>, opener: &WebView, uri: &str, select: bool) -> TabId {
-        let group = self.tabs.borrow().iter().find(|t| &t.view == opener).and_then(|t| t.group);
         let id = self.add_tab(uri, select);
+        self.join_group_of(id, opener);
+        id
+    }
+
+    /// A page opened `popup` (window.open, target=_blank): a tab, in its
+    /// opener's group.
+    pub(crate) fn add_opened_page(self: &Rc<Self>, opener: Option<&WebView>, popup: &WebView, select: bool) {
+        let id = self.add_view(popup.clone(), None, select);
+        if let Some(opener) = opener {
+            self.join_group_of(id, opener);
+        }
+    }
+
+    fn join_group_of(self: &Rc<Self>, id: TabId, opener: &WebView) {
+        let group = self.tabs.borrow().iter().find(|t| &t.view == opener).and_then(|t| t.group);
         if let Some(group) = group {
             self.set_group(&self.page_of(id), Some(group));
         }
-        id
     }
 
     fn page_of(&self, id: TabId) -> adw::TabPage {

@@ -44,6 +44,7 @@ by hand there), not by one run of the script.
 
 | tool | what it does |
 |---|---|
+| `tools/check_update.py` | looks for a newer CEF (stable or beta) and tries `patches/splash` on it, fetching only the files they touch; `engine-update.yml` runs it daily and keeps an issue per channel |
 | `tools/check_stack.py` | applies the stack to a Chromium source tree and reports clean/offset/fuzz/failed per patch (`--extra NAME=DIR`, `--drop`) |
 | `tools/import_brave_farbling.py` | vendors Brave's fingerprint randomisation from a brave-core tag: `brave/` files, `brave/chromium_src/` overrides, hook patches |
 | `tools/check_overrides.py` | static check that every override's renames and hooks still match the patched tree |
@@ -55,4 +56,4 @@ Results and reasoning: `spikes/patch-stack`, `spikes/farbling`.
 
 - the full stack in the build script (ungoogled, Brave; `build-cef.sh` builds stock CEF)
 - the farbling policy glue (session key + per-site token, spikes/farbling)
-- the bump workflow (runs the tools above, opens the PR)
+- building an update by itself (`engine-update.yml` only reports one; the build needs a machine with the disk for it)

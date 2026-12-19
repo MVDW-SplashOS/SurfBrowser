@@ -1047,6 +1047,7 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     let view = WebView::new();
     // to the extension, the tab in front stays the current tab
     view.hide_from_extensions();
+    crate::extension_host::open_links_in_tabs(&view);
     // the popup's size is what the page asks for, held by this box: the
     // view itself would ask for the size of the frame it drew last
     let frame = gtk::ScrolledWindow::builder()

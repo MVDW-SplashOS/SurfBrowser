@@ -163,6 +163,8 @@ mod imp {
         /// Sized by its page between these (min, max), as Chrome's
         /// extension popups: set_auto_resize().
         pub(super) auto_resize: Cell<Option<super::SizeRange>>,
+        /// A page opened this one (window.open, target=_blank).
+        pub(super) opened_by_page: Cell<bool>,
         /// Pages in the in-memory private session (set before the browser starts).
         pub(super) private: Cell<bool>,
         /// Pages in the Tor session (also private; set before the browser starts).
@@ -237,6 +239,11 @@ mod imp {
                     // A page asked for a new window (target=_blank, window.open).
                     Signal::builder("new-tab-requested")
                         .param_types([String::static_type(), bool::static_type()])
+                        .build(),
+                    // A page opened a window (window.open, target=_blank): the
+                    // view to show, whose page knows its opener; select it?
+                    Signal::builder("page-opened")
+                        .param_types([super::WebView::static_type(), bool::static_type()])
                         .build(),
                     // A right-click: the menu is in take_context_menu().
                     Signal::builder("context-menu").build(),
@@ -679,6 +686,50 @@ impl WebView {
         })
     }
 
+    /// A page opened a window: show `popup` (a tab), selected or behind. Its
+    /// page has `window.opener`, which sign-in and payment windows report
+    /// back to. Without a handler, "new-tab-requested" gets the address.
+    pub fn connect_page_opened<F: Fn(&Self, &Self, bool) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("page-opened", false, move |values| {
+            let view = values[0].get::<Self>().expect("WebView");
+            let popup = values[1].get::<Self>().expect("popup");
+            f(&view, &popup, values[2].get().expect("select"));
+            None
+        })
+    }
+
+    /// Whether a page opened this one: its address may stay about:blank
+    /// while the opener writes into it.
+    pub fn opened_by_page(&self) -> bool {
+        self.imp().opened_by_page.get()
+    }
+
+    /// The view for a window the page opens, if the UI shows such.
+    pub(crate) fn open_page(&self, select: bool, prepare: impl FnOnce(&Self)) -> bool {
+        use glib::translate::IntoGlib as _;
+        let signal = glib::subclass::SignalId::lookup("page-opened", Self::static_type()).expect("a signal");
+        // SAFETY: a live object and a signal of its type
+        let handled = unsafe {
+            glib::gobject_ffi::g_signal_has_handler_pending(
+                glib::translate::ToGlibPtr::<*mut glib::gobject_ffi::GObject>::to_glib_none(
+                    self.upcast_ref::<glib::Object>(),
+                )
+                .0,
+                signal.into_glib(),
+                0,
+                glib::ffi::GFALSE,
+            )
+        } != glib::ffi::GFALSE;
+        if !handled {
+            return false;
+        }
+        let popup = Self::new_popup(self);
+        popup.imp().opened_by_page.set(true);
+        prepare(&popup);
+        self.emit_by_name::<()>("page-opened", &[&popup, &select]);
+        true
+    }
+
     /// A page's video went to Picture-in-Picture: `popup` shows it, to be
     /// put in a small window (closing that ends it); the video is
     /// `width`×`height`. See pip.rs.
@@ -747,12 +798,13 @@ impl WebView {
         }
     }
 
-    /// A popup for Picture-in-Picture (its browser comes from the opener).
+    /// A view for a window a page opens (CEF makes its browser right after).
     pub(crate) fn new_popup(opener: &Self) -> Self {
         let view = Self::new();
         view.imp().private.set(opener.is_private());
         view.imp().tor.set(opener.is_tor());
         view.imp().creating.set(true);
+        view.imp().requested.set(true);
         view
     }
 

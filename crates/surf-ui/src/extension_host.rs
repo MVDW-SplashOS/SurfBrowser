@@ -187,6 +187,21 @@ fn handle(m: Value) {
     }
 }
 
+/// Links in an extension's own views (popup, side panel) open as tabs of
+/// the window in use.
+pub(crate) fn open_links_in_tabs(view: &WebView) {
+    view.connect_new_tab_requested(|_, uri, select| {
+        if let Some(w) = current_window() {
+            w.add_tab_at(uri, select, -1);
+        }
+    });
+    view.connect_page_opened(|_, popup, select| {
+        if let Some(w) = current_window() {
+            w.add_opened_page(None, popup, select);
+        }
+    });
+}
+
 /// The window to show a message in.
 pub(crate) fn front_window() -> Option<adw::ApplicationWindow> {
     current_window().map(|w| w.gtk_window().clone())

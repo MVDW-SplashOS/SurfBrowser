@@ -575,28 +575,26 @@ wrap_life_span_handler! {
             extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            // Picture-in-Picture (pip.rs): a real popup, scripted by its opener
-            let name = target_frame_name.map(|n| n.to_string()).unwrap_or_default();
-            if let (Some(view), Some(size), Some(window_info), Some(client), Some(settings)) =
-                (self.view.upgrade(), crate::pip::window_size(&name), window_info, client, settings)
-            {
-                let popup = WebView::new_popup(&view);
-                *window_info = self::window_info(&popup);
-                *client = Some(self::client(&popup));
-                settings.windowless_frame_rate = 60;
-                settings.background_color = 0xff00_0000;
-                if let Some(extra_info) = extra_info {
-                    *extra_info = crate::adblock::browser_extra_info();
-                    crate::paywall::add_extra_info(extra_info);
-                    crate::shields::add_extra_info(extra_info);
+            let Some(view) = self.view.upgrade() else { return 1 };
+            let select = !is_background(&target_disposition);
+            if let (Some(window_info), Some(client), Some(settings)) = (window_info, client, settings) {
+                // Picture-in-Picture (pip.rs)
+                let name = target_frame_name.map(|n| n.to_string()).unwrap_or_default();
+                if let Some(size) = crate::pip::window_size(&name) {
+                    let popup = WebView::new_popup(&view);
+                    prepare_popup(&popup, window_info, client, settings, extra_info);
+                    settings.background_color = 0xff00_0000;
+                    view.picture_in_picture_window(&popup, size);
+                    return 0;
                 }
-                view.picture_in_picture_window(&popup, size);
-                return 0;
+                // a real window to the page (window.opener, postMessage, a
+                // form's data), which the UI shows as a tab
+                if view.open_page(select, |popup| prepare_popup(popup, window_info, client, settings, extra_info)) {
+                    return 0;
+                }
             }
-            // No native popup windows off-screen: the UI opens a tab instead.
-            // (The new page has no window.opener; see engine README.)
-            if let (Some(view), Some(url)) = (self.view.upgrade(), target_url) {
-                view.request_new_tab(&url.to_string(), !is_background(&target_disposition));
+            if let Some(url) = target_url {
+                view.request_new_tab(&url.to_string(), select);
             }
             1
         }
@@ -612,6 +610,25 @@ wrap_life_span_handler! {
                 view.browser_closed();
             }
         }
+    }
+}
+
+/// What CEF makes a page's popup with, drawn by `popup`.
+fn prepare_popup(
+    popup: &WebView,
+    window_info: &mut WindowInfo,
+    client: &mut Option<Client>,
+    settings: &mut BrowserSettings,
+    extra_info: Option<&mut Option<DictionaryValue>>,
+) {
+    *window_info = self::window_info(popup);
+    *client = Some(self::client(popup));
+    settings.windowless_frame_rate = 60;
+    settings.background_color = 0xffff_ffff;
+    if let Some(extra_info) = extra_info {
+        *extra_info = crate::adblock::browser_extra_info();
+        crate::paywall::add_extra_info(extra_info);
+        crate::shields::add_extra_info(extra_info);
     }
 }
 

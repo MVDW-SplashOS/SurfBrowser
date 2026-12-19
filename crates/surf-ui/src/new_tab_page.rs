@@ -159,7 +159,7 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView, session: Session, open_new
         let (page, fill) = (page.clone(), Rc::new(fill));
         move |view: &WebView| {
             let uri = view.uri();
-            let blank = (uri.is_empty() || uri == "about:blank") && view.load_error() == 0;
+            let blank = (uri.is_empty() || uri == "about:blank") && view.load_error() == 0 && !view.opened_by_page();
             if blank {
                 fill();
             }
@@ -201,7 +201,8 @@ fn attach_private(overlay: &gtk::Overlay, view: &WebView) {
     overlay.add_overlay(&status);
     let update = move |view: &WebView| {
         let uri = view.uri();
-        status.set_visible((uri.is_empty() || uri == "about:blank") && view.load_error() == 0);
+        let blank = uri.is_empty() || uri == "about:blank";
+        status.set_visible(blank && view.load_error() == 0 && !view.opened_by_page());
     };
     let update = Rc::new(update);
     let u = update.clone();

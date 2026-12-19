@@ -508,7 +508,6 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   extensions; not passwords or open tabs. Chromium cookies need the
   Secret Service: with KWallet (KDE's default for Chrome) they cannot be
   decrypted, and the import says how many stayed behind.
-- Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
   The SplashOS CEF build (`engine/patches/splash`) makes up for that (see
   Extensions above). With a stock CEF, extensions see no windows and their

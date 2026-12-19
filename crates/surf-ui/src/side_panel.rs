@@ -82,6 +82,7 @@ impl SidePanel {
         if self.extension().as_deref() != Some(extension) {
             self.close();
             let view = WebView::new();
+            crate::extension_host::open_links_in_tabs(&view);
             // to the extension, the tab in front stays the current tab
             view.hide_from_extensions();
             view.set_vexpand(true);

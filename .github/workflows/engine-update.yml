@@ -1,0 +1,59 @@
+# Looks for a newer CEF once a day, and whether our engine patches still fit
+# it (engine/tools/check_update.py). Chromium updates are security updates,
+# so a new stable one gets an issue right away; a beta gets one too, to make
+# the patches ready before it is stable. The issue's text follows the checks.
+# Building CEF takes ~110 GB and hours, so that stays a manual step.
+name: engine update
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 6 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "engine/**"
+      - ".github/workflows/engine-update.yml"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, beta]
+    steps:
+      - name: Checkout the sources
+        uses: actions/checkout@v4
+
+      - name: Check
+        id: check
+        run: |
+          set +e
+          python3 engine/tools/check_update.py --channel ${{ matrix.channel }} --report report.md | tee -a "$GITHUB_STEP_SUMMARY"
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 10 ] || [ "$code" = 11 ]
+
+      - name: Report
+        if: steps.check.outputs.code != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          title="$(head -1 report.md)"
+          tail -n +2 report.md > body.md
+          # one open issue per channel, kept up to date
+          number="$(gh issue list --state open --limit 200 --json number,title \
+              --jq "[.[] | select(.title | startswith(\"Engine update: \") and endswith(\", $CHANNEL)\"))][0].number // empty")"
+          if [ -n "$number" ]; then
+              gh issue edit "$number" --title "$title" --body-file body.md
+          else
+              gh issue create --title "$title" --body-file body.md
+          fi
