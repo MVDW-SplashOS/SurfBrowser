@@ -64,6 +64,28 @@
       "description": "Leave the start page empty for a blank page."
     },
     {
+      "title": "Spelling",
+      "settings": [
+        {
+          "key": "spell-check",
+          "type": "switch",
+          "title": "Check Spelling",
+          "subtitle": "Underline misspelled words in text fields; the right-click menu has suggestions. A language’s dictionary is downloaded from Google once.",
+          "default": true
+        },
+        {
+          "key": "spell-languages",
+          "type": "text",
+          "title": "Languages",
+          "default": "",
+          "enabled_when": {
+            "spell-check": true
+          }
+        }
+      ],
+      "description": "Languages as codes with commas between, such as en-US, nl. Leave them empty to check the system’s languages."
+    },
+    {
       "title": "Privacy",
       "settings": [
         {

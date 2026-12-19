@@ -37,10 +37,28 @@ fn private_context() -> Option<RequestContext> {
     PRIVATE.with_borrow_mut(|ctx| {
         if ctx.is_none() {
             // An empty cache path: nothing of it is written to disk.
-            *ctx = request_context_create_context(Some(&RequestContextSettings::default()), None);
+            let mut handler = PrivateContextHandler::new();
+            *ctx = request_context_create_context(Some(&RequestContextSettings::default()), Some(&mut handler));
         }
         ctx.clone()
     })
+}
+
+/// The private session's, while there is one.
+pub(crate) fn open_private_context() -> Option<RequestContext> {
+    PRIVATE.with_borrow(Clone::clone)
+}
+
+wrap_request_context_handler! {
+    struct PrivateContextHandler {}
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
+            if let Some(context) = context {
+                crate::spelling::apply(context);
+            }
+        }
+    }
 }
 
 /// Forgets the private session: its cookies, storage and cache. Private
@@ -49,13 +67,13 @@ pub fn end_private_session() {
     PRIVATE.with_borrow_mut(|ctx| ctx.take());
 }
 
-fn set_preference(context: &RequestContext, name: &str, value: Option<Value>) -> bool {
+pub(crate) fn set_preference(context: &RequestContext, name: &str, value: Option<Value>) -> bool {
     let Some(mut value) = value else { return false };
     // CEF needs storage to write an error into: a null string fails the call
     let mut error = CefString::from(" ");
     let ok = context.set_preference(Some(&name.into()), Some(&mut value), Some(&mut error)) == 1;
     if !ok {
-        log::error!("Tor session: cannot set {name}: {}", error.to_string().trim());
+        log::error!("cannot set {name}: {}", error.to_string().trim());
     }
     ok
 }
@@ -124,6 +142,7 @@ fn tor_context_initialized() {
         v.set_int(2);
     });
     set_preference(&context, "net.network_prediction_options", never);
+    crate::spelling::turn_off(&context);
     let context = ok.then_some(context);
     if let Some(c) = &context {
         TOR.replace(TorContext::Ready(c.clone()));

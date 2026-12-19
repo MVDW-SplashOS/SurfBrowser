@@ -47,6 +47,7 @@ mod runtime;
 mod security;
 mod selftest;
 mod shields;
+mod spelling;
 mod store;
 mod tor;
 mod webview;
@@ -76,6 +77,7 @@ pub use runtime::{Config, Runtime, run_subprocess};
 pub use security::{Certificate, Security};
 pub use selftest::run as selftest_dmabuf;
 pub use shields::{SiteShields, set_cookie_banner_blocking, set_site_shields, site_of, site_shields};
+pub use spelling::{set_spelling, spelling_languages};
 pub use store::{StoreReply, StoreRequest, set_store_handler};
 pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,

@@ -236,6 +236,20 @@ impl Prefs {
         .into()
     }
 
+    /// The languages to check the spelling of; none: it is off.
+    pub fn spelling(&self) -> Vec<String> {
+        if self.get("spell-check").as_bool() == Some(false) {
+            return Vec::new();
+        }
+        let own = self.string("spell-languages");
+        let own = surf_engine::spelling_languages(own.split([',', ' ', ';']).filter(|l| !l.is_empty()));
+        if !own.is_empty() {
+            return own;
+        }
+        let system = glib::language_names();
+        surf_engine::spelling_languages(system.iter().map(|l| l.as_str()))
+    }
+
     /// What new windows and tabs open.
     pub fn start_page(&self) -> String {
         let page = self.string("start-page");

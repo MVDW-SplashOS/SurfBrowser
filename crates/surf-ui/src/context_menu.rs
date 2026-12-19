@@ -99,6 +99,23 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         model.append_section(None, &s);
     }
 
+    if let Some(word) = menu.misspelled.as_ref().filter(|_| menu.editable) {
+        let s = gio::Menu::new();
+        for (i, suggestion) in menu.suggestions.iter().take(5).enumerate() {
+            let (v1, w) = (v.clone(), suggestion.clone());
+            add(&s, suggestion, &format!("spelling-{i}"), true, Box::new(move || v1.replace_misspelling(&w)));
+        }
+        if menu.suggestions.is_empty() {
+            add(&s, "No Suggestions", "spelling-none", false, Box::new(|| {}));
+        }
+        model.append_section(None, &s);
+        let s = gio::Menu::new();
+        let (v1, w) = (v.clone(), word.clone());
+        let label = format!("Add “{}” to Dictionary", quote(word));
+        add(&s, &label, "spelling-add", true, Box::new(move || v1.add_word_to_dictionary(&w)));
+        model.append_section(None, &s);
+    }
+
     if menu.editable {
         let s = gio::Menu::new();
         let v1 = v.clone();

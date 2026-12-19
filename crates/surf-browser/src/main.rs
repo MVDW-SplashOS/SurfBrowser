@@ -134,6 +134,7 @@ fn main() -> ExitCode {
     }
     surf_engine::set_content_blocking(prefs.block_ads());
     surf_engine::set_https_first(prefs.https_first());
+    surf_engine::set_spelling(prefs.spelling());
     surf_engine::set_paywall_bypass(prefs.bypass_paywalls());
     surf_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
     surf_ui::shields::load();
@@ -143,6 +144,7 @@ fn main() -> ExitCode {
     }
     prefs.connect_changed(|prefs| {
         surf_engine::set_https_first(prefs.https_first());
+        surf_engine::set_spelling(prefs.spelling());
         surf_engine::set_paywall_bypass(prefs.bypass_paywalls());
         surf_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });

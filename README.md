@@ -35,6 +35,14 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   while the browser runs, where they were, without their back history (CEF
   cannot restore it). A private window has its own list, gone with it.
 
+### Spelling
+
+Misspelled words in text fields are underlined, and the right-click menu
+has suggestions and "Add to Dictionary". The languages are the system's
+unless Settings names others (codes, such as `en-US, nl`); Chromium
+downloads a language's dictionary from Google once. Tor windows do not
+check spelling (`surf-engine/src/spelling.rs`).
+
 ### Passwords
 
 After signing in to a site, Surf offers to save the password; in a sign-in

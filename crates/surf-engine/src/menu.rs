@@ -29,6 +29,10 @@ pub struct ContextMenu {
     pub can_paste: bool,
     pub can_delete: bool,
     pub can_select_all: bool,
+    /// The word under the pointer, when it is misspelled, and what it may
+    /// have meant.
+    pub misspelled: Option<String>,
+    pub suggestions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +86,12 @@ impl ContextMenu {
             can_paste: has(E::CM_EDITFLAG_CAN_PASTE),
             can_delete: has(E::CM_EDITFLAG_CAN_DELETE),
             can_select_all: has(E::CM_EDITFLAG_CAN_SELECT_ALL),
+            misspelled: non_empty(text(params.misspelled_word())),
+            suggestions: {
+                let mut list = CefStringList::new();
+                params.dictionary_suggestions(Some(&mut list));
+                crate::media::string_list(&mut list)
+            },
         }
     }
 }

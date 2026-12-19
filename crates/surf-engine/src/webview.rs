@@ -666,6 +666,23 @@ impl WebView {
         })
     }
 
+    // ---- spelling ----------------------------------------------------------
+
+    /// Puts `word` in place of the misspelled one (see
+    /// [`ContextMenu::misspelled`]).
+    pub fn replace_misspelling(&self, word: &str) {
+        if let Some(h) = self.host() {
+            h.replace_misspelling(Some(&word.into()));
+        }
+    }
+
+    /// `word` is right from now on.
+    pub fn add_word_to_dictionary(&self, word: &str) {
+        if let Some(h) = self.host() {
+            h.add_word_to_dictionary(Some(&word.into()));
+        }
+    }
+
     // ---- printing (print.rs) -----------------------------------------------
 
     /// Writes the page to `path` as a PDF for `paper`; `done` gets whether
