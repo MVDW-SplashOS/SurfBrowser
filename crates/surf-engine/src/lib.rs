@@ -35,6 +35,7 @@ mod ime;
 mod keys;
 mod media;
 mod menu;
+mod page_frame;
 mod paywall;
 mod pip;
 mod prompts;

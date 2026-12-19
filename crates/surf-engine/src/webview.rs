@@ -3,7 +3,7 @@
 //! Internal tree (the widget uses a BinLayout):
 //!   SurfWebView
 //!     GtkOverlay
-//!       GtkGraphicsOffload > GtkPicture   page frames (dmabuf or CPU)
+//!       GtkGraphicsOffload > PageFrame    page frames (dmabuf or CPU)
 //!       GtkFixed > GtkPicture             popups such as <select> lists
 //!
 //! The CEF UI thread is the GTK main thread (see pump.rs), so CEF callbacks
@@ -25,6 +25,7 @@ use crate::egl::{Blitter, InPlane};
 use crate::frames::{self, Stats};
 use crate::keys;
 use crate::menu::ContextMenu;
+use crate::page_frame::PageFrame;
 
 /// The selected text in the focused frame: a text field's selection, else
 /// the document's (nothing from password fields, as in other browsers).
@@ -191,7 +192,7 @@ mod imp {
         pub(crate) ime: crate::ime::Ime,
 
         pub(super) overlay: OnceCell<gtk::Overlay>,
-        pub(super) picture: OnceCell<gtk::Picture>,
+        pub(super) picture: OnceCell<PageFrame>,
         pub(super) popup_layer: OnceCell<gtk::Fixed>,
         pub(super) popup: OnceCell<gtk::Picture>,
 
@@ -264,12 +265,18 @@ mod imp {
             obj.set_hexpand(true);
             obj.set_vexpand(true);
 
-            let picture = gtk::Picture::builder()
-                .can_shrink(true)
-                .content_fit(gtk::ContentFit::Fill)
-                .hexpand(true)
-                .vexpand(true)
-                .build();
+            // a new size goes to the page right after the layout, not a frame
+            // later (and not during it: CEF may call back)
+            let weak = obj.downgrade();
+            let picture = PageFrame::new(move || {
+                let weak = weak.clone();
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                    if let Some(view) = weak.upgrade() {
+                        view.update_size();
+                    }
+                    glib::ControlFlow::Break
+                });
+            });
             let offload = gtk::GraphicsOffload::new(Some(&picture));
             offload.set_black_background(true);
             let popup =
@@ -996,7 +1003,7 @@ impl WebView {
         if !imp.closed.replace(true) {
             imp.blitter.borrow_mut().take();
             if let Some(p) = imp.picture.get() {
-                p.set_paintable(None::<&gdk::Paintable>);
+                p.set_texture(None, 1.0);
             }
             self.emit_by_name::<()>("closed", &[]);
         }
@@ -1043,6 +1050,9 @@ impl WebView {
 
     pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
         if self.imp().is_fullscreen.replace(fullscreen) != fullscreen {
+            if let Some(p) = self.imp().picture.get() {
+                p.set_fit(fullscreen);
+            }
             self.notify_is_fullscreen();
         }
     }
@@ -1132,7 +1142,7 @@ impl WebView {
     /// Scales the shown frame down to [`THUMBNAIL_WIDTH`] on the GPU.
     fn keep_thumbnail(&self) {
         let imp = self.imp();
-        let Some(texture) = imp.picture.get().and_then(|p| p.paintable()).and_downcast::<gdk::Texture>() else {
+        let Some(texture) = imp.picture.get().and_then(|p| p.texture()) else {
             return;
         };
         let Some(renderer) = self.native().and_then(|n| n.renderer()) else { return };
@@ -1148,8 +1158,11 @@ impl WebView {
 
     fn show_texture(&self, popup: bool, texture: &gdk::Texture) {
         let imp = self.imp();
-        let target = if popup { imp.popup.get() } else { imp.picture.get() };
-        target.unwrap().set_paintable(Some(texture));
+        if popup {
+            imp.popup.get().unwrap().set_paintable(Some(texture));
+        } else {
+            imp.picture.get().unwrap().set_texture(Some(texture), imp.scale.get());
+        }
     }
 
     pub(crate) fn on_cpu_frame(&self, popup: bool, pixels: &[u8], width: i32, height: i32) {
@@ -1270,28 +1283,33 @@ impl WebView {
     fn track_size(&self) {
         let begin_frames = self.external_begin_frame();
         self.add_tick_callback(move |view, _| {
-            let imp = view.imp();
-            let host = view.host();
-            if let (true, Some(host)) = (begin_frames, &host) {
+            if let (true, Some(host)) = (begin_frames, view.host()) {
                 host.send_external_begin_frame();
             }
-            let size = (view.width(), view.height());
-            let scale = view.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale());
-            if size.0 > 0 && size.1 > 0 && size != imp.size.get() {
-                imp.size.set(size);
-                if let Some(host) = &host {
-                    host.was_resized();
-                }
-            }
-            if (scale - imp.scale.get()).abs() > f64::EPSILON {
-                imp.scale.set(scale);
-                if let Some(host) = &host {
-                    host.notify_screen_info_changed();
-                    host.was_resized();
-                }
-            }
+            view.update_size();
             glib::ControlFlow::Continue
         });
+    }
+
+    /// Passes a new size or scale on to the page.
+    fn update_size(&self) {
+        let imp = self.imp();
+        let host = self.host();
+        let size = (self.width(), self.height());
+        let scale = self.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale());
+        if size.0 > 0 && size.1 > 0 && size != imp.size.get() {
+            imp.size.set(size);
+            if let Some(host) = &host {
+                host.was_resized();
+            }
+        }
+        if (scale - imp.scale.get()).abs() > f64::EPSILON {
+            imp.scale.set(scale);
+            if let Some(host) = &host {
+                host.notify_screen_info_changed();
+                host.was_resized();
+            }
+        }
     }
 
     // ---- input -------------------------------------------------------------

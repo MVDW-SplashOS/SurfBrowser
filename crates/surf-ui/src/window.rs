@@ -1134,11 +1134,14 @@ impl Inner {
         // ends the page's fullscreen too
         let this = Rc::downgrade(self);
         self.window.connect_fullscreened_notify(move |w| {
+            let Some(this) = this.upgrade() else { return };
             if w.is_fullscreen() {
+                if this.current().is_some_and(|v| v.is_fullscreen()) {
+                    this.reveal_bars(false);
+                }
                 return;
             }
-            let Some(this) = this.upgrade() else { return };
-            this.toolbar.set_reveal_top_bars(true);
+            this.reveal_bars(true);
             let views: Vec<WebView> = this.tabs.borrow().iter().map(|t| t.view.clone()).collect();
             for v in views.iter().filter(|v| v.is_fullscreen()) {
                 v.exit_fullscreen();
@@ -1459,6 +1462,22 @@ impl Inner {
             return Some(Edge::Tab(tab, page));
         }
         above(self.new_tab_button.upcast_ref()).then_some(Edge::NewTab)
+    }
+
+    /// Shows or hides the bars above the page for a video's fullscreen, at
+    /// once: sliding, they gave the page a new size (and layout) every frame.
+    fn reveal_bars(&self, reveal: bool) {
+        const ANIMATIONS: &str = "gtk-enable-animations";
+        let settings = self.window.settings();
+        let animated = settings.is_gtk_enable_animations();
+        if animated {
+            settings.set_gtk_enable_animations(false);
+        }
+        self.toolbar.set_reveal_top_bars(reveal);
+        if animated {
+            // back to the system's value (and following it)
+            settings.reset_property(ANIMATIONS);
+        }
     }
 
     /// The free space above a tab (or the new-tab button) acts as part of
@@ -1919,11 +1938,18 @@ impl Inner {
                     view.exit_fullscreen();
                     return;
                 }
-                this.toolbar.set_reveal_top_bars(false);
-                this.window.fullscreen();
-            } else {
-                this.toolbar.set_reveal_top_bars(true);
+                // the bars go when the window is fullscreen, so that the page
+                // changes size once
+                if this.window.is_fullscreen() {
+                    this.reveal_bars(false);
+                } else {
+                    this.window.fullscreen();
+                }
+            } else if this.window.is_fullscreen() {
+                // the bars come back with the window's old size
                 this.window.unfullscreen();
+            } else {
+                this.reveal_bars(true);
             }
         });
         for prop in ["is-playing-audio", "muted"] {
