@@ -119,6 +119,8 @@ pub(crate) struct Inner {
     ext_key: String,
     tab_bar: adw::TabBar,
     new_tab_button: gtk::Button,
+    /// `<` and `>`, shown while the tabs do not fit.
+    scroll_buttons: [gtk::Button; 2],
     /// Shows the page title in popup windows (in place of the tabs).
     popup_title: gtk::Label,
     /// An extension's popup window (no tab strip).
@@ -306,6 +308,10 @@ impl BrowserWindow {
         popup_title.bind_property("visible", &popup_handle, "visible").sync_create().build();
         strip.append(&popup_handle);
         strip.append(&tab_bar);
+        let scroll_buttons = tab_scroll_buttons(&tab_bar);
+        for b in &scroll_buttons {
+            strip.append(b);
+        }
         new_tab.set_valign(gtk::Align::Center);
         strip.append(&new_tab);
         let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -351,6 +357,7 @@ impl BrowserWindow {
             ext_key: if private { String::new() } else { format!("w{}", NEXT_KEY.fetch_add(1, Ordering::Relaxed)) },
             tab_bar: tab_bar.clone(),
             new_tab_button: new_tab.clone(),
+            scroll_buttons,
             popup_title: popup_title.clone(),
             popup: Cell::new(false),
             tab_view,
@@ -461,6 +468,85 @@ fn fit_tabs(tab_bar: &adw::TabBar) {
     tab_bar.set_hexpand(false);
 }
 
+/// `<` and `>` for a tab bar with more tabs than fit: each scrolls most of
+/// what is in view further, and is dimmed at its end. They sit together
+/// after the tabs, so the first tab keeps the window's corner.
+fn tab_scroll_buttons(tab_bar: &adw::TabBar) -> [gtk::Button; 2] {
+    let buttons =
+        [("go-previous-symbolic", "Scroll Tabs Left"), ("go-next-symbolic", "Scroll Tabs Right")].map(|(icon, tip)| {
+            let b = ui::icon_button(icon, tip);
+            b.set_valign(gtk::Align::Center);
+            b.set_focus_on_click(false);
+            b.set_visible(false);
+            b
+        });
+    // the scrolled window of the tabs that are not pinned
+    fn find(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+        if let Some(s) = w.downcast_ref::<gtk::ScrolledWindow>() {
+            return (!s.has_css_class("pinned")).then(|| s.clone());
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    let Some(scrolled) = find(tab_bar.upcast_ref()) else { return buttons };
+    let adjustment = scrolled.hadjustment();
+
+    let update = {
+        let [left, right] = buttons.each_ref().map(|b| b.downgrade());
+        move |a: &gtk::Adjustment| {
+            let (Some(left), Some(right)) = (left.upgrade(), right.upgrade()) else { return };
+            let end = a.upper() - a.page_size();
+            let overflows = end - a.lower() > 1.0;
+            left.set_visible(overflows);
+            right.set_visible(overflows);
+            // dimmed, not insensitive: clicks would go through to the title
+            // bar, and one click too many at the end maximized the window
+            let dim = |b: &gtk::Button, live: bool| b.set_opacity(if live { 1.0 } else { 0.4 });
+            dim(&left, a.value() > a.lower() + 1.0);
+            dim(&right, a.value() < end - 1.0);
+        }
+    };
+    let u = update.clone();
+    adjustment.connect_value_changed(move |a| u(a));
+    adjustment.connect_changed(move |a| {
+        // it changes while the bar is laid out: not from inside that
+        let (a, update) = (a.clone(), update.clone());
+        glib::idle_add_local_once(move || update(&a));
+    });
+
+    let running: Rc<RefCell<Option<adw::TimedAnimation>>> = Rc::default();
+    for (button, direction) in buttons.iter().zip([-1.0, 1.0]) {
+        let (adjustment, scrolled, running) = (adjustment.clone(), scrolled.downgrade(), running.clone());
+        button.connect_clicked(move |_| {
+            let Some(scrolled) = scrolled.upgrade() else { return };
+            // clicks while it still scrolls add up
+            let from = match running.take() {
+                Some(old) if old.state() == adw::AnimationState::Playing => {
+                    let to = old.value_to();
+                    old.pause();
+                    to
+                }
+                _ => adjustment.value(),
+            };
+            let to = (from + direction * adjustment.page_size() * 0.75)
+                .clamp(adjustment.lower(), (adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
+            let a = adjustment.clone();
+            let target = adw::CallbackAnimationTarget::new(move |v| a.set_value(v));
+            let animation = adw::TimedAnimation::new(&scrolled, adjustment.value(), to, 250, target);
+            animation.set_easing(adw::Easing::EaseOutCubic);
+            animation.play();
+            running.replace(Some(animation));
+        });
+    }
+    buttons
+}
+
 /// Adwaita's icon for private windows (in the tab strip and on their
 /// blank tabs).
 pub(crate) const PRIVATE_ICON: &str = "user-not-tracked-symbolic";
@@ -540,7 +626,8 @@ pub fn style_private_windows() {
 /// What the free space around the tabs stands for.
 enum Edge {
     Tab(gtk::Widget, adw::TabPage),
-    NewTab,
+    /// The new-tab or a scroll button.
+    Button(gtk::Button),
 }
 
 /// How far beside a tab its free space reaches: over the gap to the
@@ -1475,8 +1562,11 @@ impl Inner {
             (from < to).then_some((from, to))
         };
         let tabs = tabs_in(&self.tab_bar).into_iter().filter_map(|(t, p)| Some((span(&t, true)?, Edge::Tab(t, p))));
-        let new_tab = span(self.new_tab_button.upcast_ref(), false).map(|s| (s, Edge::NewTab));
-        let targets: Vec<_> = tabs.chain(new_tab).collect();
+        let [left_button, right_button] = &self.scroll_buttons;
+        let buttons = [left_button, right_button, &self.new_tab_button]
+            .into_iter()
+            .filter_map(|b| Some((span(b.upcast_ref(), false)?, Edge::Button(b.clone()))));
+        let targets: Vec<_> = tabs.chain(buttons).collect();
         let at = nearest_span(x, targets.iter().map(|(s, _)| *s))?;
         targets.into_iter().nth(at).map(|(_, edge)| edge)
     }
@@ -1514,9 +1604,9 @@ impl Inner {
                     g.set_state(gtk::EventSequenceState::Claimed);
                     this.tab_view.set_selected_page(&page);
                 }
-                Some(Edge::NewTab) => {
+                Some(Edge::Button(button)) => {
                     g.set_state(gtk::EventSequenceState::Claimed);
-                    this.new_tab_button.emit_clicked();
+                    button.emit_clicked();
                 }
                 None => {}
             }
@@ -1534,7 +1624,7 @@ impl Inner {
             let edge = this.edge_target(x, y);
             let target = match &edge {
                 Some(Edge::Tab(tab, _)) => Some(tab.clone()),
-                Some(Edge::NewTab) => Some(this.new_tab_button.clone().upcast()),
+                Some(Edge::Button(button)) => Some(button.clone().upcast()),
                 None => None,
             };
             if *l.borrow() != target {
@@ -1554,7 +1644,7 @@ impl Inner {
             // the card: for the tab under the pointer, or the one below it
             let tab = match edge {
                 Some(Edge::Tab(tab, page)) => Some((tab, page)),
-                Some(Edge::NewTab) => None,
+                Some(Edge::Button(_)) => None,
                 None => this
                     .tab_bar
                     .compute_point(window, &gtk::graphene::Point::new(0.0, 0.0))
