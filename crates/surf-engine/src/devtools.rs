@@ -163,4 +163,12 @@ impl WebView {
     pub fn devtools(&self) -> Option<DevTools> {
         DevTools::new(self.host()?)
     }
+
+    /// Chromium's own DevTools for the page, in a window of their own: the
+    /// only place for the panels extensions add.
+    pub fn show_chromium_devtools(&self) {
+        let Some(host) = self.host() else { return };
+        let info = WindowInfo { runtime_style: RuntimeStyle::CHROME, ..Default::default() };
+        host.show_dev_tools(Some(&info), None, Some(&BrowserSettings::default()), None);
+    }
 }

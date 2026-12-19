@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 
 use crate::{favicons, ui};
 
+/// The folder extensions see as Chrome's "Other bookmarks".
+const OTHER: &str = "Other bookmarks";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bookmark {
     pub title: String,
@@ -229,6 +232,54 @@ impl Bookmarks {
             self.changed();
         }
         added
+    }
+
+    /// The list as extensions see it (chrome.bookmarks): the bar with its
+    /// folders, and the folder "Other bookmarks" as Chrome's place for those
+    /// not on the bar.
+    pub fn for_extensions(&self) -> Value {
+        let entries = |folder: &str| -> Vec<Value> {
+            self.items_in(folder).iter().map(|b| json!({"title": b.title, "url": b.url})).collect()
+        };
+        let mut bar: Vec<Value> = self
+            .folders()
+            .iter()
+            .filter(|f| *f != OTHER)
+            .map(|f| json!({"title": f, "children": entries(f)}))
+            .collect();
+        bar.extend(entries(""));
+        json!({"type": "bookmarks", "bar": bar, "other": entries(OTHER)})
+    }
+
+    /// An extension changed the list (`folders`, `items`); `merge` only adds.
+    /// Listeners run in any case: extensions get back what it became.
+    pub fn replace_from_extensions(&self, list: &Value, merge: bool) {
+        let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let items: Vec<Bookmark> = list["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|b| Bookmark { title: text(b, "title"), url: text(b, "url"), folder: text(b, "folder") })
+            .filter(|b| !b.url.is_empty())
+            .map(|b| if b.title.is_empty() { Bookmark { title: b.url.clone(), ..b } } else { b })
+            .collect();
+        if merge {
+            let new: Vec<_> = items.into_iter().map(|b| (b.title, b.url, b.folder)).collect();
+            self.import(&new);
+            return;
+        }
+        {
+            let mut seen = std::collections::HashSet::new();
+            let mut folders: Vec<String> = Vec::new();
+            for f in list["folders"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if !f.is_empty() && !folders.iter().any(|x| x == f) {
+                    folders.push(f.to_string());
+                }
+            }
+            *self.0.items.borrow_mut() = items.into_iter().filter(|b| seen.insert(b.url.clone())).collect();
+            *self.0.folders.borrow_mut() = folders;
+        }
+        self.changed();
     }
 
     pub fn remove(&self, url: &str) {
@@ -830,6 +881,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("surf-bookmarks-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("bookmarks.json")
+    }
+
+    #[test]
+    fn extensions_list_and_back() {
+        let b = Bookmarks::at(&temp("extensions"));
+        b.import(&[
+            ("One".into(), "https://one.example/".into(), String::new()),
+            ("Two".into(), "https://two.example/".into(), "News".into()),
+            ("Three".into(), "https://three.example/".into(), OTHER.into()),
+        ]);
+        let v = b.for_extensions();
+        assert_eq!(v["bar"][0]["title"], "News");
+        assert_eq!(v["bar"][0]["children"][0]["title"], "Two");
+        assert_eq!(v["bar"][1]["title"], "One");
+        assert_eq!(v["other"][0]["title"], "Three");
+        let entry = |t: &str, f: &str| json!({"title": t, "url": format!("https://{t}.example/"), "folder": f});
+        // a merge keeps what is here
+        b.replace_from_extensions(&json!({"folders": [], "items": [entry("four", "")]}), true);
+        assert_eq!(b.items().len(), 4);
+        // a change replaces it: an address once, an untitled one by its address
+        let list = json!({"folders": ["New", "New"], "items": [entry("one", "New"), entry("one", ""), {"title": "", "url": "https://x.example/"}]});
+        b.replace_from_extensions(&list, false);
+        assert_eq!(b.folders(), vec!["New".to_string()]);
+        let titles: Vec<String> = b.items().into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["one", "https://x.example/"]);
     }
 
     #[test]

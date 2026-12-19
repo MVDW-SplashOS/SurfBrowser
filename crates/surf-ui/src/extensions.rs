@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use serde_json::json;
 use surf_engine::{StoreReply, StoreRequest, WebView};
 use surf_extensions::{Extension, Registry, Source};
 
@@ -62,6 +63,41 @@ pub fn init(root: &Path) -> Vec<PathBuf> {
 /// The extensions running in this session.
 pub fn loaded() -> Vec<Extension> {
     state().loaded.borrow().clone()
+}
+
+/// The page an extension puts in place of the empty new tab (of several, the
+/// last added).
+pub fn new_tab_page() -> Option<String> {
+    let loaded = loaded();
+    let e = loaded.iter().rev().find(|e| e.manifest.new_tab.is_some())?;
+    Some(e.url(e.manifest.new_tab.as_deref()?))
+}
+
+/// What the user can allow an extension that runs, and whether it is
+/// (SplashOS's CEF): in private windows, user scripts.
+#[derive(Default)]
+struct Options {
+    private: Option<bool>,
+    user_scripts: Option<bool>,
+}
+
+fn options(id: &str) -> Options {
+    let v = surf_engine::query_host(&json!({"type": "extension_options", "extension": id})).unwrap_or_default();
+    Options { private: v["private"].as_bool(), user_scripts: v["user_scripts"].as_bool() }
+}
+
+/// The shortcuts extension `id` can have: (name, description, shortcut).
+fn commands(id: &str) -> Vec<(String, String, String)> {
+    let Some(browser) = crate::extension_host::any_browser() else { return Vec::new() };
+    let v = surf_engine::query_host(&json!({"type": "commands", "browser": browser, "all": true})).unwrap_or_default();
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for c in v["commands"].as_array().into_iter().flatten().filter(|c| c["extension"] == id) {
+        let text = |k: &str| c[k].as_str().unwrap_or_default().to_owned();
+        if !out.iter().any(|(name, ..)| *name == text("name")) {
+            out.push((text("name"), text("description"), text("shortcut")));
+        }
+    }
+    out
 }
 
 pub fn restart_needed() -> bool {
@@ -429,6 +465,19 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
                     button.connect_clicked(move |_| o(&url));
                     row.add_suffix(&button);
                 }
+                let running = loaded().iter().any(|l| l.id == e.id);
+                let can = if running { options(&e.id) } else { Options::default() };
+                if can.private.is_some() || can.user_scripts.is_some() || (running && !commands(&e.id).is_empty()) {
+                    let button = gtk::Button::builder()
+                        .icon_name("view-more-symbolic")
+                        .tooltip_text("Permissions and Shortcuts")
+                        .valign(gtk::Align::Center)
+                        .css_classes(["flat"])
+                        .build();
+                    let (p, e) = (parent.clone(), e.clone());
+                    button.connect_clicked(move |_| details(&p, &e));
+                    row.add_suffix(&button);
+                }
                 let remove = gtk::Button::builder()
                     .icon_name("user-trash-symbolic")
                     .tooltip_text("Remove")
@@ -513,6 +562,136 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
     let dialog = adw::Dialog::builder().title("Extensions").content_width(560).content_height(620).child(&view).build();
     let _ = dialog_cell.set(dialog.clone());
     dialog.present(Some(parent));
+}
+
+/// What an extension may do beyond its permissions, and its shortcuts.
+fn details(parent: &gtk::Widget, e: &Extension) {
+    let page = adw::PreferencesPage::new();
+    let can = options(&e.id);
+    let allow = adw::PreferencesGroup::builder().title("Allow").build();
+    for (option, state, title, subtitle) in [
+        (
+            "private",
+            can.private,
+            "Run in private windows",
+            "It can see what you do there, and may keep it. Never in Tor windows.",
+        ),
+        (
+            "user_scripts",
+            can.user_scripts,
+            "Run user scripts",
+            "Scripts you add to it change pages. Nobody checked them: add only those you trust.",
+        ),
+    ] {
+        let Some(on) = state else { continue };
+        let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
+        let id = e.id.clone();
+        row.connect_active_notify(move |r| {
+            let m =
+                json!({"type": "set_extension_option", "extension": id, "option": option, "enabled": r.is_active()});
+            surf_engine::post_host_message(&m);
+        });
+        allow.add(&row);
+    }
+    if can.private.is_some() || can.user_scripts.is_some() {
+        page.add(&allow);
+    }
+    let shortcuts = commands(&e.id);
+    let group = adw::PreferencesGroup::builder().title("Keyboard Shortcuts").build();
+    for (name, description, shortcut) in &shortcuts {
+        let title = match (description.as_str(), name.starts_with("_execute_")) {
+            ("", true) => "Use the extension",
+            ("", false) => name,
+            (d, _) => d,
+        };
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(title)).activatable(true).build();
+        let label = gtk::Label::builder().css_classes(["dim-label"]).build();
+        let show = |label: &gtk::Label, shortcut: &str| {
+            label.set_label(if shortcut.is_empty() { "Not set" } else { shortcut });
+        };
+        show(&label, shortcut);
+        row.add_suffix(&label);
+        let (id, name) = (e.id.clone(), name.clone());
+        row.connect_activated(move |row| {
+            let (id, name, label) = (id.clone(), name.clone(), label.clone());
+            ask_shortcut(row.upcast_ref(), &row.title(), move |shortcut| {
+                show(&label, &shortcut);
+                surf_engine::post_host_message(
+                    &json!({"type": "set_shortcut", "extension": id, "name": name, "shortcut": shortcut}),
+                );
+                let windows: Vec<gtk::Window> =
+                    CURRENT_TABS.with_borrow(|l| l.iter().filter_map(|(w, _)| w.upgrade()).collect());
+                for w in windows {
+                    sync_shortcuts(&w);
+                }
+            });
+        });
+        group.add(&row);
+    }
+    if !shortcuts.is_empty() {
+        page.add(&group);
+    }
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(&page));
+    let dialog = adw::Dialog::builder()
+        .title(&e.manifest.name)
+        .content_width(460)
+        .content_height(if shortcuts.is_empty() { 260 } else { 480 })
+        .child(&view)
+        .build();
+    dialog.present(Some(parent));
+}
+
+/// Asks for a key combination; `set` gets it as Chrome writes it
+/// ("Ctrl+Shift+Y", "" for none).
+fn ask_shortcut(parent: &gtk::Widget, title: &str, set: impl Fn(String) + 'static) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(title)
+        .body("Press the new keys, with Ctrl or Alt.\nBackspace removes the shortcut, Escape cancels.")
+        .build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.set_close_response("cancel");
+    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    let d = dialog.downgrade();
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let Some(d) = d.upgrade() else { return glib::Propagation::Proceed };
+        let found = match key {
+            gdk::Key::Escape | gdk::Key::Tab | gdk::Key::ISO_Left_Tab => return glib::Propagation::Proceed,
+            gdk::Key::BackSpace => Some(String::new()),
+            _ => chrome_shortcut(key, state),
+        };
+        if let Some(shortcut) = found {
+            set(shortcut);
+            d.close();
+        }
+        glib::Propagation::Stop
+    });
+    dialog.add_controller(keys);
+    dialog.present(Some(parent));
+}
+
+/// Pressed keys as Chrome writes a shortcut; None for what it does not
+/// accept (no Ctrl or Alt, both of them, or a key it has no name for).
+fn chrome_shortcut(key: gdk::Key, state: gdk::ModifierType) -> Option<String> {
+    let has = |m| state.contains(m);
+    let (ctrl, alt) = (has(gdk::ModifierType::CONTROL_MASK), has(gdk::ModifierType::ALT_MASK));
+    if ctrl == alt {
+        return None;
+    }
+    let name = key.to_upper().name()?;
+    let key = match name.as_str() {
+        k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => k,
+        "comma" => "Comma",
+        "period" => "Period",
+        "space" => "Space",
+        "Page_Up" => "PageUp",
+        "Page_Down" => "PageDown",
+        k @ ("Home" | "End" | "Insert" | "Delete" | "Up" | "Down" | "Left" | "Right") => k,
+        _ => return None,
+    };
+    let shift = if has(gdk::ModifierType::SHIFT_MASK) { "Shift+" } else { "" };
+    Some(format!("{}+{shift}{key}", if ctrl { "Ctrl" } else { "Alt" }))
 }
 
 // ---- toolbar ---------------------------------------------------------------
@@ -791,7 +970,8 @@ fn set_pinned(id: &str, pinned: bool) {
 /// The toolbar's extension area: a button for each pinned extension, then
 /// the extensions menu (all running extensions, each with a pin). Pinning
 /// takes effect at once, in every window.
-pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
+/// (`private`: for a private window, with the extensions allowed there).
+pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>, private: bool) -> gtk::Box {
     let row = gtk::Box::builder().spacing(2).build();
     let fill: Rc<dyn Fn()> = {
         let row = row.downgrade();
@@ -800,12 +980,14 @@ pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
             while let Some(c) = row.first_child() {
                 row.remove(&c);
             }
-            let running: Vec<Extension> = loaded().into_iter().filter(|e| e.manifest.action.is_some()).collect();
+            let loaded: Vec<Extension> =
+                loaded().into_iter().filter(|e| !private || options(&e.id).private == Some(true)).collect();
+            let running: Vec<Extension> = loaded.iter().filter(|e| e.manifest.action.is_some()).cloned().collect();
             let registry = registry();
             for e in running.iter().filter(|e| registry.is_pinned(&e.id)) {
                 row.append(&pinned_button(e, open_tab.clone(), manage.clone()));
             }
-            if !loaded().is_empty() {
+            if !loaded.is_empty() {
                 row.append(&extensions_menu(&running, open_tab.clone(), manage.clone()));
             }
         })
@@ -1255,4 +1437,22 @@ fn toggle_side_panel(widget: &gtk::Widget, extension: &str, view: &WebView) -> b
     };
     w.toggle_side_panel(extension);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_as_chrome_writes_them() {
+        use gdk::{Key, ModifierType as M};
+        let f = |k, m| chrome_shortcut(k, m);
+        assert_eq!(f(Key::y, M::CONTROL_MASK).as_deref(), Some("Ctrl+Y"));
+        assert_eq!(f(Key::Y, M::ALT_MASK | M::SHIFT_MASK).as_deref(), Some("Alt+Shift+Y"));
+        assert_eq!(f(Key::Page_Up, M::CONTROL_MASK).as_deref(), Some("Ctrl+PageUp"));
+        assert_eq!(f(Key::comma, M::ALT_MASK).as_deref(), Some("Alt+Comma"));
+        assert_eq!(f(Key::y, M::SHIFT_MASK), None);
+        assert_eq!(f(Key::y, M::CONTROL_MASK | M::ALT_MASK), None);
+        assert_eq!(f(Key::Control_L, M::CONTROL_MASK), None);
+    }
 }

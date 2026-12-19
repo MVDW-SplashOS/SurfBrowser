@@ -38,7 +38,11 @@ fn private_context() -> Option<RequestContext> {
         if ctx.is_none() {
             // An empty cache path: nothing of it is written to disk.
             let mut handler = PrivateContextHandler::new();
-            *ctx = request_context_create_context(Some(&RequestContextSettings::default()), Some(&mut handler));
+            // SplashOS's CEF takes this (without a meaning in memory) as:
+            // extensions the user allowed in private windows may come in.
+            // Never for Tor's context.
+            let settings = RequestContextSettings { persist_session_cookies: 1, ..Default::default() };
+            *ctx = request_context_create_context(Some(&settings), Some(&mut handler));
         }
         ctx.clone()
     })

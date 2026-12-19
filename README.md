@@ -124,13 +124,30 @@ one from a store link or ID, or loads an unpacked folder. Store extensions are
 checked for updates once a day; an update is used from the next start
 (`SURF_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the
 running extensions; pin one to give it a button of its own on the toolbar
-(new ones start unpinned, as in Chrome). They do not run in private windows.
+(new ones start unpinned, as in Chrome). In private windows
+only those you allow there run; in Tor windows none do.
 
 With SplashOS's CEF build (`engine/patches/splash`) extensions work as in
 Chrome:
 - **Windows and tabs.** Surf's windows and tabs are Chrome windows
   and tabs to them (`chrome.windows`, tab index, `tabs.create`/`remove`/
-  `update`, `captureVisibleTab`, `runtime.openOptionsPage`).
+  `update`/`move`/`duplicate`/`group`, pinning, `captureVisibleTab`,
+  `runtime.openOptionsPage`). Tab groups are Surf's groups (`tabGroups`), and
+  `tabs.discard` puts a tab to sleep until it is shown again.
+- **Closed tabs.** `sessions` lists and reopens the closed tabs and windows
+  of Ctrl+Shift+T.
+- **Bookmarks.** `bookmarks` reads and changes Surf's bookmarks. Surf has
+  folders one deep and an address once: deeper folders end up next to their
+  parent. Chrome's "Other bookmarks" is the folder of that name.
+- **New tab page.** An extension's replaces the empty page (not a start page
+  you set, and not in private windows).
+- **Address bar.** An extension's keyword and a space hand the address bar to
+  it (`omnibox`).
+- **Sharing and recording.** `desktopCapture` asks what to share: a screen or
+  window (the system's picker follows), or a tab. `tabCapture` records the
+  tab its button was clicked on.
+- **DevTools panels.** Chromium's DevTools show them: the puzzle button in
+  Surf's DevTools opens those, in a window of their own.
 - **Popup windows.** `windows.create({type: "popup"})` opens a window with
   only a title.
 - **Toolbar buttons.** A button shows the extension's badge, icon and title
@@ -139,7 +156,10 @@ Chrome:
 - **Context menus.** Items added with `contextMenus` appear in the page's
   right-click menu, under the extension's name when it has several.
 - **Keyboard shortcuts.** Manifest `commands` work, `_execute_action`
-  included.
+  included. Change them in Menu → Extensions → ⋮.
+- **Private windows and user scripts.** Also in ⋮, both off at first: run in
+  private windows (with one background for both, also for extensions that ask
+  for a split one), and run user scripts (Tampermonkey and the like need it).
 - **Permission requests.** `permissions.request` asks in a dialog.
 - **Side panels.** `sidePanel` pages open at the right of the window: from
   the button's right-click menu ("Open Side Panel"), with `sidePanel.open`,
@@ -561,8 +581,9 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Google Picture-in-Picture one is mapped to the built-in feature), and
   context menus, shortcuts, permission requests and side panels don't work.
   `tabs.detectLanguage` reads the page's `lang` attribute (CEF has no
-  language detection), and `chrome://extensions/shortcuts` has no page to
-  change shortcuts.
+  language detection), `tabs.highlight` selects one tab, `identity.getAuthToken`
+  needs Chrome's Google sign-in (`launchWebAuthFlow` works), and extensions
+  cannot open private windows.
 - HTTPS-First (Settings: Always Use Secure Connections, on by default):
   http:// addresses load over https:// when the site supports it; else a
   page asks before opening the site over http:// (for that site until the
@@ -574,7 +595,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.6`, arguments in its notes). The
+  build with them (release `cef-158.0.7.7`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools has Elements, Console and Network, not Chrome's Sources

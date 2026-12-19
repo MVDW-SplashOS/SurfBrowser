@@ -150,6 +150,20 @@ impl Panel {
         let close_button =
             gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close DevTools (F12)").build();
         header.pack_end(&close_button);
+        // panels of extensions (React, Vue, …) only exist in Chromium's own
+        if crate::extensions::loaded().iter().any(|e| e.manifest.devtools) {
+            let button = gtk::Button::builder()
+                .icon_name("application-x-addon-symbolic")
+                .tooltip_text("Chromium DevTools, with Extensions’ Panels")
+                .build();
+            let v = view.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(v) = v.upgrade() {
+                    v.show_chromium_devtools();
+                }
+            });
+            header.pack_end(&button);
+        }
         let root = adw::ToolbarView::builder().content(&stack).width_request(320).build();
         root.add_top_bar(&header);
         let d = dock.downgrade();

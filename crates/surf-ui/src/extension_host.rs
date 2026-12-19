@@ -4,7 +4,10 @@
 //! carries out what extensions ask for: open a tab (tabs.create,
 //! runtime.openOptionsPage) or a window (windows.create, popup windows too),
 //! close, focus, resize them, show an extension's popup (action.openPopup),
-//! redraw a toolbar button (badge, icon). Private windows are not reported.
+//! redraw a toolbar button (badge, icon), move, pin, group and duplicate
+//! tabs, reopen closed ones, search, share the screen, change bookmarks. CEF
+//! shows private windows only to extensions the user allowed there; Tor
+//! windows are not reported at all.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -34,6 +37,9 @@ pub fn init(new_window: impl Fn(Vec<String>) -> Option<String> + 'static) -> boo
 }
 
 pub(crate) fn register(inner: &Rc<Inner>) {
+    if inner.extension_key().is_empty() {
+        return;
+    }
     WINDOWS.with_borrow_mut(|w| {
         w.retain(|(_, i)| i.upgrade().is_some());
         w.push((inner.extension_key().to_owned(), Rc::downgrade(inner)));
@@ -56,9 +62,15 @@ fn window(key: &str) -> Option<Rc<Inner>> {
     windows().into_iter().find(|w| w.extension_key() == key)
 }
 
-/// The window in use: the active one, else the newest.
+/// Any open page of the normal session, to ask the engine with.
+pub(crate) fn any_browser() -> Option<i32> {
+    windows().iter().filter(|w| !w.is_private()).find_map(|w| w.first_view()?.browser_id())
+}
+
+/// The window in use: the active one, else the newest (no private one: what
+/// is opened here belongs to the normal session).
 fn current_window() -> Option<Rc<Inner>> {
-    let all = windows();
+    let all: Vec<_> = windows().into_iter().filter(|w| !w.is_private()).collect();
     all.iter().find(|w| w.gtk_window().is_active()).cloned().or_else(|| all.last().cloned())
 }
 
@@ -118,7 +130,83 @@ fn handle(m: Value) {
                 w.activate_page(&page);
                 w.report_to_extensions();
             }
+            reply(&m, json!({}));
         }
+        "pin_tab" => {
+            if let Some((w, page, _)) = int_of(&m, "browser").and_then(|id| find_browser(id as i32)) {
+                w.pin_tab(&page, bool_of(&m, "pinned").unwrap_or(true));
+            }
+        }
+        "tab_discarded" => log::info!("an extension put tab {} to sleep", int_of(&m, "browser").unwrap_or(0)),
+        "duplicate_tab" => {
+            let new = int_of(&m, "browser")
+                .and_then(|id| find_browser(id as i32))
+                .and_then(|(w, page, _)| Some((w.duplicate_tab(&page)?, w)));
+            match new {
+                Some((view, w)) => reply_when_ready(m, &w, &view),
+                None => error(&m, "The tab closed"),
+            }
+        }
+        "move_tabs" => answer(&m, move_tabs(&m)),
+        "group_tabs" => answer(&m, group_tabs(&m)),
+        "ungroup_tabs" => {
+            for (w, page, _) in browsers_of(&m) {
+                w.ungroup_tab(&page);
+            }
+            reply(&m, json!({}));
+        }
+        "update_group" => {
+            let text = |k: &str| m.get(k).and_then(Value::as_str);
+            let result = window(str_of(&m, "window"))
+                .ok_or_else(|| "No such window".to_owned())
+                .and_then(|w| w.update_group(group_of(&m), text("title"), text("color"), bool_of(&m, "collapsed")));
+            answer(&m, result);
+        }
+        "move_group" => {
+            let from = window(str_of(&m, "window"));
+            let to = if m.get("to").is_some() { window(str_of(&m, "to")) } else { from.clone() };
+            let index = int_of(&m, "index").unwrap_or(-1) as i32;
+            let result = match (from, to) {
+                (Some(from), Some(to)) => from.move_group(group_of(&m), &to, index),
+                _ => Err("No such window".to_owned()),
+            };
+            answer(&m, result);
+        }
+        "recently_closed" => {
+            let max = int_of(&m, "max").unwrap_or(25).max(0) as usize;
+            reply(&m, json!({"sessions": Inner::recently_closed(max)}));
+        }
+        "restore_session" => {
+            let id = m.get("id").and_then(Value::as_str);
+            match current_window().and_then(|w| w.restore_closed(id)) {
+                Some((w, Some(view))) => reply_when_ready(m, &w, &view),
+                Some((w, None)) => {
+                    // once its tabs are there
+                    let views: Vec<WebView> = w.tab_list().into_iter().map(|(_, view)| view).collect();
+                    let left = Rc::new(std::cell::Cell::new(views.len()));
+                    let m = Rc::new(m);
+                    for view in views {
+                        let (w, m, left) = (w.clone(), m.clone(), left.clone());
+                        view.on_browser_ready(move |_| {
+                            left.set(left.get() - 1);
+                            if left.get() == 0 {
+                                w.report_to_extensions();
+                                reply(&m, json!({"window": w.extension_key()}));
+                            }
+                        });
+                    }
+                }
+                None => error(&m, "There is nothing to restore"),
+            }
+        }
+        "search" => search(m),
+        "choose_desktop" => choose_desktop(m),
+        "omnibox_suggestions" => crate::omnibox::extension_suggestions(&m),
+        // (not from inside Chromium's own change of them)
+        "bookmarks_changed" => {
+            glib::idle_add_local_once(move || crate::bookmarks::store().replace_from_extensions(&m, false));
+        }
+        "bookmarks_merge" => crate::bookmarks::store().replace_from_extensions(&m, true),
         "create_window" => create_window(m),
         "update_window" => {
             if let Some(w) = window(str_of(&m, "window")) {
@@ -238,9 +326,202 @@ fn create_tab(m: Value) {
     reply_when_ready(m, &target, &view);
 }
 
+fn answer(m: &Value, result: Result<(), String>) {
+    match result {
+        Ok(()) => reply(m, json!({})),
+        Err(e) => error(m, &e),
+    }
+}
+
+fn group_of(m: &Value) -> crate::tab_groups::GroupId {
+    int_of(m, "group").unwrap_or(-1) as _
+}
+
+/// The tabs a message names ("browsers"), with their windows.
+fn browsers_of(m: &Value) -> Vec<(Rc<Inner>, adw::TabPage, WebView)> {
+    let ids = m.get("browsers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64);
+    ids.filter_map(|id| find_browser(id as i32)).collect()
+}
+
+fn move_tabs(m: &Value) -> Result<(), String> {
+    let mut index = int_of(m, "index").unwrap_or(-1) as i32;
+    let to = match m.get("window") {
+        Some(_) => Some(window(str_of(m, "window")).ok_or("No such window")?),
+        None => None,
+    };
+    for (w, page, _) in browsers_of(m) {
+        let to = to.clone().unwrap_or_else(|| w.clone());
+        w.move_tab_to(&page, &to, index)?;
+        if index >= 0 {
+            index += 1;
+        }
+        w.report_to_extensions();
+        to.report_to_extensions();
+    }
+    Ok(())
+}
+
+fn group_tabs(m: &Value) -> Result<(), String> {
+    let to = window(str_of(m, "window")).ok_or("No such window")?;
+    let mut pages = Vec::new();
+    for (w, page, _) in browsers_of(m) {
+        if !Rc::ptr_eq(&w, &to) {
+            w.move_tab_to(&page, &to, -1)?;
+        }
+        pages.push(page);
+    }
+    to.group_tabs(&pages, m.get("group").is_some().then(|| group_of(m)))
+}
+
+fn search(m: Value) {
+    let words = str_of(&m, "text").to_owned();
+    if let Some((w, _, view)) = int_of(&m, "browser").and_then(|id| find_browser(id as i32)) {
+        view.load_uri(&w.search_address(&words));
+        return reply(&m, json!({}));
+    }
+    let Some(w) = window(str_of(&m, "window")).or_else(current_window) else { return error(&m, "No active browser.") };
+    let url = w.search_address(&words);
+    match str_of(&m, "where") {
+        "tab" => {
+            w.add_tab_at(&url, true, -1);
+        }
+        "window" => {
+            let new_window = NEW_WINDOW.with_borrow(Clone::clone);
+            if new_window.and_then(|n| n(vec![url])).is_none() {
+                return error(&m, "Cannot open a window");
+            }
+        }
+        _ => w.load_here(&url),
+    }
+    reply(&m, json!({}));
+}
+
+/// desktopCapture.chooseDesktopMedia: the user picks the screen (the
+/// system's picker follows on Wayland) or one of the tabs.
+fn choose_desktop(m: Value) {
+    let Some(w) = current_window() else { return error(&m, "No window") };
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let choice: Rc<RefCell<Value>> = Rc::new(RefCell::new(json!({})));
+    let mut first: Option<gtk::CheckButton> = None;
+    let mut add = |title: &str, icon: Option<gtk::gdk::Texture>, name: &str, value: Value| {
+        let check = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
+        check.set_group(first.as_ref());
+        let c = choice.clone();
+        let v = value.clone();
+        check.connect_toggled(move |b| {
+            if b.is_active() {
+                *c.borrow_mut() = v.clone();
+            }
+        });
+        if first.is_none() {
+            first = Some(check.clone());
+            check.set_active(true);
+        }
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(title))
+            .title_lines(1)
+            .activatable_widget(&check)
+            .build();
+        let image = match icon {
+            Some(t) => gtk::Image::from_paintable(Some(&t)),
+            None => gtk::Image::from_icon_name(name),
+        };
+        image.set_pixel_size(16);
+        row.add_prefix(&image);
+        row.add_prefix(&check);
+        list.append(&row);
+    };
+    if bool_of(&m, "screen").unwrap_or(false) {
+        add("A screen or window", None, "video-display-symbolic", json!({"screen": true}));
+    }
+    if bool_of(&m, "tabs").unwrap_or(false) {
+        for w in windows().iter().filter(|w| !w.is_private()) {
+            for (title, view) in w.tab_list() {
+                let Some(id) = view.browser_id() else { continue };
+                add(&title, crate::favicons::get(&view.uri()), "web-browser-symbolic", json!({"browser": id}));
+            }
+        }
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Share with “{}”?", str_of(&m, "name")))
+        .body("It will see what you choose until it stops sharing.")
+        .extra_child(&scroll)
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("share", "Share")]);
+    dialog.set_response_appearance("share", adw::ResponseAppearance::Suggested);
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        let choice = if response == "share" { choice.borrow().clone() } else { json!({}) };
+        reply(&m, choice);
+    });
+    w.gtk_window().present();
+    dialog.present(Some(w.gtk_window()));
+}
+
+/// Tells an extension what is typed after its keyword (chrome.omnibox).
+pub(crate) fn omnibox_event(extension: &str, event: &str, text: &str, id: i32) {
+    let browser = current_window().and_then(|w| w.current_view()).and_then(|v| v.browser_id()).unwrap_or(0);
+    surf_engine::post_host_message(
+        &json!({"type": "omnibox", "extension": extension, "event": event, "text": text, "id": id, "browser": browser}),
+    );
+}
+
+/// The page in front gets the keyboard back; its address.
+pub(crate) fn leave_address_bar() -> String {
+    let Some(view) = current_window().and_then(|w| w.current_view()) else { return String::new() };
+    view.grab_focus();
+    let uri = view.uri();
+    if uri == "about:blank" { String::new() } else { uri.to_string() }
+}
+
+/// Opens an extension's page from a private window: it belongs to the normal
+/// session.
+pub(crate) fn open_in_normal_window(url: &str) {
+    match current_window() {
+        Some(w) => {
+            w.add_tab_at(url, true, -1);
+            w.gtk_window().present();
+        }
+        None => {
+            if let Some(new_window) = NEW_WINDOW.with_borrow(Clone::clone) {
+                new_window(vec![url.to_owned()]);
+            }
+        }
+    }
+}
+
+/// Gives extensions the browser's bookmarks, now and after every change.
+pub fn share_bookmarks() {
+    let store = crate::bookmarks::store();
+    let send = || {
+        surf_engine::post_host_message(&crate::bookmarks::store().for_extensions());
+    };
+    store.connect_changed(send);
+    send();
+}
+
 fn create_window(m: Value) {
-    if m.get("tab").is_some() {
-        return error(&m, "Moving a tab into a new window is not supported");
+    if let Some(id) = int_of(&m, "tab") {
+        let moved = find_browser(id as i32).and_then(|(w, page, _)| {
+            let new = w.tab_to_new_window(&page)?;
+            w.report_to_extensions();
+            Some(new)
+        });
+        let Some(w) = moved else { return error(&m, "Cannot move the tab") };
+        if str_of(&m, "kind") == "popup" {
+            w.set_popup_mode();
+        }
+        update_window(&w, &m);
+        return reply(&m, json!({"window": w.extension_key()}));
+    }
+    if bool_of(&m, "private").unwrap_or(false) {
+        return error(&m, "Extensions cannot open private windows");
     }
     let urls: Vec<String> = m
         .get("urls")

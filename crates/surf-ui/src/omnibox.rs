@@ -3,6 +3,8 @@
 //! suggestions (when the setting allows, never in private windows). Up and
 //! Down choose, Enter opens, Escape closes. Typing the start of a visited
 //! site completes it in place, as Chrome does ("yout" → "youtube.com/").
+//! An extension's keyword and a space hand the address bar to it: it gets
+//! what is typed and makes the suggestions (chrome.omnibox).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,6 +25,8 @@ enum Suggestion {
     Go { url: String, title: String, starred: bool },
     /// Search for words.
     Search(String),
+    /// For the extension whose keyword was typed.
+    Extension { id: String, keyword: String, content: String, label: String, name: String },
 }
 
 impl Suggestion {
@@ -31,8 +35,37 @@ impl Suggestion {
         match self {
             Self::Go { url, .. } => url.clone(),
             Self::Search(words) => words.clone(),
+            Self::Extension { keyword, content, .. } => format!("{keyword} {content}"),
         }
     }
+}
+
+thread_local! {
+    /// The address bars, for extensions' answers.
+    static BARS: RefCell<Vec<std::rc::Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An extension's suggestions arrived ("omnibox_suggestions").
+pub(crate) fn extension_suggestions(m: &serde_json::Value) {
+    let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    let extension = text(m, "extension");
+    let bars = BARS.with_borrow(|l| l.iter().filter_map(std::rc::Weak::upgrade).collect::<Vec<_>>());
+    let Some(bar) = bars.into_iter().find(|b| b.extension.borrow().as_deref() == Some(&extension)) else { return };
+    if m["id"].as_u64() != Some(bar.generation.get()) {
+        return;
+    }
+    let mut rows: Vec<Suggestion> = bar.rows.borrow().iter().take(1).cloned().collect();
+    let Some(Suggestion::Extension { id, keyword, name, .. }) = rows.first().cloned() else { return };
+    for s in m["suggestions"].as_array().into_iter().flatten().take(MATCHES + SEARCHES) {
+        rows.push(Suggestion::Extension {
+            id: id.clone(),
+            keyword: keyword.clone(),
+            content: text(s, "content"),
+            label: text(s, "description"),
+            name: name.clone(),
+        });
+    }
+    bar.show(rows);
 }
 
 struct Inner {
@@ -57,6 +90,8 @@ struct Inner {
     /// Requests for search suggestions; answers to older ones are dropped.
     generation: Cell<u64>,
     pending: RefCell<Option<glib::SourceId>>,
+    /// The extension that has the address bar now.
+    extension: RefCell<Option<String>>,
 }
 
 const CSS: &str = "
@@ -106,6 +141,11 @@ pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: b
         quiet: Cell::new(false),
         generation: Cell::new(0),
         pending: RefCell::new(None),
+        extension: RefCell::new(None),
+    });
+    BARS.with_borrow_mut(|l| {
+        l.retain(|b| b.strong_count() > 0);
+        l.push(Rc::downgrade(&inner));
     });
 
     let weak = Rc::downgrade(&inner);
@@ -162,6 +202,7 @@ pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: b
             }
             Key::Return | Key::KP_Enter | Key::ISO_Enter => match inner.list.selected_row() {
                 Some(row) => inner.open(row.index()),
+                None if inner.extension.borrow().is_some() => inner.open(0),
                 None => {
                     inner.hide();
                     return glib::Propagation::Proceed;
@@ -228,6 +269,46 @@ impl Inner {
             id.remove();
         }
         self.panel.set_visible(false);
+        self.leave_extension();
+    }
+
+    /// The extension that had the address bar no longer has it.
+    fn leave_extension(&self) {
+        if let Some(id) = self.extension.take() {
+            crate::extension_host::omnibox_event(&id, "cancelled", "", 0);
+        }
+    }
+
+    /// `text` starts with an extension's keyword: the extension gets the
+    /// rest.
+    fn to_extension(&self, text: &str) -> bool {
+        let found = (!self.private).then(|| text.split_once(' ')).flatten().and_then(|(word, rest)| {
+            let word = word.to_lowercase();
+            let e = crate::extensions::loaded().into_iter().find(|e| e.manifest.keyword.as_deref() == Some(&word))?;
+            Some((e.id, e.manifest.name, word, rest.to_owned()))
+        });
+        let Some((id, name, keyword, content)) = found else {
+            self.leave_extension();
+            return false;
+        };
+        if self.extension.borrow().as_deref() != Some(&id) {
+            self.leave_extension();
+            *self.extension.borrow_mut() = Some(id.clone());
+            crate::extension_host::omnibox_event(&id, "started", "", 0);
+        }
+        if let Some(p) = self.pending.take() {
+            p.remove();
+        }
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let label = surf_engine::query_host(&serde_json::json!({"type": "omnibox_default", "extension": id}))
+            .and_then(|v| v["description"].as_str().map(|d| d.replace("%s", &content)))
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| content.clone());
+        let first = Suggestion::Extension { id: id.clone(), keyword, content: content.clone(), label, name };
+        self.show(vec![first]);
+        crate::extension_host::omnibox_event(&id, "changed", &content, generation as i32);
+        true
     }
 
     /// Completes a visited site's address in place, the added part selected
@@ -253,6 +334,9 @@ impl Inner {
     fn update(self: &Rc<Self>, text: &str) {
         if text.trim().is_empty() {
             self.hide();
+            return;
+        }
+        if self.to_extension(text) {
             return;
         }
         let mut rows = vec![self.default_row(text)];
@@ -367,10 +451,17 @@ impl Inner {
 
     fn open(&self, index: i32) {
         let Some(s) = self.rows.borrow().get(index as usize).cloned() else { return };
+        if let Suggestion::Extension { id, content, .. } = &s {
+            self.extension.take();
+            self.hide();
+            self.set_text(&crate::extension_host::leave_address_bar());
+            return crate::extension_host::omnibox_event(id, "entered", content, 0);
+        }
         self.hide();
         let url = match &s {
             Suggestion::Go { url, .. } => url.clone(),
             Suggestion::Search(words) => address::search(words, &self.prefs.search_template()),
+            Suggestion::Extension { .. } => return,
         };
         self.set_text(&url);
         (self.go)(&url);
@@ -395,6 +486,11 @@ fn row(s: &Suggestion, first: bool, engine: &str) -> gtk::ListBoxRow {
             gtk::Image::from_icon_name("system-search-symbolic"),
             words.clone(),
             if first && !engine.is_empty() { format!("{engine} Search") } else { String::new() },
+        ),
+        Suggestion::Extension { label, name, .. } => (
+            gtk::Image::from_icon_name("application-x-addon-symbolic"),
+            if label.is_empty() { name.clone() } else { label.clone() },
+            if first && !label.is_empty() { name.clone() } else { String::new() },
         ),
     };
     icon.set_pixel_size(16);

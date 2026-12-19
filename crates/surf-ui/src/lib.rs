@@ -38,7 +38,7 @@ pub mod ui;
 pub mod widevine;
 mod window;
 
-pub use extension_host::init as init_extension_host;
+pub use extension_host::{init as init_extension_host, share_bookmarks};
 pub use window::{
     BrowserWindow, OPEN_WINDOW, Session, TabId, open_window, set_empty_window_factory, style_private_windows,
 };

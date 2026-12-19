@@ -1,23 +1,790 @@
---- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
-+++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
-@@ -271,6 +271,17 @@
-   std::optional<TabsEventRouterPlatformDelegate> platform_delegate_;
- };
+--- a/chrome/browser/extensions/api/debugger/debugger_api.cc
++++ b/chrome/browser/extensions/api/debugger/debugger_api.cc
+@@ -53,6 +53,7 @@
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/extension_util.h"
++#include "extensions/browser/splash_private.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/constants.h"
+@@ -502,6 +503,11 @@
+                                    Profile* extension_profile,
+                                    DevToolsAgentHost& agent_host,
+                                    std::string* error) {
++  // SplashBrowser: never a Tor window's.
++  if (splash_private::IsClosed(agent_host.GetBrowserContext())) {
++    *error = kRestrictedError;
++    return false;
++  }
+   if (!ExtensionMayAttachToTargetProfile(extension_profile,
+                                          allow_incognito_access, agent_host)) {
+     *error = kRestrictedError;
+--- a/chrome/browser/extensions/api/desktop_capture/desktop_capture_base.cc
++++ b/chrome/browser/extensions/api/desktop_capture/desktop_capture_base.cc
+@@ -41,6 +41,12 @@
+ using content::DesktopMediaID;
+ using extensions::api::desktop_capture::ChooseDesktopMedia::Results::Options;
  
-+// SplashBrowser: tabs.onUpdated and tabs.onRemoved for tabs that are in no
-+// tab strip (CEF's Alloy-style, windowless browsers), which TabsEventRouter
-+// never sees. Same events and per-extension scrubbing as for strip tabs.
-+void DispatchTabUpdatedEventForContents(
-+    content::WebContents* contents,
-+    std::set<std::string> changed_property_names);
-+void DispatchTabRemovedEventForContents(content::WebContents& contents);
-+void DispatchTabActivatedEventForContents(content::WebContents& contents);
-+void DispatchTabCreatedEventForContents(content::WebContents& contents,
-+                                        bool active);
++#include "cef/libcef/features/features.h"
++#include "content/public/browser/render_process_host.h"
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif
 +
- }  // namespace extensions
+ namespace extensions {
  
- #endif  // CHROME_BROWSER_EXTENSIONS_API_TABS_TABS_EVENT_ROUTER_H_
+ namespace {
+@@ -103,6 +109,60 @@
+     return RespondNow(Error(kTargetNotFoundError));
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser asks the user: a screen or window (the system's own picker
++  // follows on Wayland), or one of its tabs.
++  if (splash::HasWindows()) {
++    base::DictValue message;
++    message.Set("type", "choose_desktop");
++    message.Set("name", GetCallerDisplayName());
++    bool audio = false;
++    bool screen = false;
++    for (auto source : sources) {
++      using Source = api::desktop_capture::DesktopCaptureSourceType;
++      if (source == Source::kNone) {
++        return RespondNow(Error(kInvalidSourceNameError));
++      }
++      screen |= source == Source::kScreen || source == Source::kWindow;
++      audio |= source == Source::kAudio;
++      if (source == Source::kTab) {
++        message.Set("tabs", true);
++      }
++    }
++    message.Set("screen", screen);
++    splash::Request(
++        std::move(message),
++        base::BindOnce(
++            [](scoped_refptr<DesktopCaptureChooseDesktopMediaFunctionBase>
++                   self,
++               GURL origin, content::GlobalRenderFrameHostId frame, bool audio,
++               const base::DictValue& reply) {
++              if (self->did_respond()) {
++                return;
++              }
++              DesktopMediaID source;
++              if (reply.FindBool("screen").value_or(false)) {
++                source = DesktopMediaID(DesktopMediaID::TYPE_SCREEN, -1);
++              } else if (content::WebContents* tab = splash::ContentsOfBrowser(
++                             reply.FindInt("browser").value_or(0))) {
++                content::RenderFrameHost* main = tab->GetPrimaryMainFrame();
++                source = DesktopMediaID(
++                    DesktopMediaID::TYPE_WEB_CONTENTS,
++                    DesktopMediaID::kNullId,
++                    content::WebContentsMediaCaptureId(
++                        main->GetProcess()->GetDeprecatedID(),
++                        main->GetRoutingID()));
++                source.audio_share = audio;
++              }
++              self->OnPickerDialogResults(origin, frame, std::string(),
++                                          source);
++            },
++            base::WrapRefCounted(this), origin,
++            render_frame_host->GetGlobalId(), audio));
++    return RespondLater();
++  }
++#endif
++
+   gfx::NativeWindow parent_window = web_contents->GetTopLevelNativeWindow();
+   // In case of coming from background extension page, |parent_window| will
+   // be null. We are going to make the picker modal to the current browser
+--- a/chrome/browser/extensions/api/downloads/downloads_api.cc
++++ b/chrome/browser/extensions/api/downloads/downloads_api.cc
+@@ -111,6 +111,11 @@
+ using download::DownloadPathReservationTracker;
+ using extensions::mojom::APIPermissionID;
+ 
++#include "cef/libcef/features/features.h"
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -1282,6 +1287,9 @@
+                                      creator_conflict_action);
+     }
+     new DownloadedByExtension(item, extension()->id(), extension()->name());
++#if BUILDFLAG(ENABLE_CEF)
++    splash::SetDownloadName(item, creator_suggested_filename);
++#endif
+     item->UpdateObservers();
+   } else {
+     CHECK_NE(download::DOWNLOAD_INTERRUPT_REASON_NONE, interrupt_reason,
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -52,6 +52,12 @@
+ #include "ui/gfx/image/image_skia.h"
+ #include "url/origin.h"
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif
++
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+@@ -536,6 +542,36 @@
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser shows it from the extension's button.
++  if (splash::HasWindows()) {
++    const splash::Window* w =
++        window_id == extension_misc::kCurrentWindowId
++            ? splash::LastFocusedWindow(include_incognito_information())
++            : splash::FindWindow(window_id, include_incognito_information());
++    if (!w) {
++      return RespondNow(Error(kNoActiveWindowFound));
++    }
++    base::DictValue message;
++    message.Set("type", "open_popup");
++    message.Set("extension", extension()->id());
++    message.Set("window", w->key);
++    splash::Request(
++        std::move(message),
++        base::BindOnce(
++            [](scoped_refptr<ActionOpenPopupFunction> self,
++               const base::DictValue& reply) {
++              if (const std::string* error = reply.FindString("error")) {
++                self->Respond(self->Error(*error));
++              } else {
++                self->Respond(self->NoArguments());
++              }
++            },
++            base::WrapRefCounted(this)));
++    return RespondLater();
++  }
++#endif
++
+   BrowserWindowInterface* browser = nullptr;
+   Profile* profile = Profile::FromBrowserContext(browser_context());
+   if (window_id == extension_misc::kCurrentWindowId) {
+--- a/chrome/browser/extensions/api/messaging/chrome_messaging_delegate.cc
++++ b/chrome/browser/extensions/api/messaging/chrome_messaging_delegate.cc
+@@ -26,6 +26,8 @@
+ #include "ui/gfx/native_ui_types.h"
+ #include "url/gurl.h"
+ 
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/extensions/api/messaging/android/native_message_android_port.h"
+ #endif
+@@ -82,8 +84,10 @@
+ 
+ std::optional<base::DictValue> ChromeMessagingDelegate::MaybeGetTabInfo(
+     content::WebContents* web_contents) {
+-  // Add info about the opener's tab (if it was a tab).
+-  if (web_contents && ExtensionTabUtil::GetTabId(web_contents) >= 0) {
++  // Add info about the opener's tab (if it was a tab). SplashBrowser: an
++  // extension's popup is no tab (as in Chrome), though CEF gives it a tab id.
++  if (web_contents && !splash::IsHiddenFromExtensions(web_contents) &&
++      ExtensionTabUtil::GetTabId(web_contents) >= 0) {
+     // Only the tab id is useful to platform apps for internal use. The
+     // unnecessary bits will be stripped out in
+     // MessagingBindings::DispatchOnConnect().
+--- a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
++++ b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
+@@ -50,6 +50,13 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ 
++#include "base/functional/callback_helpers.h"
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chromeos/components/kiosk/kiosk_utils.h"
+ #include "chromeos/dbus/power/power_manager_client.h"
+@@ -281,6 +288,20 @@
+ }
+ 
+ void ChromeRuntimeAPIDelegate::OpenURL(const GURL& uninstall_url) {
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser opens it in a tab; a Chrome window cannot.
++  if (splash::HasWindows()) {
++    base::DictValue message;
++    message.Set("type", "create_tab");
++    message.Set("url", uninstall_url.spec());
++    message.Set("window", std::string());
++    message.Set("active", true);
++    message.Set("index", -1);
++    splash::Request(std::move(message), base::DoNothing());
++    return;
++  }
++#endif
++
+   Profile* profile = Profile::FromBrowserContext(browser_context_);
+ 
+   NavigateParams params(profile, uninstall_url,
+@@ -401,6 +422,27 @@
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser opens it in a tab.
++  if (splash::HasWindows()) {
++    base::DictValue message;
++    message.Set("type", "create_tab");
++    message.Set("url",
++                extensions::OptionsPageInfo::GetOptionsPage(extension).spec());
++    message.Set("window", std::string());
++    message.Set("active", true);
++    message.Set("index", -1);
++    splash::Request(std::move(message),
++                    base::BindOnce(
++                        [](base::OnceCallback<void(bool)> done,
++                           const base::DictValue& reply) {
++                          std::move(done).Run(!reply.FindString("error"));
++                        },
++                        std::move(callback)));
++    return;
++  }
++#endif
++
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   // This version of OpenOptionsPage() is only called when the extension
+   // initiated the command via chrome.runtime.openOptionsPage. For a spanning
+--- a/chrome/browser/extensions/api/side_panel/side_panel_api.cc
++++ b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+@@ -12,6 +12,60 @@
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/common/extensions/api/side_panel.h"
++#include "base/strings/stringprintf.h"
++#include "cef/libcef/features/features.h"
++#include "extensions/common/constants.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif
++
++#if BUILDFLAG(ENABLE_CEF)
++namespace {
++
++// SplashBrowser shows the side panels of its windows: an error, or none.
++std::optional<std::string> SplashSidePanel(
++    ExtensionFunction* function,
++    bool open,
++    std::optional<int> tab_id,
++    std::optional<int> window_id) {
++  const splash::Window* window = nullptr;
++  int browser = 0;
++  if (tab_id) {
++    window = splash::WindowOfTabId(*tab_id, &browser);
++    if (!window) {
++      return base::StringPrintf("No tab with tabId: %d.", *tab_id);
++    }
++  } else if (*window_id == extension_misc::kCurrentWindowId) {
++    window = splash::CurrentWindowFor(function->GetSenderWebContents(), function->include_incognito_information());
++  } else {
++    window = splash::FindWindow(*window_id, function->include_incognito_information());
++  }
++  if (!window) {
++    return base::StringPrintf("No window with id: %d.",
++                              window_id.value_or(-1));
++  }
++  base::DictValue message;
++  message.Set("type", "side_panel");
++  message.Set("open", open);
++  message.Set("extension", function->extension_id());
++  message.Set("window", window->key);
++  message.Set("browser", browser);
++  splash::Notify(std::move(message));
++  return std::nullopt;
++}
++
++void SplashSidePanelChanged(const extensions::ExtensionId& extension_id) {
++  if (splash::HasWindows()) {
++    base::DictValue message;
++    message.Set("type", "side_panel_changed");
++    message.Set("extension", extension_id);
++    splash::Notify(std::move(message));
++  }
++}
++
++}  // namespace
++#endif
+ 
+ namespace extensions {
+ 
+@@ -43,6 +97,9 @@
+   EXTENSION_FUNCTION_VALIDATE(params);
+   // TODO(crbug.com/40226489): Validate the relative extension path exists.
+   GetService()->SetOptions(*extension(), std::move(params->options));
++#if BUILDFLAG(ENABLE_CEF)
++  SplashSidePanelChanged(extension_id());
++#endif
+   return RespondNow(NoArguments());
+ }
+ 
+@@ -54,6 +111,9 @@
+   if (params->behavior.open_panel_on_action_click.has_value()) {
+     GetService()->SetOpenSidePanelOnIconClick(
+         extension()->id(), *params->behavior.open_panel_on_action_click);
++#if BUILDFLAG(ENABLE_CEF)
++    SplashSidePanelChanged(extension_id());
++#endif
+   }
+ 
+   return RespondNow(NoArguments());
+@@ -88,6 +148,14 @@
+         Error("At least one of `tabId` and `windowId` must be provided"));
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  if (splash::HasWindows()) {
++    std::optional<std::string> error = SplashSidePanel(
++        this, true, params->options.tab_id, params->options.window_id);
++    return RespondNow(error ? Error(std::move(*error)) : NoArguments());
++  }
++#endif
++
+   if (params->options.window_id) {
+     // Resolve the window ID. This handles e.g. the `WINDOW_ID_CURRENT` constant
+     // by converting it to the concrete window ID. See crbug.com/466946001.
+@@ -147,6 +215,14 @@
+         Error("At least one of `tabId` and `windowId` must be provided"));
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  if (splash::HasWindows()) {
++    std::optional<std::string> error = SplashSidePanel(
++        this, false, params->options.tab_id, params->options.window_id);
++    return RespondNow(error ? Error(std::move(*error)) : NoArguments());
++  }
++#endif
++
+   SidePanelService* service = GetService();
+   base::expected<bool, std::string> close_panel_result;
+   if (params->options.tab_id) {
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -94,6 +94,16 @@
+ #include "chrome/common/chrome_features.h"
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#include "cef/libcef/features/features.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#include "cef/libcef/browser/chrome/extensions/chrome_extension_util.h"
++#endif
++
+ #if BUILDFLAG(FULL_SAFE_BROWSING)
+ #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_service.h"
+ #include "chrome/browser/safe_browsing/extension_telemetry/tabs_api_signal.h"
+@@ -654,6 +664,70 @@
+                         .ToValue());
+     }
+   }
++
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser's tabs, in the windows it reports.
++  if (splash::HasWindows()) {
++    const splash::Window* current =
++        splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information());
++    const splash::Window* last_focused = splash::LastFocusedWindow(include_incognito_information());
++    for (const splash::Window* w : splash::Windows(include_incognito_information())) {
++      if (window_id >= 0 && w->id != window_id) {
++        continue;
++      }
++      if (window_id == extension_misc::kCurrentWindowId && w != current) {
++        continue;
++      }
++      if (!MatchesBool(query_info_.current_window, w == current) ||
++          !MatchesBool(query_info_.last_focused_window, w == last_focused)) {
++        continue;
++      }
++      if (!window_type.empty() && window_type != w->type) {
++        continue;
++      }
++      for (size_t i = 0; i < w->browsers.size(); ++i) {
++        if (tab_index > -1 && static_cast<int>(i) != tab_index) {
++          continue;
++        }
++        content::WebContents* contents =
++            splash::ContentsOfBrowser(w->browsers[i]);
++        ::tabs::TabInterface* tab =
++            contents ? ::tabs::TabInterface::MaybeGetFromContents(contents)
++                     : nullptr;
++        if (!tab || !MatchesTab(tab, url_patterns)) {
++          continue;
++        }
++        result.Append(CreateTabObjectHelper(contents, extension(),
++                                            source_context_type(), nullptr,
++                                            static_cast<int>(i))
++                          .ToValue());
++      }
++    }
++    return result;
++  }
++  // Without reported windows, Alloy style tabs are in no window. They count
++  // as the current, last focused, normal window's tabs, without an index.
++  const bool window_matches =
++      (window_id == extension_misc::kUnknownWindowId ||
++       window_id == extension_misc::kCurrentWindowId) &&
++      (window_type.empty() || window_type == "normal") &&
++      query_info_.current_window.value_or(true) &&
++      query_info_.last_focused_window.value_or(true) && tab_index < 0;
++  if (window_matches) {
++    Profile* profile = Profile::FromBrowserContext(browser_context());
++    for (content::WebContents* contents : cef::GetAlloyTabsForQuery(
++             profile, include_incognito_information())) {
++      ::tabs::TabInterface* tab =
++          ::tabs::TabInterface::MaybeGetFromContents(contents);
++      if (!tab || !MatchesTab(tab, url_patterns)) {
++        continue;
++      }
++      result.Append(CreateTabObjectHelper(contents, extension(),
++                                          source_context_type(), nullptr, -1)
++                        .ToValue());
++    }
++  }
++#endif
+   return result;
+ }
+ 
+@@ -735,11 +809,26 @@
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.pinned, candidate_tab->IsPinned())) {
++  bool pinned = candidate_tab->IsPinned();
++  bool splash_discarded = false;
++#if BUILDFLAG(ENABLE_CEF)
++  splash::TabInfo splash_tab;
++  const bool is_splash = splash::InfoOfContents(web_contents, &splash_tab);
++  if (is_splash) {
++    pinned = splash_tab.pinned;
++    splash_discarded = web_contents->WasDiscarded();
++    if (query_info_.group_id.value_or(splash_tab.group) != splash_tab.group) {
++      return false;
++    }
++  }
++#else
++  const bool is_splash = false;
++#endif
++  if (!MatchesBool(query_info_.pinned, pinned)) {
+     return false;
+   }
+ 
+-  if (query_info_.group_id.has_value()) {
++  if (!is_splash && query_info_.group_id.has_value()) {
+     std::optional<tab_groups::TabGroupId> group = candidate_tab->GetGroup();
+     if (query_info_.group_id.value() == -1) {
+       if (group.has_value()) {
+@@ -780,20 +869,25 @@
+ 
+   // TODO(https://crbug.com/505306735): Add support (or appropriately handle)
+   // tab freezing, discarding, and auto-discarding on desktop android.
++  // (SplashBrowser: Alloy style tabs have no lifecycle unit.)
+   if (!MatchesBool(query_info_.frozen,
+-                   tab_lifecycle_unit_external->GetTabState() ==
+-                       ::mojom::LifecycleUnitState::FROZEN)) {
++                   tab_lifecycle_unit_external &&
++                       tab_lifecycle_unit_external->GetTabState() ==
++                           ::mojom::LifecycleUnitState::FROZEN)) {
+     return false;
+   }
+ 
+   if (!MatchesBool(query_info_.discarded,
+-                   tab_lifecycle_unit_external->GetTabState() ==
+-                       ::mojom::LifecycleUnitState::DISCARDED)) {
++                   splash_discarded ||
++                       (tab_lifecycle_unit_external &&
++                        tab_lifecycle_unit_external->GetTabState() ==
++                            ::mojom::LifecycleUnitState::DISCARDED))) {
+     return false;
+   }
+ 
+   if (!MatchesBool(query_info_.auto_discardable,
+-                   tab_lifecycle_unit_external->IsAutoDiscardable())) {
++                   !tab_lifecycle_unit_external ||
++                       tab_lifecycle_unit_external->IsAutoDiscardable())) {
+     return false;
+   }
+ #endif
+@@ -907,6 +1001,60 @@
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser opens the tab.
++  if (splash::HasWindows()) {
++    const int target_window_id = create_properties.window_id.value_or(
++        extension_misc::kCurrentWindowId);
++    const splash::Window* target =
++        target_window_id == extension_misc::kCurrentWindowId
++            ? splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information())
++            : splash::FindWindow(target_window_id, include_incognito_information());
++    if (!target && target_window_id != extension_misc::kCurrentWindowId) {
++      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
++          ExtensionTabUtil::kWindowNotFoundError,
++          base::NumberToString(target_window_id))));
++    }
++    base::DictValue message;
++    message.Set("type", "create_tab");
++    message.Set("url", validated_url_.spec());
++    message.Set("window", target ? target->key : std::string());
++    message.Set("active", active_.value_or(true));
++    message.Set("index", index_.value_or(-1));
++    message.Set("pinned", pinned_.value_or(false));
++    if (opener) {
++      message.Set("opener", splash::BrowserIdOf(opener));
++    }
++    splash::Request(
++        std::move(message),
++        base::BindOnce(
++            [](scoped_refptr<TabsCreateFunction> self,
++               const base::DictValue& reply) {
++              if (const std::string* error = reply.FindString("error")) {
++                self->Respond(self->Error(*error));
++                return;
++              }
++              content::WebContents* contents = splash::ContentsOfBrowser(
++                  reply.FindInt("browser").value_or(0));
++              if (!contents) {
++                self->Respond(self->Error(ExtensionTabUtil::kTabStripNotEditableError));
++                return;
++              }
++              if (!self->has_callback()) {
++                self->Respond(self->NoArguments());
++                return;
++              }
++              self->Respond(self->WithArguments(
++                  CreateTabObjectHelper(contents, self->extension(),
++                                        self->source_context_type(), nullptr,
++                                        -1)
++                      .ToValue()));
++            },
++            base::WrapRefCounted(this)));
++    return RespondLater();
++  }
++#endif
++
+   // Try to find a suitable browser.
+   // TODO(https://crbug.com/468223125): This is a wild set of tangle
+   // conditions, most of which are inconsistent.
+@@ -1457,6 +1605,28 @@
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser brings its tab to the front.
++  if (!window && splash::WindowOfContents(contents, nullptr) &&
++      (params->update_properties.active.value_or(false) ||
++       params->update_properties.selected.value_or(false) ||
++       params->update_properties.highlighted.value_or(false))) {
++    base::DictValue message;
++    message.Set("type", "activate_tab");
++    message.Set("browser", splash::BrowserIdOf(contents));
++    splash::Notify(std::move(message));
++  }
++  if (!window && splash::WindowOfContents(contents, nullptr) &&
++      params->update_properties.pinned) {
++    base::DictValue message;
++    message.Set("type", "pin_tab");
++    message.Set("browser", splash::BrowserIdOf(contents));
++    message.Set("pinned", *params->update_properties.pinned);
++    splash::Notify(std::move(message));
++    splash::WindowOfContents(contents, &tab_index);
++  }
++#endif
++
+   // TODO(https://crbug.com/505306735): Support on desktop android.
+ #if !BUILDFLAG(IS_ANDROID)
+   if (params->update_properties.auto_discardable) {
+@@ -1531,6 +1701,20 @@
+ bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
+                                              content::WebContents*& contents,
+                                              std::string& error) {
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser: the tab in front.
++  if (splash::HasWindows()) {
++    const splash::Window* current = splash::CurrentWindowFor(
++        GetSenderWebContents(), include_incognito_information());
++    contents = current ? splash::ActiveContents(*current) : nullptr;
++    if (!contents) {
++      error = tabs_constants::kNoSelectedTabError;
++      return false;
++    }
++    tab_id = ExtensionTabUtil::GetTabId(contents);
++    return true;
++  }
++#endif
+   const auto* window_controller =
+       ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
+   if (!window_controller) {
+@@ -2053,8 +2237,24 @@
+   content::WebContents* contents = nullptr;
+   if (!tabs_util::GetTabById(tab_id, browser_context(),
+                              include_incognito_information(), &window,
+-                             &contents, nullptr, error) ||
+-      !window) {
++                             &contents, nullptr, error)) {
++    return false;
++  }
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser closes its tab; it is gone when the WebContents is.
++  if (!window && splash::WindowOfContents(contents, nullptr)) {
++    web_contents_destroyed_observers_.push_back(
++        std::make_unique<WebContentsDestroyedObserver>(this, contents));
++    AddRef();
++    remaining_tabs_count_++;
++    base::DictValue message;
++    message.Set("type", "close_tab");
++    message.Set("browser", splash::BrowserIdOf(contents));
++    splash::Notify(std::move(message));
++    return true;
++  }
++#endif
++  if (!window) {
+     return false;
+   }
+ 
+@@ -2475,11 +2675,28 @@
+                                &contents, nullptr, &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
++#if BUILDFLAG(ENABLE_CEF)
++    if (!window && splash::WindowOfContents(contents, nullptr)) {
++      return DetectLanguageOfSplashTab(contents);
++    }
++#endif
+     // The window will be null for prerender tabs.
+     if (!window) {
+       return RespondNow(Error(kUnknownErrorDoNotUse));
+     }
+   } else {
++#if BUILDFLAG(ENABLE_CEF)
++    if (splash::HasWindows()) {
++      const splash::Window* current =
++          splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information());
++      content::WebContents* active =
++          current ? splash::ActiveContents(*current) : nullptr;
++      if (!active) {
++        return RespondNow(Error(tabs_constants::kNoSelectedTabError));
++      }
++      return DetectLanguageOfSplashTab(active);
++    }
++#endif
+     WindowController* window_controller =
+         ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
+     if (!window_controller) {
+@@ -2507,6 +2724,45 @@
+   return StartLanguageDetection(contents);
+ }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++// SplashBrowser's tabs have no translate client: the page's own
++// <html lang> says it, "und" when it doesn't.
++TabsDetectLanguageFunction::ResponseAction
++TabsDetectLanguageFunction::DetectLanguageOfSplashTab(
++    content::WebContents* contents) {
++  if (contents->GetController().NeedsReload()) {
++    return RespondNow(Error(kCannotDetermineLanguageOfUnloadedTab));
++  }
++  if (!TranslateService::IsTranslatableURL(contents->GetLastCommittedURL())) {
++    return RespondNow(Error(kLanguageDetectionNotSupported));
++  }
++  contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
++      u"document.documentElement.lang || ''",
++      base::BindOnce(
++          [](scoped_refptr<TabsDetectLanguageFunction> self,
++             base::Value result) {
++            std::string lang =
++                result.is_string() ? result.GetString() : std::string();
++            base::TrimWhitespaceASCII(lang, base::TRIM_ALL, &lang);
++            // Chrome's codes: "en", "pt-BR", "zh-TW"
++            std::vector<std::string> parts = base::SplitString(
++                lang, "-_", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++            if (parts.empty()) {
++              lang = "und";
++            } else {
++              lang = base::ToLowerASCII(parts[0]);
++              if (parts.size() > 1 && parts[1].size() == 2) {
++                lang += "-" + base::ToUpperASCII(parts[1]);
++              }
++            }
++            self->Respond(self->WithArguments(lang));
++          },
++          base::WrapRefCounted(this)),
++      ISOLATED_WORLD_ID_TRANSLATE);
++  return RespondLater();
++}
++#endif
++
+ TabsDetectLanguageFunction::ResponseAction
+ TabsDetectLanguageFunction::StartLanguageDetection(
+     content::WebContents* contents) {
+@@ -2597,6 +2853,27 @@
+ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
+     int window_id,
+     std::string* error) {
++#if BUILDFLAG(ENABLE_CEF)
++  // SplashBrowser: the tab in front of that window.
++  if (splash::HasWindows()) {
++    const splash::Window* w =
++        window_id == extension_misc::kCurrentWindowId
++            ? splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information())
++            : splash::FindWindow(window_id, include_incognito_information());
++    content::WebContents* contents = w ? splash::ActiveContents(*w) : nullptr;
++    if (!contents) {
++      *error = "No active web contents to capture";
++      return nullptr;
++    }
++    if (!extension()->permissions_data()->CanCaptureVisiblePage(
++            contents->GetLastCommittedURL(),
++            sessions::SessionTabHelper::IdForTab(contents).id(), error,
++            extensions::CaptureRequirement::kActiveTabOrAllUrls)) {
++      return nullptr;
++    }
++    return contents;
++  }
++#endif
+   WindowController* window_controller =
+       ExtensionTabUtil::GetControllerFromWindowID(chrome_details_, window_id,
+                                                   error);
+--- a/chrome/browser/extensions/api/tabs/tabs_api.h
++++ b/chrome/browser/extensions/api/tabs/tabs_api.h
+@@ -25,6 +25,7 @@
+ #include "extensions/common/extension_resource.h"
+ #include "extensions/common/user_script.h"
+ #include "url/gurl.h"
++#include "cef/libcef/features/features.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+@@ -251,6 +252,9 @@
+ 
+   // Starts the language detection process, which is asynchronous.
+   ResponseAction StartLanguageDetection(content::WebContents* contents);
++#if BUILDFLAG(ENABLE_CEF)
++  ResponseAction DetectLanguageOfSplashTab(content::WebContents* contents);
++#endif
+ 
+   // content::WebContentsObserver:
+   void NavigationEntryCommitted(
 --- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
 @@ -703,4 +703,89 @@
@@ -110,337 +877,26 @@
 +}
 +
  }  // namespace extensions
---- a/chrome/browser/extensions/api/tabs/tabs_api.cc
-+++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -94,6 +94,16 @@
- #include "chrome/common/chrome_features.h"
- #endif  // BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.h
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.h
+@@ -271,6 +271,17 @@
+   std::optional<TabsEventRouterPlatformDelegate> platform_delegate_;
+ };
  
-+#include "cef/libcef/features/features.h"
-+#include "base/strings/string_split.h"
-+#include "base/strings/string_util.h"
-+#include "chrome/common/chrome_isolated_world_ids.h"
++// SplashBrowser: tabs.onUpdated and tabs.onRemoved for tabs that are in no
++// tab strip (CEF's Alloy-style, windowless browsers), which TabsEventRouter
++// never sees. Same events and per-extension scrubbing as for strip tabs.
++void DispatchTabUpdatedEventForContents(
++    content::WebContents* contents,
++    std::set<std::string> changed_property_names);
++void DispatchTabRemovedEventForContents(content::WebContents& contents);
++void DispatchTabActivatedEventForContents(content::WebContents& contents);
++void DispatchTabCreatedEventForContents(content::WebContents& contents,
++                                        bool active);
 +
-+#if BUILDFLAG(ENABLE_CEF)
-+#include "cef/libcef/browser/alloy/splash_extension_host.h"
-+#include "cef/libcef/browser/chrome/extensions/chrome_extension_util.h"
-+#endif
-+
- #if BUILDFLAG(FULL_SAFE_BROWSING)
- #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_service.h"
- #include "chrome/browser/safe_browsing/extension_telemetry/tabs_api_signal.h"
-@@ -654,6 +664,70 @@
-                         .ToValue());
-     }
-   }
-+
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser's tabs, in the windows it reports.
-+  if (splash::HasWindows()) {
-+    const splash::Window* current =
-+        splash::CurrentWindowFor(GetSenderWebContents());
-+    const splash::Window* last_focused = splash::LastFocusedWindow();
-+    for (const splash::Window* w : splash::Windows()) {
-+      if (window_id >= 0 && w->id != window_id) {
-+        continue;
-+      }
-+      if (window_id == extension_misc::kCurrentWindowId && w != current) {
-+        continue;
-+      }
-+      if (!MatchesBool(query_info_.current_window, w == current) ||
-+          !MatchesBool(query_info_.last_focused_window, w == last_focused)) {
-+        continue;
-+      }
-+      if (!window_type.empty() && window_type != w->type) {
-+        continue;
-+      }
-+      for (size_t i = 0; i < w->browsers.size(); ++i) {
-+        if (tab_index > -1 && static_cast<int>(i) != tab_index) {
-+          continue;
-+        }
-+        content::WebContents* contents =
-+            splash::ContentsOfBrowser(w->browsers[i]);
-+        ::tabs::TabInterface* tab =
-+            contents ? ::tabs::TabInterface::MaybeGetFromContents(contents)
-+                     : nullptr;
-+        if (!tab || !MatchesTab(tab, url_patterns)) {
-+          continue;
-+        }
-+        result.Append(CreateTabObjectHelper(contents, extension(),
-+                                            source_context_type(), nullptr,
-+                                            static_cast<int>(i))
-+                          .ToValue());
-+      }
-+    }
-+    return result;
-+  }
-+  // Without reported windows, Alloy style tabs are in no window. They count
-+  // as the current, last focused, normal window's tabs, without an index.
-+  const bool window_matches =
-+      (window_id == extension_misc::kUnknownWindowId ||
-+       window_id == extension_misc::kCurrentWindowId) &&
-+      (window_type.empty() || window_type == "normal") &&
-+      query_info_.current_window.value_or(true) &&
-+      query_info_.last_focused_window.value_or(true) && tab_index < 0;
-+  if (window_matches) {
-+    Profile* profile = Profile::FromBrowserContext(browser_context());
-+    for (content::WebContents* contents : cef::GetAlloyTabsForQuery(
-+             profile, include_incognito_information())) {
-+      ::tabs::TabInterface* tab =
-+          ::tabs::TabInterface::MaybeGetFromContents(contents);
-+      if (!tab || !MatchesTab(tab, url_patterns)) {
-+        continue;
-+      }
-+      result.Append(CreateTabObjectHelper(contents, extension(),
-+                                          source_context_type(), nullptr, -1)
-+                        .ToValue());
-+    }
-+  }
-+#endif
-   return result;
- }
+ }  // namespace extensions
  
-@@ -780,20 +854,24 @@
- 
-   // TODO(https://crbug.com/505306735): Add support (or appropriately handle)
-   // tab freezing, discarding, and auto-discarding on desktop android.
-+  // (SplashBrowser: Alloy style tabs have no lifecycle unit.)
-   if (!MatchesBool(query_info_.frozen,
--                   tab_lifecycle_unit_external->GetTabState() ==
--                       ::mojom::LifecycleUnitState::FROZEN)) {
-+                   tab_lifecycle_unit_external &&
-+                       tab_lifecycle_unit_external->GetTabState() ==
-+                           ::mojom::LifecycleUnitState::FROZEN)) {
-     return false;
-   }
- 
-   if (!MatchesBool(query_info_.discarded,
--                   tab_lifecycle_unit_external->GetTabState() ==
--                       ::mojom::LifecycleUnitState::DISCARDED)) {
-+                   tab_lifecycle_unit_external &&
-+                       tab_lifecycle_unit_external->GetTabState() ==
-+                           ::mojom::LifecycleUnitState::DISCARDED)) {
-     return false;
-   }
- 
-   if (!MatchesBool(query_info_.auto_discardable,
--                   tab_lifecycle_unit_external->IsAutoDiscardable())) {
-+                   !tab_lifecycle_unit_external ||
-+                       tab_lifecycle_unit_external->IsAutoDiscardable())) {
-     return false;
-   }
- #endif
-@@ -907,6 +985,60 @@
-     }
-   }
- 
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser opens the tab.
-+  if (splash::HasWindows()) {
-+    const int target_window_id = create_properties.window_id.value_or(
-+        extension_misc::kCurrentWindowId);
-+    const splash::Window* target =
-+        target_window_id == extension_misc::kCurrentWindowId
-+            ? splash::CurrentWindowFor(GetSenderWebContents())
-+            : splash::FindWindow(target_window_id);
-+    if (!target && target_window_id != extension_misc::kCurrentWindowId) {
-+      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
-+          ExtensionTabUtil::kWindowNotFoundError,
-+          base::NumberToString(target_window_id))));
-+    }
-+    base::DictValue message;
-+    message.Set("type", "create_tab");
-+    message.Set("url", validated_url_.spec());
-+    message.Set("window", target ? target->key : std::string());
-+    message.Set("active", active_.value_or(true));
-+    message.Set("index", index_.value_or(-1));
-+    message.Set("pinned", pinned_.value_or(false));
-+    if (opener) {
-+      message.Set("opener", splash::BrowserIdOf(opener));
-+    }
-+    splash::Request(
-+        std::move(message),
-+        base::BindOnce(
-+            [](scoped_refptr<TabsCreateFunction> self,
-+               const base::DictValue& reply) {
-+              if (const std::string* error = reply.FindString("error")) {
-+                self->Respond(self->Error(*error));
-+                return;
-+              }
-+              content::WebContents* contents = splash::ContentsOfBrowser(
-+                  reply.FindInt("browser").value_or(0));
-+              if (!contents) {
-+                self->Respond(self->Error(ExtensionTabUtil::kTabStripNotEditableError));
-+                return;
-+              }
-+              if (!self->has_callback()) {
-+                self->Respond(self->NoArguments());
-+                return;
-+              }
-+              self->Respond(self->WithArguments(
-+                  CreateTabObjectHelper(contents, self->extension(),
-+                                        self->source_context_type(), nullptr,
-+                                        -1)
-+                      .ToValue()));
-+            },
-+            base::WrapRefCounted(this)));
-+    return RespondLater();
-+  }
-+#endif
-+
-   // Try to find a suitable browser.
-   // TODO(https://crbug.com/468223125): This is a wild set of tangle
-   // conditions, most of which are inconsistent.
-@@ -1457,6 +1589,19 @@
-     }
-   }
- 
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser brings its tab to the front.
-+  if (!window && splash::WindowOfContents(contents, nullptr) &&
-+      (params->update_properties.active.value_or(false) ||
-+       params->update_properties.selected.value_or(false) ||
-+       params->update_properties.highlighted.value_or(false))) {
-+    base::DictValue message;
-+    message.Set("type", "activate_tab");
-+    message.Set("browser", splash::BrowserIdOf(contents));
-+    splash::Notify(std::move(message));
-+  }
-+#endif
-+
-   // TODO(https://crbug.com/505306735): Support on desktop android.
- #if !BUILDFLAG(IS_ANDROID)
-   if (params->update_properties.auto_discardable) {
-@@ -2053,8 +2198,24 @@
-   content::WebContents* contents = nullptr;
-   if (!tabs_util::GetTabById(tab_id, browser_context(),
-                              include_incognito_information(), &window,
--                             &contents, nullptr, error) ||
--      !window) {
-+                             &contents, nullptr, error)) {
-+    return false;
-+  }
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser closes its tab; it is gone when the WebContents is.
-+  if (!window && splash::WindowOfContents(contents, nullptr)) {
-+    web_contents_destroyed_observers_.push_back(
-+        std::make_unique<WebContentsDestroyedObserver>(this, contents));
-+    AddRef();
-+    remaining_tabs_count_++;
-+    base::DictValue message;
-+    message.Set("type", "close_tab");
-+    message.Set("browser", splash::BrowserIdOf(contents));
-+    splash::Notify(std::move(message));
-+    return true;
-+  }
-+#endif
-+  if (!window) {
-     return false;
-   }
- 
-@@ -2475,11 +2636,28 @@
-                                &contents, nullptr, &error)) {
-       return RespondNow(Error(std::move(error)));
-     }
-+#if BUILDFLAG(ENABLE_CEF)
-+    if (!window && splash::WindowOfContents(contents, nullptr)) {
-+      return DetectLanguageOfSplashTab(contents);
-+    }
-+#endif
-     // The window will be null for prerender tabs.
-     if (!window) {
-       return RespondNow(Error(kUnknownErrorDoNotUse));
-     }
-   } else {
-+#if BUILDFLAG(ENABLE_CEF)
-+    if (splash::HasWindows()) {
-+      const splash::Window* current =
-+          splash::CurrentWindowFor(GetSenderWebContents());
-+      content::WebContents* active =
-+          current ? splash::ActiveContents(*current) : nullptr;
-+      if (!active) {
-+        return RespondNow(Error(tabs_constants::kNoSelectedTabError));
-+      }
-+      return DetectLanguageOfSplashTab(active);
-+    }
-+#endif
-     WindowController* window_controller =
-         ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
-     if (!window_controller) {
-@@ -2507,6 +2685,45 @@
-   return StartLanguageDetection(contents);
- }
- 
-+#if BUILDFLAG(ENABLE_CEF)
-+// SplashBrowser's tabs have no translate client: the page's own
-+// <html lang> says it, "und" when it doesn't.
-+TabsDetectLanguageFunction::ResponseAction
-+TabsDetectLanguageFunction::DetectLanguageOfSplashTab(
-+    content::WebContents* contents) {
-+  if (contents->GetController().NeedsReload()) {
-+    return RespondNow(Error(kCannotDetermineLanguageOfUnloadedTab));
-+  }
-+  if (!TranslateService::IsTranslatableURL(contents->GetLastCommittedURL())) {
-+    return RespondNow(Error(kLanguageDetectionNotSupported));
-+  }
-+  contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
-+      u"document.documentElement.lang || ''",
-+      base::BindOnce(
-+          [](scoped_refptr<TabsDetectLanguageFunction> self,
-+             base::Value result) {
-+            std::string lang =
-+                result.is_string() ? result.GetString() : std::string();
-+            base::TrimWhitespaceASCII(lang, base::TRIM_ALL, &lang);
-+            // Chrome's codes: "en", "pt-BR", "zh-TW"
-+            std::vector<std::string> parts = base::SplitString(
-+                lang, "-_", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-+            if (parts.empty()) {
-+              lang = "und";
-+            } else {
-+              lang = base::ToLowerASCII(parts[0]);
-+              if (parts.size() > 1 && parts[1].size() == 2) {
-+                lang += "-" + base::ToUpperASCII(parts[1]);
-+              }
-+            }
-+            self->Respond(self->WithArguments(lang));
-+          },
-+          base::WrapRefCounted(this)),
-+      ISOLATED_WORLD_ID_TRANSLATE);
-+  return RespondLater();
-+}
-+#endif
-+
- TabsDetectLanguageFunction::ResponseAction
- TabsDetectLanguageFunction::StartLanguageDetection(
-     content::WebContents* contents) {
-@@ -2597,6 +2814,27 @@
- content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
-     int window_id,
-     std::string* error) {
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser: the tab in front of that window.
-+  if (splash::HasWindows()) {
-+    const splash::Window* w =
-+        window_id == extension_misc::kCurrentWindowId
-+            ? splash::CurrentWindowFor(GetSenderWebContents())
-+            : splash::FindWindow(window_id);
-+    content::WebContents* contents = w ? splash::ActiveContents(*w) : nullptr;
-+    if (!contents) {
-+      *error = "No active web contents to capture";
-+      return nullptr;
-+    }
-+    if (!extension()->permissions_data()->CanCaptureVisiblePage(
-+            contents->GetLastCommittedURL(),
-+            sessions::SessionTabHelper::IdForTab(contents).id(), error,
-+            extensions::CaptureRequirement::kActiveTabOrAllUrls)) {
-+      return nullptr;
-+    }
-+    return contents;
-+  }
-+#endif
-   WindowController* window_controller =
-       ExtensionTabUtil::GetControllerFromWindowID(chrome_details_, window_id,
-                                                   error);
+ #endif  // CHROME_BROWSER_EXTENSIONS_API_TABS_TABS_EVENT_ROUTER_H_
 --- a/chrome/browser/extensions/api/tabs/windows_api.cc
 +++ b/chrome/browser/extensions/api/tabs/windows_api.cc
 @@ -67,6 +67,12 @@
@@ -464,8 +920,8 @@
 +  if (splash::HasWindows()) {
 +    const splash::Window* w =
 +        params->window_id == extension_misc::kCurrentWindowId
-+            ? splash::CurrentWindowFor(GetSenderWebContents())
-+            : splash::FindWindow(params->window_id);
++            ? splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information())
++            : splash::FindWindow(params->window_id, include_incognito_information());
 +    if (!w) {
 +      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
 +          ExtensionTabUtil::kWindowNotFoundError,
@@ -484,7 +940,7 @@
    ApiParameterExtractor<windows::GetCurrent::Params> extractor(params);
 +#if BUILDFLAG(ENABLE_CEF)
 +  if (splash::HasWindows()) {
-+    const splash::Window* w = splash::CurrentWindowFor(GetSenderWebContents());
++    const splash::Window* w = splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information());
 +    if (!w) {
 +      return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
 +    }
@@ -501,7 +957,7 @@
    ApiParameterExtractor<windows::GetLastFocused::Params> extractor(params);
 +#if BUILDFLAG(ENABLE_CEF)
 +  if (splash::HasWindows()) {
-+    const splash::Window* w = splash::LastFocusedWindow();
++    const splash::Window* w = splash::LastFocusedWindow(include_incognito_information());
 +    if (!w) {
 +      return RespondNow(Error(tabs_constants::kNoLastFocusedWindowError));
 +    }
@@ -518,7 +974,7 @@
    base::ListValue window_list;
 +#if BUILDFLAG(ENABLE_CEF)
 +  if (splash::HasWindows()) {
-+    for (const splash::Window* w : splash::Windows()) {
++    for (const splash::Window* w : splash::Windows(include_incognito_information())) {
 +      window_list.Append(splash::WindowValue(
 +          *w, extension(), extractor.populate_tabs(), source_context_type()));
 +    }
@@ -528,7 +984,7 @@
    WindowController::PopulateTabBehavior populate_tab_behavior =
        extractor.populate_tabs() ? WindowController::kPopulateTabs
                                  : WindowController::kDontPopulateTabs;
-@@ -513,6 +563,78 @@
+@@ -513,6 +563,87 @@
          base::NotFatalUntil::M161);
    create_data_ = std::move(params->create_data);
  
@@ -558,7 +1014,15 @@
 +    message.Set("urls", std::move(urls));
 +    if (create_data_) {
 +      if (create_data_->tab_id) {
-+        message.Set("tab", *create_data_->tab_id);
++        content::WebContents* moved = nullptr;
++        if (!ExtensionTabUtil::GetTabById(
++                *create_data_->tab_id, browser_context(),
++                include_incognito_information(), &moved)) {
++          return RespondNow(Error("No tab with id: " +
++                                  base::NumberToString(*create_data_->tab_id) +
++                                  "."));
++        }
++        message.Set("tab", splash::BrowserIdOf(moved));
 +      }
 +      const bool popup = create_data_->type == windows::CreateType::kPopup ||
 +                         create_data_->type == windows::CreateType::kPanel;
@@ -577,6 +1041,7 @@
 +        message.Set("height", *create_data_->height);
 +      }
 +      message.Set("focused", create_data_->focused.value_or(true));
++      message.Set("private", create_data_->incognito.value_or(false));
 +    }
 +    splash::Request(
 +        std::move(message),
@@ -607,7 +1072,7 @@
    // Look for optional url.
    if (create_data_ && create_data_->url) {
      std::vector<std::string> url_strings;
-@@ -1044,6 +1166,53 @@
+@@ -1044,6 +1175,53 @@
        windows::Update::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
  
@@ -616,8 +1081,8 @@
 +  if (splash::HasWindows()) {
 +    const splash::Window* w =
 +        params->window_id == extension_misc::kCurrentWindowId
-+            ? splash::CurrentWindowFor(GetSenderWebContents())
-+            : splash::FindWindow(params->window_id);
++            ? splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information())
++            : splash::FindWindow(params->window_id, include_incognito_information());
 +    if (!w) {
 +      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
 +          ExtensionTabUtil::kWindowNotFoundError,
@@ -661,7 +1126,7 @@
    WindowController* window_controller = nullptr;
    std::string error;
    if (!windows_util::GetControllerFromWindowID(
-@@ -1232,6 +1401,25 @@
+@@ -1232,6 +1410,25 @@
        windows::Remove::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
  
@@ -669,8 +1134,8 @@
 +  if (splash::HasWindows()) {
 +    const splash::Window* w =
 +        params->window_id == extension_misc::kCurrentWindowId
-+            ? splash::CurrentWindowFor(GetSenderWebContents())
-+            : splash::FindWindow(params->window_id);
++            ? splash::CurrentWindowFor(GetSenderWebContents(), include_incognito_information())
++            : splash::FindWindow(params->window_id, include_incognito_information());
 +    if (!w) {
 +      return RespondNow(Error(ErrorUtils::FormatErrorMessage(
 +          ExtensionTabUtil::kWindowNotFoundError,
@@ -687,149 +1152,6 @@
    WindowController* window_controller = nullptr;
    std::string error;
    if (!windows_util::GetControllerFromWindowID(
---- a/chrome/browser/extensions/extension_tab_util.cc
-+++ b/chrome/browser/extensions/extension_tab_util.cc
-@@ -92,6 +92,10 @@
- #include "ash/webui/os_feedback_ui/url_constants.h"
- #endif
- 
-+#if BUILDFLAG(ENABLE_CEF)  // SplashOS
-+#include "cef/libcef/browser/alloy/splash_extension_host.h"
-+#endif  // SplashOS
-+
- static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
- 
- #if BUILDFLAG(ENABLE_CEF)
-@@ -369,6 +373,12 @@
-   }
-   api::tabs::Tab tab_object;
-   tab_object.id = GetTabIdForExtensions(*contents);
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser: its tab's position in its window
-+  if (!tab_list && tab_index < 0) {
-+    splash::WindowOfContents(contents, &tab_index);
-+  }
-+#endif
-   tab_object.index = tab_index;
-   tab_object.window_id = GetWindowIdOfTab(contents);
-   tab_object.status = GetLoadingStatus(contents);
---- a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
-+++ b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
-@@ -50,6 +50,13 @@
- #include "ui/base/page_transition_types.h"
- #include "ui/base/window_open_disposition.h"
- 
-+#include "base/functional/callback_helpers.h"
-+#include "cef/libcef/features/features.h"
-+
-+#if BUILDFLAG(ENABLE_CEF)
-+#include "cef/libcef/browser/alloy/splash_extension_host.h"
-+#endif
-+
- #if BUILDFLAG(IS_CHROMEOS)
- #include "chromeos/components/kiosk/kiosk_utils.h"
- #include "chromeos/dbus/power/power_manager_client.h"
-@@ -281,6 +288,20 @@
- }
- 
- void ChromeRuntimeAPIDelegate::OpenURL(const GURL& uninstall_url) {
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser opens it in a tab; a Chrome window cannot.
-+  if (splash::HasWindows()) {
-+    base::DictValue message;
-+    message.Set("type", "create_tab");
-+    message.Set("url", uninstall_url.spec());
-+    message.Set("window", std::string());
-+    message.Set("active", true);
-+    message.Set("index", -1);
-+    splash::Request(std::move(message), base::DoNothing());
-+    return;
-+  }
-+#endif
-+
-   Profile* profile = Profile::FromBrowserContext(browser_context_);
- 
-   NavigateParams params(profile, uninstall_url,
-@@ -401,6 +422,27 @@
-     return;
-   }
- 
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser opens it in a tab.
-+  if (splash::HasWindows()) {
-+    base::DictValue message;
-+    message.Set("type", "create_tab");
-+    message.Set("url",
-+                extensions::OptionsPageInfo::GetOptionsPage(extension).spec());
-+    message.Set("window", std::string());
-+    message.Set("active", true);
-+    message.Set("index", -1);
-+    splash::Request(std::move(message),
-+                    base::BindOnce(
-+                        [](base::OnceCallback<void(bool)> done,
-+                           const base::DictValue& reply) {
-+                          std::move(done).Run(!reply.FindString("error"));
-+                        },
-+                        std::move(callback)));
-+    return;
-+  }
-+#endif
-+
-   Profile* profile = Profile::FromBrowserContext(browser_context);
-   // This version of OpenOptionsPage() is only called when the extension
-   // initiated the command via chrome.runtime.openOptionsPage. For a spanning
---- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
-+++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
-@@ -52,6 +52,12 @@
- #include "ui/gfx/image/image_skia.h"
- #include "url/origin.h"
- 
-+#include "cef/libcef/features/features.h"
-+
-+#if BUILDFLAG(ENABLE_CEF)
-+#include "cef/libcef/browser/alloy/splash_extension_host.h"
-+#endif
-+
- #if !BUILDFLAG(IS_ANDROID)
- #include "chrome/browser/ui/browser_window.h"
- #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
-@@ -536,6 +542,36 @@
-     }
-   }
- 
-+#if BUILDFLAG(ENABLE_CEF)
-+  // SplashBrowser shows it from the extension's button.
-+  if (splash::HasWindows()) {
-+    const splash::Window* w =
-+        window_id == extension_misc::kCurrentWindowId
-+            ? splash::LastFocusedWindow()
-+            : splash::FindWindow(window_id);
-+    if (!w) {
-+      return RespondNow(Error(kNoActiveWindowFound));
-+    }
-+    base::DictValue message;
-+    message.Set("type", "open_popup");
-+    message.Set("extension", extension()->id());
-+    message.Set("window", w->key);
-+    splash::Request(
-+        std::move(message),
-+        base::BindOnce(
-+            [](scoped_refptr<ActionOpenPopupFunction> self,
-+               const base::DictValue& reply) {
-+              if (const std::string* error = reply.FindString("error")) {
-+                self->Respond(self->Error(*error));
-+              } else {
-+                self->Respond(self->NoArguments());
-+              }
-+            },
-+            base::WrapRefCounted(this)));
-+    return RespondLater();
-+  }
-+#endif
-+
-   BrowserWindowInterface* browser = nullptr;
-   Profile* profile = Profile::FromBrowserContext(browser_context());
-   if (window_id == extension_misc::kCurrentWindowId) {
 --- a/chrome/browser/extensions/extension_action_dispatcher.cc
 +++ b/chrome/browser/extensions/extension_action_dispatcher.cc
 @@ -17,6 +17,12 @@
@@ -859,139 +1181,157 @@
  }
  
  void ExtensionActionDispatcher::DispatchExtensionActionClicked(
---- a/chrome/browser/extensions/api/tabs/tabs_api.h
-+++ b/chrome/browser/extensions/api/tabs/tabs_api.h
-@@ -25,6 +25,7 @@
- #include "extensions/common/extension_resource.h"
- #include "extensions/common/user_script.h"
- #include "url/gurl.h"
+--- a/chrome/browser/extensions/extension_service.cc
++++ b/chrome/browser/extensions/extension_service.cc
+@@ -139,6 +139,12 @@
+ using content::BrowserThread;
+ using extensions::mojom::ManifestLocation;
+ 
 +#include "cef/libcef/features/features.h"
- 
- static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
- 
-@@ -251,6 +252,9 @@
- 
-   // Starts the language detection process, which is asynchronous.
-   ResponseAction StartLanguageDetection(content::WebContents* contents);
-+#if BUILDFLAG(ENABLE_CEF)
-+  ResponseAction DetectLanguageOfSplashTab(content::WebContents* contents);
-+#endif
- 
-   // content::WebContentsObserver:
-   void NavigationEntryCommitted(
---- a/chrome/browser/extensions/api/side_panel/side_panel_api.cc
-+++ b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
-@@ -12,6 +12,60 @@
- #include "chrome/browser/extensions/chrome_extension_function_details.h"
- #include "chrome/browser/extensions/extension_tab_util.h"
- #include "chrome/common/extensions/api/side_panel.h"
-+#include "base/strings/stringprintf.h"
-+#include "cef/libcef/features/features.h"
-+#include "extensions/common/constants.h"
 +
 +#if BUILDFLAG(ENABLE_CEF)
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
 +#endif
 +
-+#if BUILDFLAG(ENABLE_CEF)
-+namespace {
-+
-+// SplashBrowser shows the side panels of its windows: an error, or none.
-+std::optional<std::string> SplashSidePanel(
-+    ExtensionFunction* function,
-+    bool open,
-+    std::optional<int> tab_id,
-+    std::optional<int> window_id) {
-+  const splash::Window* window = nullptr;
-+  int browser = 0;
-+  if (tab_id) {
-+    window = splash::WindowOfTabId(*tab_id, &browser);
-+    if (!window) {
-+      return base::StringPrintf("No tab with tabId: %d.", *tab_id);
-+    }
-+  } else if (*window_id == extension_misc::kCurrentWindowId) {
-+    window = splash::CurrentWindowFor(function->GetSenderWebContents());
-+  } else {
-+    window = splash::FindWindow(*window_id);
-+  }
-+  if (!window) {
-+    return base::StringPrintf("No window with id: %d.",
-+                              window_id.value_or(-1));
-+  }
-+  base::DictValue message;
-+  message.Set("type", "side_panel");
-+  message.Set("open", open);
-+  message.Set("extension", function->extension_id());
-+  message.Set("window", window->key);
-+  message.Set("browser", browser);
-+  splash::Notify(std::move(message));
-+  return std::nullopt;
-+}
-+
-+void SplashSidePanelChanged(const extensions::ExtensionId& extension_id) {
-+  if (splash::HasWindows()) {
-+    base::DictValue message;
-+    message.Set("type", "side_panel_changed");
-+    message.Set("extension", extension_id);
-+    splash::Notify(std::move(message));
-+  }
-+}
-+
-+}  // namespace
-+#endif
- 
  namespace extensions {
  
-@@ -43,6 +97,9 @@
-   EXTENSION_FUNCTION_VALIDATE(params);
-   // TODO(crbug.com/40226489): Validate the relative extension path exists.
-   GetService()->SetOptions(*extension(), std::move(params->options));
+ namespace {
+@@ -459,9 +465,21 @@
+       t(path_list, FILE_PATH_LITERAL(","));
+   while (t.GetNext()) {
+     std::string extension_id;
+-    UnpackedInstaller::Create(profile_)->LoadFromCommandLine(
+-        base::FilePath(t.token_piece()), &extension_id,
+-        /*only-allow-apps=*/false);
++    scoped_refptr<UnpackedInstaller> installer =
++        UnpackedInstaller::Create(profile_);
 +#if BUILDFLAG(ENABLE_CEF)
-+  SplashSidePanelChanged(extension_id());
++    // SplashBrowser: they load too late for Chromium's own onStartup.
++    installer->set_completion_callback(base::BindOnce(
++        [](const Extension* extension, const base::FilePath&,
++           const std::u16string& error) {
++          if (extension && error.empty()) {
++            splash::SendStartup(extension->id());
++          }
++        }));
 +#endif
-   return RespondNow(NoArguments());
- }
++    installer->LoadFromCommandLine(base::FilePath(t.token_piece()),
++                                   &extension_id,
++                                   /*only-allow-apps=*/false);
+     if (switch_name == switches::kDisableExtensionsExcept) {
+       extension_registrar_->AddDisableFlagExemptedExtension(extension_id);
+     }
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -92,6 +92,10 @@
+ #include "ash/webui/os_feedback_ui/url_constants.h"
+ #endif
  
-@@ -54,6 +111,9 @@
-   if (params->behavior.open_panel_on_action_click.has_value()) {
-     GetService()->SetOpenSidePanelOnIconClick(
-         extension()->id(), *params->behavior.open_panel_on_action_click);
++#if BUILDFLAG(ENABLE_CEF)  // SplashOS
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#endif  // SplashOS
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ #if BUILDFLAG(ENABLE_CEF)
+@@ -369,6 +373,12 @@
+   }
+   api::tabs::Tab tab_object;
+   tab_object.id = GetTabIdForExtensions(*contents);
 +#if BUILDFLAG(ENABLE_CEF)
-+    SplashSidePanelChanged(extension_id());
++  // SplashBrowser: its tab's position in its window
++  if (!tab_list && tab_index < 0) {
++    splash::WindowOfContents(contents, &tab_index);
++  }
 +#endif
+   tab_object.index = tab_index;
+   tab_object.window_id = GetWindowIdOfTab(contents);
+   tab_object.status = GetLoadingStatus(contents);
+@@ -392,6 +402,18 @@
+     }
    }
  
-   return RespondNow(NoArguments());
-@@ -88,6 +148,14 @@
-         Error("At least one of `tabId` and `windowId` must be provided"));
-   }
- 
 +#if BUILDFLAG(ENABLE_CEF)
-+  if (splash::HasWindows()) {
-+    std::optional<std::string> error = SplashSidePanel(
-+        this, true, params->options.tab_id, params->options.window_id);
-+    return RespondNow(error ? Error(std::move(*error)) : NoArguments());
++  // SplashBrowser's tabs say it themselves.
++  splash::TabInfo splash_tab;
++  if (!tab_interface && splash::InfoOfContents(contents, &splash_tab)) {
++    tab_object.active = splash_tab.active;
++    tab_object.selected = splash_tab.active;
++    tab_object.highlighted = splash_tab.active;
++    tab_object.pinned = splash_tab.pinned;
++    tab_object.group_id = splash_tab.group;
 +  }
 +#endif
 +
-   if (params->options.window_id) {
-     // Resolve the window ID. This handles e.g. the `WINDOW_ID_CURRENT` constant
-     // by converting it to the concrete window ID. See crbug.com/466946001.
-@@ -147,6 +215,14 @@
-         Error("At least one of `tabId` and `windowId` must be provided"));
-   }
- 
+   tab_object.split_view_id = -1;
+   if (tab_interface) {
+     std::optional<split_tabs::SplitTabId> split = tab_interface->GetSplit();
+@@ -430,6 +452,9 @@
+   tab_object.discarded = tab_lifecycle_unit_external &&
+                          tab_lifecycle_unit_external->GetTabState() ==
+                              ::mojom::LifecycleUnitState::DISCARDED;
 +#if BUILDFLAG(ENABLE_CEF)
-+  if (splash::HasWindows()) {
-+    std::optional<std::string> error = SplashSidePanel(
-+        this, false, params->options.tab_id, params->options.window_id);
-+    return RespondNow(error ? Error(std::move(*error)) : NoArguments());
-+  }
++  tab_object.discarded |= contents->WasDiscarded();
++#endif
+   DCHECK(!tab_object.discarded ||
+          tab_object.status == api::tabs::TabStatus::kUnloaded);
+   tab_object.auto_discardable =
+--- a/chrome/browser/notifications/notification_platform_bridge_linux.cc
++++ b/chrome/browser/notifications/notification_platform_bridge_linux.cc
+@@ -861,7 +861,10 @@
+       return;
+     }
+ 
+-    std::string app_name(l10n_util::GetStringUTF8(IDS_PRODUCT_NAME));
++    // SplashBrowser: the embedder's name ($CEF_APP_NAME), not "Chromium".
++    std::string app_name =
++        base::Environment::Create()->GetVar("CEF_APP_NAME").value_or(
++            l10n_util::GetStringUTF8(IDS_PRODUCT_NAME));
+ 
+     std::string app_icon(
+         data->files.has_logo
+--- a/chrome/browser/profiles/off_the_record_profile_impl.cc
++++ b/chrome/browser/profiles/off_the_record_profile_impl.cc
+@@ -123,6 +123,11 @@
+ #include "chrome/browser/plugins/plugin_prefs.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++#include "components/prefs/in_memory_pref_store.h"
++#include "extensions/browser/splash_private.h"
 +#endif
 +
-   SidePanelService* service = GetService();
-   base::expected<bool, std::string> close_panel_result;
-   if (params->options.tab_id) {
+ using content::BrowserThread;
+ using content::DownloadManagerDelegate;
+ using content::HostZoomMap;
+@@ -177,6 +182,16 @@
+         profile_, ProfileKeepAliveOrigin::kOffTheRecordProfile);
+   }
+ 
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  // SplashBrowser: settings extensions control (the proxy) reach private
++  // windows, when the user allowed it, and never Tor windows.
++  const bool open = extensions::splash_private::IsCreatingOpenContext();
++  if (open) {
++    extensions::splash_private::MarkOpen(this);
++  }
++#else
++  const bool open = false;
++#endif
+   if (otr_profile_id.IsDevTools()) {
+     prefs_ =
+         CreateAutomationPrefService(PrefServiceSyncableFromProfile(profile_),
+@@ -184,7 +199,9 @@
+   } else {
+     prefs_ = CreateIncognitoPrefServiceSyncable(
+         PrefServiceSyncableFromProfile(profile_),
+-        CreateExtensionPrefStore(profile_, true));
++        // (none at all would mean the normal profile's)
++        open ? CreateExtensionPrefStore(profile_, true)
++             : base::MakeRefCounted<InMemoryPrefStore>());
+   }
+ 
+   key_->SetPrefs(prefs_.get());
 --- a/extensions/browser/api/permissions/permissions_api.cc
 +++ b/extensions/browser/api/permissions/permissions_api.cc
 @@ -22,6 +22,11 @@
@@ -1063,82 +1403,54 @@
    install_ui_ =
        ExtensionsBrowserClient::Get()->CreateInstallPromptForNativeWindow(
            native_window, *browser_context(),
---- a/chrome/browser/extensions/api/messaging/chrome_messaging_delegate.cc
-+++ b/chrome/browser/extensions/api/messaging/chrome_messaging_delegate.cc
-@@ -26,6 +26,8 @@
- #include "ui/gfx/native_ui_types.h"
- #include "url/gurl.h"
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.cc
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.cc
+@@ -53,6 +53,7 @@
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_browser_client.h"
++#include "extensions/browser/splash_private.h"
+ #include "extensions/browser/process_map.h"
+ #include "extensions/browser/rules_registry_ids.h"
+ #include "extensions/browser/safe_browsing_delegate.h"
+@@ -3010,7 +3011,14 @@
+ // static
+ content::BrowserContext* WebRequestEventRouter::GetCrossBrowserContext(
+     content::BrowserContext* browser_context) {
+-  return CrossContextData::Get().GetCrossBrowserContext(browser_context);
++  content::BrowserContext* cross =
++      CrossContextData::Get().GetCrossBrowserContext(browser_context);
++  // SplashBrowser: Tor windows' requests stay among themselves.
++  if (splash_private::IsClosed(browser_context) ||
++      splash_private::IsClosed(cross)) {
++    return nullptr;
++  }
++  return cross;
+ }
  
-+#include "cef/libcef/browser/alloy/splash_extension_host.h"
-+
- #if BUILDFLAG(IS_ANDROID)
- #include "chrome/browser/extensions/api/messaging/android/native_message_android_port.h"
- #endif
-@@ -82,8 +84,10 @@
- 
- std::optional<base::DictValue> ChromeMessagingDelegate::MaybeGetTabInfo(
-     content::WebContents* web_contents) {
--  // Add info about the opener's tab (if it was a tab).
--  if (web_contents && ExtensionTabUtil::GetTabId(web_contents) >= 0) {
-+  // Add info about the opener's tab (if it was a tab). SplashBrowser: an
-+  // extension's popup is no tab (as in Chrome), though CEF gives it a tab id.
-+  if (web_contents && !splash::IsHiddenFromExtensions(web_contents) &&
-+      ExtensionTabUtil::GetTabId(web_contents) >= 0) {
-     // Only the tab id is useful to platform apps for internal use. The
-     // unnecessary bits will be stripped out in
-     // MessagingBindings::DispatchOnConnect().
---- a/chrome/browser/extensions/extension_service.cc
-+++ b/chrome/browser/extensions/extension_service.cc
-@@ -139,6 +139,12 @@
- using content::BrowserThread;
- using extensions::mojom::ManifestLocation;
- 
-+#include "cef/libcef/features/features.h"
-+
-+#if BUILDFLAG(ENABLE_CEF)
-+#include "cef/libcef/browser/alloy/splash_extension_host.h"
-+#endif
-+
- namespace extensions {
- 
- namespace {
-@@ -459,9 +465,21 @@
-       t(path_list, FILE_PATH_LITERAL(","));
-   while (t.GetNext()) {
-     std::string extension_id;
--    UnpackedInstaller::Create(profile_)->LoadFromCommandLine(
--        base::FilePath(t.token_piece()), &extension_id,
--        /*only-allow-apps=*/false);
-+    scoped_refptr<UnpackedInstaller> installer =
-+        UnpackedInstaller::Create(profile_);
-+#if BUILDFLAG(ENABLE_CEF)
-+    // SplashBrowser: they load too late for Chromium's own onStartup.
-+    installer->set_completion_callback(base::BindOnce(
-+        [](const Extension* extension, const base::FilePath&,
-+           const std::u16string& error) {
-+          if (extension && error.empty()) {
-+            splash::SendStartup(extension->id());
-+          }
-+        }));
-+#endif
-+    installer->LoadFromCommandLine(base::FilePath(t.token_piece()),
-+                                   &extension_id,
-+                                   /*only-allow-apps=*/false);
-     if (switch_name == switches::kDisableExtensionsExcept) {
-       extension_registrar_->AddDisableFlagExemptedExtension(extension_id);
-     }
---- a/extensions/browser/extension_registrar.h
-+++ b/extensions/browser/extension_registrar.h
-@@ -298,6 +298,9 @@
- 
-   // Finishes installing `extension` and notifying the observers.
-   void FinishInstallation(const Extension* extension);
-+  // `ran_version`: the version of a command-line extension that ran before.
-+  void FinishInstallation(const Extension* extension,
-+                          const std::string& ran_version);
- 
-   // Helper method to determine if an extension can be blocked.
-   bool CanBlockExtension(const Extension* extension) const;
+ bool WebRequestEventRouter::WasSignaled(
+--- a/extensions/browser/events/event_dispatch_helper.cc
++++ b/extensions/browser/events/event_dispatch_helper.cc
+@@ -15,6 +15,7 @@
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_browser_client.h"
++#include "extensions/browser/splash_private.h"
+ #include "extensions/browser/lazy_context_id.h"
+ #include "extensions/browser/process_map.h"
+ #include "extensions/common/extension_api.h"
+@@ -52,6 +53,11 @@
+   if (!crosses_incognito) {
+     return true;
+   }
++  // SplashBrowser: nothing of a Tor window reaches an extension.
++  if (splash_private::IsClosed(event.restrict_to_browser_context) ||
++      splash_private::IsClosed(&context)) {
++    return false;
++  }
+   return ExtensionsBrowserClient::Get()->CanExtensionCrossIncognito(extension,
+                                                                     &context);
+ }
 --- a/extensions/browser/extension_registrar.cc
 +++ b/extensions/browser/extension_registrar.cc
 @@ -52,6 +52,14 @@
@@ -1226,3 +1538,132 @@
    // Unpacked extensions default to allowing file access, but if that has been
    // overridden, don't reset the value.
    if (Manifest::ShouldAlwaysAllowFileAccess(extension->location()) &&
+--- a/extensions/browser/extension_registrar.h
++++ b/extensions/browser/extension_registrar.h
+@@ -298,6 +298,9 @@
+ 
+   // Finishes installing `extension` and notifying the observers.
+   void FinishInstallation(const Extension* extension);
++  // `ran_version`: the version of a command-line extension that ran before.
++  void FinishInstallation(const Extension* extension,
++                          const std::string& ran_version);
+ 
+   // Helper method to determine if an extension can be blocked.
+   bool CanBlockExtension(const Extension* extension) const;
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -31,6 +31,7 @@
+ #include "extensions/browser/process_map.h"
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/browser/shared_module_service.h"
++#include "extensions/browser/splash_private.h"
+ #include "extensions/browser/ui_util.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_id.h"
+@@ -101,6 +102,11 @@
+   }
+ #endif
+ 
++  // SplashBrowser: none in Tor windows.
++  if (splash_private::IsClosed(context)) {
++    return false;
++  }
++
+   // The ultimate fallback database check.
+   return ExtensionPrefs::Get(context)->IsIncognitoEnabled(extension_id);
+ }
+@@ -630,3 +636,29 @@
+ }
+ 
+ }  // namespace extensions::util
++
++namespace extensions::splash_private {
++
++namespace {
++bool g_creating_open_context = false;
++const char kOpenKey[] = "splash_open_to_extensions";
++}  // namespace
++
++void SetCreatingOpenContext(bool creating) {
++  g_creating_open_context = creating;
++}
++
++bool IsCreatingOpenContext() {
++  return g_creating_open_context;
++}
++
++void MarkOpen(content::BrowserContext* context) {
++  context->SetUserData(kOpenKey, std::make_unique<base::SupportsUserData::Data>());
++}
++
++bool IsClosed(content::BrowserContext* context) {
++  return context && context->IsOffTheRecord() &&
++         !context->GetUserData(kOpenKey);
++}
++
++}  // namespace extensions::splash_private
+--- a/extensions/browser/user_script_loader.cc
++++ b/extensions/browser/user_script_loader.cc
+@@ -25,6 +25,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extensions_browser_client.h"
++#include "extensions/browser/splash_private.h"
+ #include "extensions/browser/renderer_startup_helper.h"
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/common/mojom/run_location.mojom-shared.h"
+@@ -525,6 +526,11 @@
+     return SendUpdateResult::kNoActionTaken;
+   }
+ 
++  // SplashBrowser: none in Tor windows.
++  if (splash_private::IsClosed(process->GetBrowserContext())) {
++    return SendUpdateResult::kNoActionTaken;
++  }
++
+   // Never deliver user scripts (content scripts) to a privileged renderer
+   // process (see //chrome's PrivilegedWebContents), so extensions cannot inject
+   // into privileged content. Privileged content always gets its own dedicated
+--- a/extensions/common/manifest_handlers/incognito_info.cc
++++ b/extensions/common/manifest_handlers/incognito_info.cc
+@@ -29,8 +29,9 @@
+ 
+ // static
+ bool IncognitoInfo::IsSplitMode(const Extension* extension) {
+-  const IncognitoInfo* info = extension->GetManifestData<IncognitoInfo>();
+-  return info->mode == api::incognito::IncognitoMode::kSplit;
++  // SplashBrowser: one background for normal and private windows (a private
++  // window's profile is not Chromium's one incognito profile).
++  return false;
+ }
+ 
+ // static
+--- /dev/null
++++ b/extensions/browser/splash_private.h
+@@ -0,0 +1,26 @@
++// SplashBrowser: which off-the-record contexts extensions may enter at all.
++//
++// Private windows and Tor windows are both off-the-record. Only a context
++// marked when it was made (private windows) lets in the extensions the user
++// allowed there; every other one (Tor) stays closed to all of them.
++
++#ifndef EXTENSIONS_BROWSER_SPLASH_PRIVATE_H_
++#define EXTENSIONS_BROWSER_SPLASH_PRIVATE_H_
++
++namespace content {
++class BrowserContext;
++}
++
++namespace extensions::splash_private {
++
++// The off-the-record contexts made while this is set are marked.
++void SetCreatingOpenContext(bool creating);
++bool IsCreatingOpenContext();
++void MarkOpen(content::BrowserContext* context);
++
++// True for an off-the-record context that is not marked.
++bool IsClosed(content::BrowserContext* context);
++
++}  // namespace extensions::splash_private
++
++#endif  // EXTENSIONS_BROWSER_SPLASH_PRIVATE_H_

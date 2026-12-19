@@ -20,6 +20,12 @@ pub struct Manifest {
     pub options_page: Option<String>,
     /// API permissions and host patterns.
     pub permissions: Vec<String>,
+    /// The page it puts in place of the new tab page.
+    pub new_tab: Option<String>,
+    /// The word that hands the address bar to it.
+    pub keyword: Option<String>,
+    /// It adds panels to Chromium's DevTools.
+    pub devtools: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,6 +192,9 @@ impl Manifest {
             options_page: v["options_ui"]["page"].as_str().or_else(|| v["options_page"].as_str()).map(String::from),
             action,
             permissions,
+            new_tab: v["chrome_url_overrides"]["newtab"].as_str().filter(|p| !p.is_empty()).map(String::from),
+            keyword: Some(text(&v["omnibox"]["keyword"]).trim().to_lowercase()).filter(|k| !k.is_empty()),
+            devtools: v["devtools_page"].is_string(),
         }
     }
 
@@ -220,6 +229,9 @@ impl Manifest {
             sites.dedup();
             out.push(format!("Read and change your data on {}", sites.join(", ")));
         }
+        if self.new_tab.is_some() {
+            out.push("Replace the page you see when opening a new tab".to_string());
+        }
         for (perm, words) in [
             ("tabs", "Read your browsing history"),
             ("history", "Read and change your browsing history"),
@@ -236,6 +248,8 @@ impl Manifest {
             ("notifications", "Show notifications"),
             ("declarativeNetRequest", "Block content on any page"),
             ("webRequest", "Watch the requests pages make"),
+            ("desktopCapture", "Capture your screen, when you allow it"),
+            ("debugger", "Read and change everything in any page"),
         ] {
             if self.permissions.iter().any(|p| p == perm) {
                 out.push(words.to_string());

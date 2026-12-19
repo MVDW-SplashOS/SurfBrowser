@@ -72,6 +72,11 @@ impl Color {
     }
 
     /// The color for the `n`th group made, so neighbours differ.
+    /// By its name in lower case, as extensions write it.
+    pub fn by_name(name: &str) -> Option<Color> {
+        Self::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(name))
+    }
+
     pub fn nth(n: usize) -> Color {
         Color::ALL[1 + n % (Color::ALL.len() - 1)]
     }

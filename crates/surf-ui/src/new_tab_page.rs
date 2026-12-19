@@ -191,7 +191,7 @@ fn attach_private(overlay: &gtk::Overlay, view: &WebView) {
         .description(
             "Pages you visit in private windows are not kept in your history, and their \
              cookies, site data and cache are deleted when you close the last private window.\n\n\
-             Downloads and bookmarks you make are kept. Extensions don't run here.\n\n\
+             Downloads and bookmarks you make are kept. Extensions only run here if you allow it.\n\n\
              Private doesn't make you invisible: the sites you visit, your network \
              (an employer or school) and your internet provider can still see what you do.",
         )

@@ -37,6 +37,11 @@ fn name_audio_stream() {
     let props = "application.name=Surf application.id=com.splashos.Surf application.icon_name=com.splashos.Surf";
     // SAFETY: no other thread runs yet (only the subprocess check came before)
     unsafe { std::env::set_var("PULSE_PROP", props) };
+    // as whom Chromium shows extensions' notifications (SAFETY: as above)
+    unsafe {
+        std::env::set_var("CEF_APP_NAME", "Surf");
+        std::env::set_var("CHROME_DESKTOP", format!("{APP_ID}.desktop"));
+    }
 }
 
 fn main() -> ExitCode {
@@ -254,6 +259,7 @@ fn main() -> ExitCode {
         Some(open_window(&app, &p, uris, Session::Normal))
     }) {
         log::info!("extension host: windows and tabs for extensions");
+        surf_ui::share_bookmarks();
     }
 
     // URLs from this launch open in the first window.

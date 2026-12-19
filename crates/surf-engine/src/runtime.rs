@@ -177,6 +177,8 @@ wrap_app! {
             ];
             // Tor windows: site credentials for tor's SOCKS port (tor.rs)
             let mut enabled: Vec<String> = crate::tor::feature_switch().into_iter().collect();
+            // extensions put tabs to sleep (chrome.tabs.discard)
+            enabled.push("WebContentsDiscard".to_string());
             for s in &shared.switches {
                 let s = s.trim_start_matches('-');
                 match s.split_once('=') {
