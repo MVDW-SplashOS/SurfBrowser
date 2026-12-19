@@ -88,6 +88,8 @@ pub struct Found {
     /// (PNG, or SVG from Firefox).
     pub icons: Vec<(String, Vec<u8>)>,
     pub cookies: super::cookies::Cookies,
+    /// Firefox's are not read.
+    pub logins: super::cookies::Logins,
 }
 
 /// Icons for at most this many sites (the most visited ones first).
@@ -243,6 +245,12 @@ pub fn read(source: &Source, now: i64) -> Result<Found, String> {
         match cookies {
             Ok(cookies) => found.cookies = cookies,
             Err(e) => log::info!("import: no cookies: {e}"),
+        }
+        if source.family == Family::Chromium {
+            match super::cookies::chromium_logins(&source.dir, &work) {
+                Ok(logins) => found.logins = logins,
+                Err(e) => log::info!("import: no passwords: {e}"),
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&work);
@@ -428,7 +436,14 @@ fn read_firefox(dir: &Path, work: &Path, since: i64) -> Result<Found, String> {
         .filter_map(Result::ok)
         .filter(|v| web(&v.url))
         .collect();
-    Ok(Found { bookmarks, history, extensions: Vec::new(), icons: Vec::new(), cookies: Default::default() })
+    Ok(Found {
+        bookmarks,
+        history,
+        extensions: Vec::new(),
+        icons: Vec::new(),
+        cookies: Default::default(),
+        logins: Default::default(),
+    })
 }
 
 fn read_chromium(dir: &Path, work: &Path, since: i64) -> Result<Found, String> {

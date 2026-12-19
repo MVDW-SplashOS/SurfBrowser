@@ -33,6 +33,7 @@ mod frames;
 mod https_first;
 mod ime;
 mod keys;
+mod logins;
 mod media;
 mod menu;
 mod page_frame;
@@ -63,6 +64,7 @@ pub use extension_tabs::{
 };
 pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
+pub use logins::{LoginEvent, set_login_handler, web_origin};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
 pub use print::Paper;

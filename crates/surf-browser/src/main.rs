@@ -125,6 +125,7 @@ fn main() -> ExitCode {
     surf_ui::downloads::install();
     surf_ui::file_chooser::install();
     surf_ui::prompts::install();
+    surf_ui::passwords::install();
     // the Web Store's "Add to Chrome" goes through our installer
     surf_engine::set_store_handler(surf_ui::extensions::store_request);
     surf_ui::extensions::check_updates();

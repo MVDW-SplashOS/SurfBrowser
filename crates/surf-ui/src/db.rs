@@ -54,6 +54,8 @@ const MIGRATIONS: &[&str] = &[
         allowed INTEGER NOT NULL,
         PRIMARY KEY (origin, permission)
      );",
+    // 4: sites whose passwords are never saved
+    "CREATE TABLE no_passwords (origin TEXT PRIMARY KEY);",
 ];
 
 pub fn path() -> PathBuf {

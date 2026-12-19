@@ -33,7 +33,7 @@ pub fn ask_delete(parent: &impl IsA<gtk::Widget>) {
     let dialog = adw::AlertDialog::builder()
         .heading("Delete Your Profile?")
         .body(
-            "Your bookmarks, history, cookies and sign-ins, site data, extensions and settings are \
+            "Your bookmarks, history, passwords, cookies and sign-ins, site data, extensions and settings are \
              deleted, and Surf restarts as new. Downloaded files stay.",
         )
         .build();
@@ -56,7 +56,9 @@ pub fn ask_delete(parent: &impl IsA<gtk::Widget>) {
         if let Some(dialog) = p.downcast_ref::<adw::Dialog>() {
             dialog.force_close();
         }
-        glib::idle_add_local_once(move || {
+        // the passwords are in the keyring, which the next start can't empty
+        // before it opens its window
+        crate::passwords::delete_all(move || {
             if let Some(w) = window {
                 let _ = w.activate_action(crate::extensions::RESTART_ACTION, None);
             }

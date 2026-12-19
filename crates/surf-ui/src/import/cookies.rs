@@ -7,14 +7,12 @@
 //! and the like). Newer Chromium puts the SHA-256 of the cookie's domain in
 //! front of the value, which also tells a right key from a wrong one.
 
-use std::collections::HashMap;
 use std::path::Path;
 
-use gtk::gio;
-use gtk::glib::{self, prelude::*};
 use rusqlite::OptionalExtension;
 
 use super::sources::open_copy;
+use crate::keyring;
 
 /// Seconds from 1601 (Chromium's times) to 1970.
 const CHROMIUM_EPOCH: i64 = 11_644_473_600;
@@ -245,134 +243,53 @@ fn aes_cbc(key: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
     Some(plain.to_vec())
 }
 
-// ---- the keyring -----------------------------------------------------------
-
-const SECRETS: &str = "org.freedesktop.secrets";
-const SERVICE: &str = "org.freedesktop.Secret.Service";
-
 /// Every Chromium browser's "Safe Storage" password from the Secret
 /// Service; a locked keyring is asked to open (the desktop asks for its
 /// password). Runs off the main thread.
 fn keyring_passwords() -> Result<Vec<Vec<u8>>, String> {
-    let context = glib::MainContext::new();
-    context
-        .with_thread_default(|| {
-            let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).map_err(|e| e.to_string())?;
-            let call = |path: &str, iface: &str, method: &str, args: glib::Variant, reply: &str| {
-                bus.call_sync(
-                    Some(SECRETS),
-                    path,
-                    iface,
-                    method,
-                    Some(&args),
-                    Some(glib::VariantTy::new(reply).unwrap()),
-                    gio::DBusCallFlags::NONE,
-                    5_000,
-                    None::<&gio::Cancellable>,
-                )
-                .map_err(|e| format!("{method}: {e}"))
-            };
-            // no keyring at all: no waiting for one to start
-            let bus_call = |method: &str, args: glib::Variant| {
-                bus.call_sync(
-                    Some("org.freedesktop.DBus"),
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus",
-                    method,
-                    Some(&args),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    2_000,
-                    None::<&gio::Cancellable>,
-                )
-                .map_err(|e| format!("{method}: {e}"))
-            };
-            let running = bus_call("NameHasOwner", (SECRETS,).to_variant())?.child_value(0).get::<bool>() == Some(true);
-            let startable = running
-                || bus_call("ListActivatableNames", ().to_variant())?
-                    .child_value(0)
-                    .get::<Vec<String>>()
-                    .is_some_and(|names| names.iter().any(|n| n == SECRETS));
-            if !startable {
-                return Err("no Secret Service".into());
-            }
-            let service = "/org/freedesktop/secrets";
-            let opened = call(service, SERVICE, "OpenSession", ("plain", "".to_variant()).to_variant(), "(vo)")?;
-            let session = opened.child_value(1).get::<glib::variant::ObjectPath>().ok_or("OpenSession: no session")?;
-            let mut items: Vec<glib::variant::ObjectPath> = Vec::new();
-            let mut locked: Vec<glib::variant::ObjectPath> = Vec::new();
-            for schema in ["chrome_libsecret_os_crypt_password_v2", "chrome_libsecret_os_crypt_password_v1"] {
-                let attrs = HashMap::from([("xdg:schema".to_string(), schema.to_string())]);
-                let found = call(service, SERVICE, "SearchItems", (attrs,).to_variant(), "(aoao)")?;
-                items.extend(found.child_value(0).get::<Vec<glib::variant::ObjectPath>>().unwrap_or_default());
-                locked.extend(found.child_value(1).get::<Vec<glib::variant::ObjectPath>>().unwrap_or_default());
-            }
-            if !locked.is_empty() {
-                let reply = call(service, SERVICE, "Unlock", (locked.clone(),).to_variant(), "(aoo)")?;
-                items.extend(reply.child_value(0).get::<Vec<glib::variant::ObjectPath>>().unwrap_or_default());
-                let prompt = reply.child_value(1).str().unwrap_or("/").to_string();
-                if prompt != "/" && prompt_user(&bus, &context, &prompt) {
-                    items.extend(locked);
-                }
-            }
-            items.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            items.dedup_by(|a, b| a.as_str() == b.as_str());
-            if items.is_empty() {
-                return Ok(Vec::new());
-            }
-            let secrets =
-                call(service, SERVICE, "GetSecrets", (items, session).to_variant(), "(a{o(oayays)})")?.child_value(0);
-            let mut out = Vec::new();
-            for entry in secrets.iter() {
-                // {path: (session, parameters, value, content type)}
-                if let Some(value) = entry.child_value(1).child_value(2).get::<Vec<u8>>() {
-                    out.push(value);
-                }
-            }
-            Ok(out)
-        })
-        .map_err(|e| e.to_string())?
+    keyring::with(|k| {
+        let mut items = Vec::new();
+        let mut locked = Vec::new();
+        for schema in ["chrome_libsecret_os_crypt_password_v2", "chrome_libsecret_os_crypt_password_v1"] {
+            let found = k.search(&[("xdg:schema", schema)])?;
+            items.extend(found.open);
+            locked.extend(found.locked);
+        }
+        items.extend(k.unlock(locked)?);
+        items.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        items.dedup_by(|a, b| a.as_str() == b.as_str());
+        k.secrets(items)
+    })
 }
 
-/// Shows the keyring's unlock prompt and waits (at most 2 minutes) for
-/// its answer. Whether it was opened.
-fn prompt_user(bus: &gio::DBusConnection, context: &glib::MainContext, prompt: &str) -> bool {
-    let answer = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
-    let a = answer.clone();
-    let id = bus.signal_subscribe(
-        Some(SECRETS),
-        Some("org.freedesktop.Secret.Prompt"),
-        Some("Completed"),
-        Some(prompt),
-        None,
-        gio::DBusSignalFlags::NONE,
-        move |_, _, _, _, _, params| {
-            // (dismissed, result)
-            a.set(Some(!params.child_value(0).get::<bool>().unwrap_or(true)));
-        },
-    );
-    let shown = bus
-        .call_sync(
-            Some(SECRETS),
-            prompt,
-            "org.freedesktop.Secret.Prompt",
-            "Prompt",
-            Some(&("",).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            10_000,
-            None::<&gio::Cancellable>,
-        )
-        .is_ok();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while shown && answer.get().is_none() && std::time::Instant::now() < end {
-        if !context.iteration(false) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+/// Saved sign-ins (address, user name, password), and how many could not be
+/// decrypted.
+pub type Logins = (Vec<(String, String, String)>, usize);
+
+/// A Chromium browser's.
+pub fn chromium_logins(dir: &Path, work: &Path) -> Result<Logins, String> {
+    let file = dir.join("Login Data");
+    if !file.exists() {
+        return Ok(Default::default());
+    }
+    let db = open_copy(&file, work)?;
+    let q = |e: rusqlite::Error| format!("Login Data: {e}");
+    let mut st = db
+        .prepare("SELECT origin_url, username_value, password_value FROM logins WHERE blacklisted_by_user = 0")
+        .map_err(q)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
+        .map_err(q)?;
+    let rows: Vec<_> = rows.filter_map(Result::ok).filter(|r| !r.2.is_empty()).collect();
+    let mut keys = Keys::new(rows.iter().any(|r| r.2.starts_with(b"v11")));
+    let (mut logins, mut locked) = (Vec::new(), 0);
+    for (url, user, encrypted) in rows {
+        match keys.decrypt(&encrypted, None) {
+            Some(password) => logins.push((url, user, password)),
+            None => locked += 1,
         }
     }
-    #[allow(deprecated)]
-    bus.signal_unsubscribe(id);
-    answer.get() == Some(true)
+    Ok((logins, locked))
 }
 
 #[cfg(test)]

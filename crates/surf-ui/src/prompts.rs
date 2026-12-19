@@ -63,7 +63,7 @@ pub(crate) fn site_name(origin: &str) -> String {
 }
 
 /// Runs `f` once `view` is shown (its tab in front), now if it is.
-fn when_shown(view: &WebView, f: impl FnOnce() + 'static) {
+pub(crate) fn when_shown(view: &WebView, f: impl FnOnce() + 'static) {
     if view.is_mapped() {
         return f();
     }

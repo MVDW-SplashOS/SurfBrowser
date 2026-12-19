@@ -35,6 +35,26 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   while the browser runs, where they were, without their back history (CEF
   cannot restore it). A private window has its own list, gone with it.
 
+### Passwords
+
+After signing in to a site, Surf offers to save the password; in a sign-in
+field it lists the site's accounts, and fills in the one you pick (never by
+itself: scripts on a page cannot collect them). An https sign-in is offered
+on other addresses of the same site too, which the list names. Passwords
+(main menu) shows, copies, changes and deletes them, and imports the CSV
+files other browsers and password managers export. Private windows fill in
+but save nothing; Tor windows do neither.
+
+They are kept in the desktop's keyring (the Secret Service: GNOME Keyring,
+KWallet, KeePassXC…), each as an item with the schema
+`com.splashos.Surf.Password`. Without one, they are in
+`$XDG_DATA_HOME/surf-browser/passwords.json`, not encrypted but readable by
+the user only, which the questions and the Passwords window say; they move
+into a keyring once there is one. The code: `surf-engine/src/logins.rs`
+(forms in pages), `surf-ui/src/passwords/` and `keyring.rs`.
+`SURF_KEYRING=none` tests the second case; the ignored test
+`keeps_in_the_keyring` wants a session with a keyring of its own.
+
 ### Importing from another browser
 
 On the first start, Surf welcomes you and offers to bring over what you had
@@ -517,8 +537,10 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   to restart for the open ones, and remembers that GPU (the renderer
   name in `$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; delete it to
   try again).
-- Importing brings bookmarks, history, site icons, cookies and
-  extensions; not passwords or open tabs. Chromium cookies need the
+- Importing brings bookmarks, history, site icons, cookies, extensions and
+  (from Chromium browsers) passwords; not open tabs. Firefox's passwords
+  come over as the CSV file it exports (Passwords, the folder button).
+  Chromium cookies and passwords need the
   Secret Service: with KWallet (KDE's default for Chrome) they cannot be
   decrypted, and the import says how many stayed behind.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).

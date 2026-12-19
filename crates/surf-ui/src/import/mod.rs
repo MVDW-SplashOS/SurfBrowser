@@ -159,7 +159,8 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
     let history_row = adw::SwitchRow::builder().title("History").active(true).build();
     let extensions_row = adw::SwitchRow::builder().title("Extensions").active(true).build();
     let cookies_row = adw::SwitchRow::builder().title("Cookies").active(true).build();
-    for r in [&bookmarks_row, &history_row, &cookies_row, &extensions_row] {
+    let passwords_row = adw::SwitchRow::builder().title("Passwords").active(true).build();
+    for r in [&bookmarks_row, &history_row, &cookies_row, &passwords_row, &extensions_row] {
         what.add(r);
     }
     prefs.add(&what);
@@ -180,11 +181,12 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
     let generation = Rc::new(Cell::new(0u32));
     let look = {
         let (flow, read, generation) = (Rc::downgrade(flow), read.clone(), generation.clone());
-        let (b, h, e, c, button, spinner) = (
+        let (b, h, e, c, p, button, spinner) = (
             bookmarks_row.clone(),
             history_row.clone(),
             extensions_row.clone(),
             cookies_row.clone(),
+            passwords_row.clone(),
             button.clone(),
             spinner.clone(),
         );
@@ -195,15 +197,16 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
             *read.borrow_mut() = None;
             button.set_sensitive(false);
             spinner.set_visible(true);
-            for row in [&b, &h, &e, &c] {
+            for row in [&b, &h, &e, &c, &p] {
                 row.set_subtitle("Looking…");
                 row.set_sensitive(false);
             }
             e.set_visible(source.family == Family::Chromium);
+            p.set_visible(source.family == Family::Chromium);
             let task = gio::spawn_blocking(move || sources::read(&source, history::now()));
             let (read, generation) = (read.clone(), generation.clone());
-            let (b, h, e, c, button, spinner) =
-                (b.clone(), h.clone(), e.clone(), c.clone(), button.clone(), spinner.clone());
+            let (b, h, e, c, p, button, spinner) =
+                (b.clone(), h.clone(), e.clone(), c.clone(), p.clone(), button.clone(), spinner.clone());
             glib::spawn_future_local(async move {
                 let result = task.await.unwrap_or_else(|_| Err("reading stopped".into()));
                 if generation.get() != this {
@@ -212,13 +215,13 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
                 spinner.set_visible(false);
                 match result {
                     Ok(found) => {
-                        describe(&b, &h, &e, &c, &found);
+                        describe([&b, &h, &e, &c, &p], &found);
                         button.set_sensitive(true);
                         *read.borrow_mut() = Some(found);
                     }
                     Err(err) => {
                         log::warn!("import: {err}");
-                        for row in [&b, &h, &e, &c] {
+                        for row in [&b, &h, &e, &c, &p] {
                             row.set_subtitle("Could not be read");
                         }
                     }
@@ -242,6 +245,7 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
             history_row.is_active(),
             extensions_row.is_active() && extensions_row.is_visible(),
             cookies_row.is_active(),
+            passwords_row.is_active(),
         );
         log::info!("import from {source}: {summary:?}");
         flow.nav.push(&done_page(&flow, &source, &summary));
@@ -250,7 +254,7 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
 }
 
 /// The rows' subtitles: how much there is.
-fn describe(b: &adw::SwitchRow, h: &adw::SwitchRow, e: &adw::SwitchRow, c: &adw::SwitchRow, found: &Found) {
+fn describe([b, h, e, c, p]: [&adw::SwitchRow; 5], found: &Found) {
     let pages = found.history.iter().map(|v| v.url.as_str()).collect::<std::collections::HashSet<_>>().len();
     let lines = [
         (b, count(found.bookmarks.len(), "bookmark", "bookmarks")),
@@ -270,6 +274,14 @@ fn describe(b: &adw::SwitchRow, h: &adw::SwitchRow, e: &adw::SwitchRow, c: &adw:
             }
             text
         }),
+        (p, {
+            let (logins, locked) = &found.logins;
+            let mut text = count(logins.len(), "password", "passwords");
+            if *locked > 0 {
+                text = format!("{text}; {locked} could not be unlocked (the keyring is closed or not there)");
+            }
+            text
+        }),
     ];
     for (row, text) in lines {
         row.set_subtitle(&glib::markup_escape_text(&text));
@@ -278,6 +290,7 @@ fn describe(b: &adw::SwitchRow, h: &adw::SwitchRow, e: &adw::SwitchRow, c: &adw:
     h.set_sensitive(pages > 0);
     e.set_sensitive(!found.extensions.is_empty());
     c.set_sensitive(!found.cookies.cookies.is_empty());
+    p.set_sensitive(!found.logins.0.is_empty());
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -290,10 +303,35 @@ struct Summary {
     pages: usize,
     extensions: usize,
     cookies: usize,
+    passwords: usize,
 }
 
-fn apply(flow: &Flow, found: Found, bookmarks: bool, history: bool, extensions: bool, cookies: bool) -> Summary {
+fn apply(
+    flow: &Flow,
+    found: Found,
+    bookmarks: bool,
+    history: bool,
+    extensions: bool,
+    cookies: bool,
+    passwords: bool,
+) -> Summary {
     let mut summary = Summary::default();
+    if passwords {
+        let logins: Vec<_> = found
+            .logins
+            .0
+            .iter()
+            .filter_map(|(url, username, password)| {
+                let origin = crate::passwords::origin_of(url)?;
+                Some(crate::passwords::store::Login { origin, username: username.clone(), password: password.clone() })
+            })
+            .collect();
+        summary.passwords = logins.len();
+        if !logins.is_empty() {
+            // (Surf's own stay when both have one)
+            crate::passwords::import(logins, false, |_| {});
+        }
+    }
     if cookies {
         let list: Vec<surf_engine::ImportedCookie> = found
             .cookies
@@ -353,6 +391,9 @@ fn done_page(flow: &Rc<Flow>, source: &str, summary: &Summary) -> adw::Navigatio
     }
     if summary.cookies > 0 {
         lines.push(count(summary.cookies, "cookie", "cookies"));
+    }
+    if summary.passwords > 0 {
+        lines.push(count(summary.passwords, "password", "passwords"));
     }
     let mut description = if lines.is_empty() {
         format!("Everything from {source} was here already.")

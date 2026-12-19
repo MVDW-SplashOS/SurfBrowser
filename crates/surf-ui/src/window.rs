@@ -277,6 +277,7 @@ impl BrowserWindow {
         menu.append_section(None, &page);
         let rest = gio::Menu::new();
         if !private {
+            rest.append(Some("Passwords"), Some("win.passwords"));
             rest.append(Some("Extensions"), Some("win.extensions"));
             rest.append(Some("Import Browser Data…"), Some("win.import"));
         }
@@ -1160,6 +1161,12 @@ impl Inner {
             let buttons = extensions::toolbar(open_tab, manage.clone());
             buttons.insert_before(&self.nav, Some(&self.menu_button));
             ui::action(app, w, "win", "extensions", &[], move || manage());
+            let window = self.window.downgrade();
+            ui::action(app, w, "win", "passwords", &[], move || {
+                if let Some(window) = window.upgrade() {
+                    crate::passwords::show(&window);
+                }
+            });
             let window = self.window.downgrade();
             ui::action(app, w, "win", "import", &[], move || {
                 if let Some(window) = window.upgrade() {

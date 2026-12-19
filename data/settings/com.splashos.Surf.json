@@ -74,6 +74,13 @@
           "default": true
         },
         {
+          "key": "save-passwords",
+          "type": "switch",
+          "title": "Save and Fill In Passwords",
+          "subtitle": "Offer to save a password after signing in, and the saved ones in sign-in forms",
+          "default": true
+        },
+        {
           "key": "block-ads",
           "type": "switch",
           "title": "Block Ads and Trackers",

@@ -165,6 +165,8 @@ mod imp {
         pub(super) auto_resize: Cell<Option<super::SizeRange>>,
         /// A page opened this one (window.open, target=_blank).
         pub(super) opened_by_page: Cell<bool>,
+        /// The frame with the sign-in field the user is in (logins.rs).
+        pub(super) login_frame: RefCell<Option<cef::Frame>>,
         /// Reasons a page that closes itself has to wait (see `hold_open`).
         pub(super) holds: Cell<u32>,
         pub(super) close_after_holds: Cell<bool>,
@@ -702,6 +704,18 @@ impl WebView {
         wait
     }
 
+    pub(crate) fn set_login_frame(&self, frame: Option<cef::Frame>) {
+        self.imp().login_frame.replace(frame);
+    }
+
+    /// Puts a saved sign-in into the form the user is in, if that is still
+    /// `origin`'s (see [`crate::LoginEvent::Field`]).
+    pub fn fill_login(&self, origin: &str, username: &str, password: &str) {
+        if let Some(frame) = self.imp().login_frame.borrow().as_ref() {
+            crate::logins::fill(frame, origin, username, password);
+        }
+    }
+
     /// Another page of the same session (private, Tor).
     pub fn new_sibling(&self) -> Self {
         match (self.is_tor(), self.is_private()) {
@@ -1153,6 +1167,7 @@ impl WebView {
     pub(crate) fn browser_closed(&self) {
         let imp = self.imp();
         imp.browser.borrow_mut().take();
+        imp.login_frame.take();
         imp.creating.set(false);
         imp.requested.set(false);
         if !imp.closed.replace(true) {
