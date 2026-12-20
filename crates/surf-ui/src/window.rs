@@ -439,11 +439,10 @@ impl BrowserWindow {
         let popup_handle = gtk::WindowHandle::builder().child(&popup_title).hexpand(true).build();
         popup_title.bind_property("visible", &popup_handle, "visible").sync_create().build();
         strip.append(&popup_handle);
-        strip.append(&tab_bar);
         let scroll_buttons = tab_scroll_buttons(&tab_bar);
-        for b in &scroll_buttons {
-            strip.append(b);
-        }
+        strip.append(&scroll_buttons[0]);
+        strip.append(&tab_bar);
+        strip.append(&scroll_buttons[1]);
         strip.append(&new_tab);
         // with more tabs than fit: beside the window buttons
         let search_tabs = strip_button("edit-find-symbolic", "Search Tabs");
@@ -653,13 +652,12 @@ fn strip_button(icon: &str, tip: &str) -> gtk::Button {
 }
 
 /// `<` and `>` for a tab bar with more tabs than fit: each scrolls most of
-/// what is in view further, and is dimmed at its end. They sit together
-/// after the tabs, so the first tab keeps the window's corner.
+/// what is in view further, and is dimmed at its end. They are at either
+/// side of the tabs, and gone (the first tab gets the corner) when all fit.
 fn tab_scroll_buttons(tab_bar: &adw::TabBar) -> [gtk::Button; 2] {
     let buttons =
         [("go-previous-symbolic", "Scroll Tabs Left"), ("go-next-symbolic", "Scroll Tabs Right")].map(|(icon, tip)| {
             let b = strip_button(icon, tip);
-            b.add_css_class("scroll");
             b.set_visible(false);
             b
         });
@@ -801,7 +799,6 @@ pub fn style_private_windows() {
          .strip-button:hover { background: alpha(currentColor, 0.1); } \
          .strip-button:active { background: alpha(currentColor, 0.18); } \
          .strip-button:hover image { opacity: 1; } \
-         .strip-button.scroll { min-width: 24px; min-height: 28px; margin: 0; } \
          .window-badge > button { min-width: 34px; min-height: 34px; padding: 0; }
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
