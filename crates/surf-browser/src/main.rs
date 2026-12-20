@@ -71,6 +71,7 @@ fn main() -> ExitCode {
     init_logging();
     // from an AppImage, the desktop file links from other apps need
     surf_ui::appimage::keep_up();
+    surf_ui::web_apps::keep_up();
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest-dmabuf") {
@@ -83,6 +84,9 @@ fn main() -> ExitCode {
     let uris: Vec<String> =
         args.iter().skip(1).filter(|a| !a.starts_with("--")).filter_map(|a| address::to_uri(a, &search)).collect();
 
+    // a website installed as an app (web_apps.rs)
+    let web_app = args.iter().find_map(|a| a.strip_prefix("--app=")).and_then(surf_ui::web_apps::find);
+
     if let Err(e) = adw::init() {
         eprintln!("cannot start GTK: {e}");
         return ExitCode::FAILURE;
@@ -94,7 +98,9 @@ fn main() -> ExitCode {
     }
     if app.is_remote() {
         // Another SurfBrowser is running: let it open the windows.
-        if uris.is_empty() {
+        if let Some(web_app) = &web_app {
+            app.open(&[gio::File::for_uri(&web_app.url)], &format!("{APP_HINT}{}", web_app.id));
+        } else if uris.is_empty() {
             app.activate();
         } else {
             let files: Vec<gio::File> = uris.iter().map(|u| gio::File::for_uri(u)).collect();
@@ -139,15 +145,21 @@ fn main() -> ExitCode {
     surf_ui::file_chooser::install();
     surf_ui::prompts::install();
     surf_ui::passwords::install();
+    surf_ui::forms::install();
+    surf_ui::translate::install();
     // the Web Store's "Add to Chrome" goes through our installer
     surf_engine::set_store_handler(surf_ui::extensions::store_request);
     surf_ui::extensions::check_updates();
+    let p = prefs.clone();
+    surf_ui::update::start(move || p.updates());
     if prefs.block_ads() {
         update_lists();
     }
     surf_engine::set_content_blocking(prefs.block_ads());
     surf_engine::set_https_first(prefs.https_first());
     surf_engine::set_spelling(prefs.spelling());
+    let (zoom, font_size) = prefs.page_look();
+    surf_engine::set_page_look(zoom, font_size);
     surf_engine::set_paywall_bypass(prefs.bypass_paywalls());
     surf_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
     surf_ui::shields::load();
@@ -158,6 +170,8 @@ fn main() -> ExitCode {
     prefs.connect_changed(|prefs| {
         surf_engine::set_https_first(prefs.https_first());
         surf_engine::set_spelling(prefs.spelling());
+        let (zoom, font_size) = prefs.page_look();
+        surf_engine::set_page_look(zoom, font_size);
         surf_engine::set_paywall_bypass(prefs.bypass_paywalls());
         surf_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
@@ -267,9 +281,26 @@ fn main() -> ExitCode {
 
     // URLs from this launch open in the first window.
     let initial = Rc::new(RefCell::new(Some(uris)));
+    let web_app = RefCell::new(web_app);
+    let p = prefs.clone();
+    let open = gio::SimpleAction::new("open-web-app", Some(glib::VariantTy::STRING));
+    open.connect_activate(glib::clone!(
+        #[weak]
+        app,
+        move |_, id| {
+            if let Some(web_app) = id.and_then(|i| surf_ui::web_apps::find(i.str()?)) {
+                open_web_app(&app, &p, &web_app);
+            }
+        }
+    ));
+    app.add_action(&open);
     let restarted = args.iter().any(|a| a == RESTARTED);
     let p = prefs.clone();
     app.connect_activate(move |app| {
+        // only the app: the browser itself starts with its first window
+        if let Some(web_app) = web_app.take() {
+            return open_web_app(app, &p, &web_app);
+        }
         let uris = match initial.borrow_mut().take() {
             Some(uris) => {
                 // the tabs of the last time, with the links added to them
@@ -294,15 +325,22 @@ fn main() -> ExitCode {
         }
     });
     let p = prefs.clone();
-    app.connect_open(move |app, files, _| {
+    app.connect_open(move |app, files, hint| {
+        if let Some(id) = hint.strip_prefix(APP_HINT) {
+            if let Some(web_app) = surf_ui::web_apps::find(id) {
+                open_web_app(app, &p, &web_app);
+            }
+            return;
+        }
         let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
         // links from other apps never open in a private window
         let active = app.active_window();
+        let takes = |b: &BrowserWindow| !b.is_private() && b.takes_tabs();
         let opened = BROWSER_WINDOWS.with_borrow(|ws| {
             let b = ws
                 .iter()
-                .find(|b| Some(b.window.upcast_ref::<gtk::Window>()) == active.as_ref() && !b.is_private())
-                .or_else(|| ws.iter().rev().find(|b| !b.is_private()))?;
+                .find(|b| Some(b.window.upcast_ref::<gtk::Window>()) == active.as_ref() && takes(b))
+                .or_else(|| ws.iter().rev().find(|b| takes(b)))?;
             for uri in &uris {
                 b.open_tab(uri, true);
             }
@@ -330,10 +368,12 @@ fn main() -> ExitCode {
     drop(BROWSER_WINDOWS.with_borrow_mut(std::mem::take));
     runtime.shutdown();
     surf_ui::session::finish();
+    let update = surf_ui::update::installed();
     if RESTART.get() {
         // the same process image again: the app's D-Bus name goes with exec
         use std::os::unix::process::CommandExt;
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+        // (an updated AppImage: the new one)
+        let exe = update.or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| PathBuf::from(&args[0]));
         restore_stderr();
         let err = std::process::Command::new(exe).arg(RESTARTED).exec();
         eprintln!("cannot restart: {err}");
@@ -364,6 +404,9 @@ fn open_window_with(
     session: Session,
     size: Option<(i32, i32)>,
 ) -> (String, adw::TabView) {
+    if session == Session::Normal {
+        surf_ui::session::start_quietly();
+    }
     let browser = BrowserWindow::new(app, prefs, session);
     if let Some((w, h)) = size {
         browser.window.set_default_size(w, h);
@@ -376,6 +419,25 @@ fn open_window_with(
     browser.window.present();
     BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));
     (key, tab_view)
+}
+
+/// Before an app's id, in the hint of `open`.
+const APP_HINT: &str = "web-app:";
+
+/// The window of a website app: the one there is, or a new one.
+fn open_web_app(app: &adw::Application, prefs: &Prefs, web_app: &surf_ui::web_apps::WebApp) {
+    let shown = BROWSER_WINDOWS.with_borrow(|ws| {
+        let b = ws.iter().find(|b| b.web_app().is_some_and(|a| a.id == web_app.id));
+        b.map(|b| b.window.clone())
+    });
+    if let Some(window) = shown {
+        return window.present();
+    }
+    let browser = BrowserWindow::new(app, prefs, Session::Normal);
+    browser.set_web_app(web_app);
+    browser.open_tab(&web_app.url, true);
+    browser.window.present();
+    BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));
 }
 
 fn data_dir(env: &str, name: &str) -> PathBuf {

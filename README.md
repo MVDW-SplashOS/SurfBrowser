@@ -87,6 +87,62 @@ into a keyring once there is one. The code: `surf-engine/src/logins.rs`
 `SURF_KEYRING=none` tests the second case; the ignored test
 `keeps_in_the_keyring` wants a session with a keyring of its own.
 
+### Translating pages
+
+A page in a language you do not read gets a translate button in the address
+bar ("Translate Page…" in the menu does it for any page). Pages are
+translated on this computer, with the engine and models of Firefox, so no
+text is sent anywhere; a language is downloaded from Mozilla the first time
+(about 25 MB, checked against its checksum, kept in
+`$XDG_DATA_HOME/surf-browser/translate`). There are 57 languages, to and from
+English; others go by way of English. A language can be translated always,
+and the offers can be turned off in Settings. Tor windows do not translate.
+
+`surf-engine/src/translate.rs` runs the engine, a WebAssembly program, in a
+hidden browser that stops after three idle minutes. A translated page gets
+`translate/page.js`: paragraphs near the screen go first, with links and bold
+text as numbered tags; only text changes, so the page keeps working, and what
+it adds later is translated too. Frames inside a page are not translated.
+`surf-ui/src/translate/` has the button and the downloads.
+
+### Addresses and payment cards
+
+Surf offers to save the address or card a form was sent with, and fills them
+in when you click a field (`surf-engine/src/forms.rs`, `surf-ui/src/forms/`;
+"Addresses and Cards" in the menu). Fields are recognised by `autocomplete`,
+or by their name and label in a few languages; a Dutch or German form with a
+field of its own for the house number gets it there. Card numbers are kept in
+the keyring (without one in `cards.json`, readable by the user only, which
+the question says), only for pages over HTTPS. The security code is never
+saved. Never in Tor windows; private windows fill but do not save.
+
+### Tabs, bookmarks, text size
+
+- **Search Tabs** (`Ctrl+Shift+A`, `tab_search.rs`) finds an open tab in any
+  window by title or address.
+- **All Bookmarks** (`Ctrl+Shift+O`, `bookmarks_manager.rs`) searches and
+  edits them, and reads and writes the HTML file every browser knows.
+- **Default zoom and text size** are in Settings (`page_look.rs`). Zooming a
+  site changes it for that site; `Ctrl+0` goes back to the default. Tor
+  windows keep 100 %, as another size would tell them apart.
+
+### Websites as apps
+
+"More Tools", "Install as App…" gives a website its own window and launcher,
+with the name and icon of its web app manifest if it has one
+(`surf-ui/src/web_apps.rs`; the launcher starts `surf-browser --app=<id>`). It
+shares the profile, so you stay signed in. Links to new tabs open in a normal
+window, and on another site the title shows which. Removing the launcher, or
+"Uninstall" in the app's menu, removes it.
+
+### Updates of the AppImage
+
+The AppImage looks twice a day for a newer one in this repository's release and
+says so in a bar; "Install" downloads it, checks its checksum, replaces the
+file in place and offers a restart (`surf-ui/src/update.rs`). Settings can
+make it install by itself or never look. Packages are left to the
+distribution.
+
 ### Importing from another browser
 
 On the first start, Surf welcomes you and offers to bring over what you had
@@ -618,7 +674,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.10`, arguments in its notes). The
+  build with them (release `cef-158.0.7.11`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools has Elements, Console and Network, not Chrome's Sources
@@ -635,3 +691,4 @@ GPL-3.0-or-later. `crates/surf-paywall/bpc/` is Bypass Paywalls Clean
 (MIT, magnolia1234), with its DOMPurify (Apache-2.0 / MPL-2.0); their licence
 is in that folder. `crates/surf-cookies/isdcac/` is I Still Don't Care
 About Cookies (GPL-3.0, OhMyGuus and contributors).
+`crates/surf-engine/translate/` has Mozilla's translation engine (MPL-2.0).

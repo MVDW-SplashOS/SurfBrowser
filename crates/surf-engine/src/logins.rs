@@ -48,13 +48,26 @@ pub fn set_login_handler(f: impl Fn(&WebView, LoginEvent) + 'static) {
 }
 
 /// Finding the fields, for watching and for filling.
-const FIELDS_JS: &str = r#"
+pub(crate) const FIELDS_JS: &str = r#"
   const type = i => (i.type || '').toLowerCase();
   const auto = i => (i.getAttribute('autocomplete') || '').toLowerCase();
   const hint = i => (auto(i) + ' ' + i.name + ' ' + i.id).toLowerCase();
   const visible = i => {
     const r = i.getBoundingClientRect();
     return i.isConnected && r.width > 0 && r.height > 0 && getComputedStyle(i).visibility !== 'hidden';
+  };
+  const place = i => {
+    const r = i.getBoundingClientRect();
+    let x = r.x, y = r.y;
+    for (let w = window; w !== w.top; w = w.parent) {
+      let frame = null;
+      try { frame = w.frameElement; } catch (e) {}
+      if (!frame) return null;
+      const f = frame.getBoundingClientRect();
+      x += f.x + frame.clientLeft;
+      y += f.y + frame.clientTop;
+    }
+    return [x, y, r.width, r.height].map(v => v * devicePixelRatio);
   };
   const inputs = scope => [...scope.querySelectorAll('input')];
   const scopeOf = i => i.form || i.getRootNode();
@@ -86,20 +99,6 @@ const WATCH_JS: &str = r#"(function (report) {
     if (!textual(i)) return false;
     return all.length ? all.length === 1 && !/new-password/.test(auto(all[0])) && userFor(scope, all[0]) === i : firstStep(i);
   };
-  const place = i => {
-    const r = i.getBoundingClientRect();
-    let x = r.x, y = r.y;
-    for (let w = window; w !== w.top; w = w.parent) {
-      let frame = null;
-      try { frame = w.frameElement; } catch (e) {}
-      if (!frame) return null;
-      const f = frame.getBoundingClientRect();
-      x += f.x + frame.clientLeft;
-      y += f.y + frame.clientTop;
-    }
-    return [x, y, r.width, r.height].map(v => v * devicePixelRatio);
-  };
-
   let inField = null;
   const enter = e => {
     const i = e.composedPath()[0];
@@ -185,11 +184,17 @@ pub(crate) fn on_context_created(frame: &mut Frame, context: &mut V8Context) {
     if !CefString::from(&frame.url()).to_string().starts_with("http") {
         return;
     }
-    let mut handler = Report::new(frame.clone());
+    watch(frame, context, LOGIN, &WATCH_JS.replace("FIELDS\n", FIELDS_JS));
+    watch(frame, context, crate::forms::FORM, &crate::forms::watch_js());
+}
+
+/// Runs `code`, a function that gets one to report to the browser process
+/// with (messages of `name`).
+pub(crate) fn watch(frame: &Frame, context: &mut V8Context, name: &str, code: &str) {
+    let mut handler = Report::new(frame.clone(), name.to_string());
     let Some(report) = v8_value_create_function(Some(&"report".into()), Some(&mut handler)) else { return };
     let (mut watch, mut exception) = (None, None);
-    let code = WATCH_JS.replace("FIELDS\n", FIELDS_JS);
-    context.eval(Some(&code.as_str().into()), Some(&LOGIN.into()), 1, Some(&mut watch), Some(&mut exception));
+    context.eval(Some(&code.into()), Some(&name.into()), 1, Some(&mut watch), Some(&mut exception));
     if let Some(watch) = watch {
         watch.execute_function(None, Some(&[Some(report)]));
     }
@@ -198,6 +203,7 @@ pub(crate) fn on_context_created(frame: &mut Frame, context: &mut V8Context) {
 wrap_v8_handler! {
     struct Report {
         frame: Frame,
+        name: String,
     }
 
     impl V8Handler {
@@ -210,7 +216,7 @@ wrap_v8_handler! {
             _exception: Option<&mut CefString>,
         ) -> ::std::os::raw::c_int {
             let json = arguments.and_then(|a| a.first()?.as_ref().map(|v| CefString::from(&v.string_value())));
-            if let (Some(json), Some(mut message)) = (json, process_message_create(Some(&LOGIN.into()))) {
+            if let (Some(json), Some(mut message)) = (json, process_message_create(Some(&self.name.as_str().into()))) {
                 if let Some(args) = message.argument_list() {
                     args.set_string(0, Some(&json));
                 }
@@ -236,17 +242,17 @@ pub fn web_origin(url: &str) -> Option<String> {
     Some(if port < 0 || port == default { format!("{scheme}://{host}") } else { format!("{scheme}://{host}:{port}") })
 }
 
+/// A field's place in the view.
+pub(crate) fn place(at: &serde_json::Value, scale: f64) -> Option<(i32, i32, i32, i32)> {
+    let mut n = at.as_array()?.iter().map(|x| x.as_f64().map(|x| (x / scale) as i32));
+    Some((n.next()??, n.next()??, n.next()??, n.next()??))
+}
+
 fn parse(json: &str, origin: String, scale: f64) -> Option<LoginEvent> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
     Some(match v["kind"].as_str()? {
-        "field" => {
-            let at = v["at"].as_array().and_then(|a| {
-                let mut n = a.iter().map(|x| x.as_f64().map(|x| (x / scale) as i32));
-                Some((n.next()??, n.next()??, n.next()??, n.next()??))
-            });
-            LoginEvent::Field { origin, at }
-        }
+        "field" => LoginEvent::Field { origin, at: place(&v["at"], scale) },
         "left" => LoginEvent::Left,
         "user" => LoginEvent::Username { origin, username: text("username") },
         "sent" => LoginEvent::Submitted { origin, username: text("username"), password: text("password") },

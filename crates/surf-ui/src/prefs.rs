@@ -36,6 +36,23 @@ pub const LOCAL_DECLARATION: &str = r#"{
           "default": false
         }
       ]
+    },
+    {
+      "title": "Updates",
+      "only": "appimage",
+      "settings": [
+        {
+          "key": "appimage-updates",
+          "type": "choice",
+          "title": "New Versions of Surf",
+          "default": "ask",
+          "choices": [
+            { "value": "ask", "title": "Ask to Update" },
+            { "value": "install", "title": "Update Automatically" },
+            { "value": "never", "title": "Do Not Check" }
+          ]
+        }
+      ]
     }
   ]
 }"#;
@@ -248,6 +265,20 @@ impl Prefs {
         }
         let system = glib::language_names();
         surf_engine::spelling_languages(system.iter().map(|l| l.as_str()))
+    }
+
+    /// The default zoom (percent) and text size (pixels) of pages.
+    pub fn page_look(&self) -> (u32, i32) {
+        (self.string("page-zoom").parse().unwrap_or(100), self.string("font-size").parse().unwrap_or(16))
+    }
+
+    /// What to do about a newer AppImage.
+    pub fn updates(&self) -> crate::update::Wanted {
+        match self.string("appimage-updates").as_str() {
+            "install" => crate::update::Wanted::Install,
+            "never" => crate::update::Wanted::Never,
+            _ => crate::update::Wanted::Ask,
+        }
     }
 
     /// What new windows and tabs open.

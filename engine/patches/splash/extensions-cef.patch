@@ -873,7 +873,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,1664 @@
+@@ -0,0 +1,1702 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -929,6 +929,7 @@
 +#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 +#include "content/public/browser/browsing_data_filter_builder.h"
 +#include "content/public/browser/browsing_data_remover.h"
++#include "content/public/browser/host_zoom_map.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "extensions/browser/permissions/active_tab_permission_granter.h"
 +#include "extensions/common/api/extension_action/action_info.h"
@@ -954,6 +955,7 @@
 +#include "extensions/browser/extension_registry.h"
 +#include "extensions/browser/uninstall_reason.h"
 +#include "extensions/browser/unloaded_extension_reason.h"
++#include "extensions/browser/splash_private.h"
 +#include "extensions/browser/unpacked_installer.h"
 +#include "extensions/common/constants.h"
 +#include "extensions/common/event_args.h"
@@ -1780,6 +1782,40 @@
 +  return true;
 +}
 +
++// {"type":"default_zoom","level","browser"}: the zoom of sites without one
++// of their own, in the session of `browser`, or in the normal one and the
++// private one made from it.
++bool SetDefaultZoom(const base::DictValue& m) {
++  const std::optional<double> level = m.FindDouble("level");
++  if (!level) {
++    return false;
++  }
++  std::vector<content::BrowserContext*> contexts;
++  if (std::optional<int> id = m.FindInt("browser")) {
++    auto browser = CefBrowserHostBase::GetBrowserForBrowserId(*id);
++    content::WebContents* contents =
++        browser ? browser->GetWebContents() : nullptr;
++    if (contents) {
++      contexts.push_back(contents->GetBrowserContext());
++    }
++  } else if (Profile* profile = ExtensionProfile()) {
++    contexts.push_back(profile);
++    for (Profile* otr : profile->GetAllOffTheRecordProfiles()) {
++      // (not Tor's)
++      if (!extensions::splash_private::IsClosed(otr)) {
++        contexts.push_back(otr);
++      }
++    }
++  }
++  for (content::BrowserContext* context : contexts) {
++    auto* map = content::HostZoomMap::GetDefaultForBrowserContext(context);
++    if (map->GetDefaultZoomLevel() != *level) {
++      map->SetDefaultZoomLevel(*level);
++    }
++  }
++  return !contexts.empty();
++}
++
 +// {"type":"extension_options","extension"}: what the user can allow it, and
 +// what it is allowed.
 +base::DictValue ExtensionOptions(const base::DictValue& m) {
@@ -2465,6 +2501,8 @@
 +    return splash::UnloadExtension(*m);
 +  } else if (*type == "clear_data") {
 +    return splash::ClearData(*m);
++  } else if (*type == "default_zoom") {
++    return splash::SetDefaultZoom(*m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
 +  } else if (*type == "set_shortcut") {
@@ -2521,8 +2559,8 @@
 +    // "extension_load" and "extension_unload" work
 +    result.Set("load", true);
 +    // 2: "pinned", "groups", bookmarks, options, shortcuts, omnibox;
-+    // 3: "clear_data"
-+    result.Set("features", 3);
++    // 3: "clear_data"; 4: "default_zoom"
++    result.Set("features", 4);
 +  } else {
 +    return nullptr;
 +  }

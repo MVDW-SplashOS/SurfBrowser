@@ -131,9 +131,24 @@ fn wanted() -> bool {
 /// wanted (`restart`: Surf restarted itself, they always are). Returns
 /// whether it opened any.
 pub fn start(restart: bool) -> bool {
+    start_with(|crashed, tries| restart || wanted() && !(crashed && tries >= MAX_TRIES))
+}
+
+/// A browser window opens in a Surf that started for a website app: the
+/// session starts with it, the windows of the last one only offered.
+pub fn start_quietly() {
+    if STATE.with(|s| s.file.borrow().is_none()) {
+        start_with(|_, _| false);
+    }
+}
+
+fn start_with(wanted: impl Fn(bool, u32) -> bool) -> bool {
+    if STATE.with(|s| s.file.borrow().is_some()) {
+        return false;
+    }
     let file = read(&path());
     let crashed = !file.clean && !file.windows.is_empty();
-    let open = !file.windows.is_empty() && (restart || wanted() && !(crashed && file.tries >= MAX_TRIES));
+    let open = !file.windows.is_empty() && wanted(crashed, file.tries);
     log::info!(
         "session: {} windows from the last time{}",
         file.windows.len(),

@@ -32,6 +32,9 @@ pub fn show(parent: &impl IsA<gtk::Widget>, prefs: &Prefs) {
     for declaration in [DECLARATION, LOCAL_DECLARATION] {
         let d: Value = serde_json::from_str(declaration).expect("the declaration is valid JSON");
         for g in d["groups"].as_array().into_iter().flatten() {
+            if g["only"] == "appimage" && crate::appimage::image().is_none() {
+                continue;
+            }
             let group = adw::PreferencesGroup::builder().title(g["title"].as_str().unwrap_or_default()).build();
             if let Some(text) = g["description"].as_str() {
                 group.set_description(Some(text));

@@ -231,6 +231,11 @@ wrap_resource_request_handler! {
     }
 }
 
+/// An answer of our own.
+pub(crate) fn respond(mime: &str, body: Arc<Vec<u8>>) -> ResourceHandler {
+    StubResponse::new(mime.to_string(), body, Arc::new(Mutex::new(0)))
+}
+
 wrap_resource_handler! {
     struct StubResponse {
         mime: String,
@@ -398,6 +403,7 @@ wrap_render_process_handler! {
             crate::pip::on_context_created(frame, context);
             crate::print::on_context_created(frame, context);
             crate::logins::on_context_created(frame, context);
+            crate::translate::on_context_created(frame, context);
             crate::shields::on_context_created(browser.as_deref(), frame, context);
             let top = crate::shields::renderer_top_url(browser.as_deref(), frame);
             let shields = crate::shields::renderer_shields(&top);

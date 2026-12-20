@@ -49,9 +49,7 @@ fn file() -> PathBuf {
     gtk::glib::user_data_dir().join("surf-browser").join("passwords.json")
 }
 
-fn no_keyring(error: &str) -> bool {
-    error == "no Secret Service"
-}
+use crate::keyring::missing as no_keyring;
 
 fn read_file(path: &Path) -> Result<Vec<Login>, String> {
     match std::fs::read(path) {
@@ -62,6 +60,11 @@ fn read_file(path: &Path) -> Result<Vec<Login>, String> {
 }
 
 fn write_file(path: &Path, logins: &[Login]) -> Result<(), String> {
+    write_private(path, logins)
+}
+
+/// Writes a list to a file only this user can read; an empty one: no file.
+pub(crate) fn write_private<T: serde::Serialize>(path: &Path, logins: &[T]) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let write = || -> std::io::Result<()> {

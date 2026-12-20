@@ -29,15 +29,19 @@ pub fn style(css: &str) {
 /// installed (a build from source): copied into an icon folder of the cache.
 pub fn install_icon() {
     const SVG: &[u8] = include_bytes!("../../../data/com.splashos.Surf.svg");
+    const TRANSLATE: &[u8] = include_bytes!("../../../data/surf-translate-symbolic.svg");
     let dir = glib::user_cache_dir().join("surf-browser/icons");
-    let file = dir.join("hicolor/scalable/apps").join(format!("{}.svg", crate::APP_ID));
-    if std::fs::read(&file).ok().as_deref() != Some(SVG) {
-        let written = file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&file, SVG));
-        if let Err(e) = written {
-            log::warn!("cannot write the icon {}: {e}", file.display());
+    let icons = dir.join("hicolor/scalable");
+    for (file, svg) in [
+        (icons.join("apps").join(format!("{}.svg", crate::APP_ID)), SVG),
+        (icons.join("actions/surf-translate-symbolic.svg"), TRANSLATE),
+    ] {
+        if std::fs::read(&file).ok().as_deref() != Some(svg) {
+            let written =
+                file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, svg));
+            if let Err(e) = written {
+                log::warn!("cannot write the icon {}: {e}", file.display());
+            }
         }
     }
     if let Some(display) = gdk::Display::default() {
@@ -66,7 +70,14 @@ pub fn about(app: &adw::Application, id: &'static str, name: &'static str) {
 }
 
 /// An action without a parameter on `map`, with its shortcuts.
-pub fn action(app: &adw::Application, map: &impl IsA<gio::ActionMap>, scope: &str, name: &str, keys: &[&str], f: impl Fn() + 'static) -> gio::SimpleAction {
+pub fn action(
+    app: &adw::Application,
+    map: &impl IsA<gio::ActionMap>,
+    scope: &str,
+    name: &str,
+    keys: &[&str],
+    f: impl Fn() + 'static,
+) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(name, None);
     action.connect_activate(move |_, _| f());
     map.add_action(&action);

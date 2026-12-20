@@ -302,7 +302,7 @@ pub(crate) fn refused(view: &WebView, origin: &str) -> bool {
 
 // ---- picking an account ----------------------------------------------------
 
-fn hide_list() {
+pub(crate) fn hide_list() {
     let list = state().list.take();
     if let Some(list) = list {
         list.popdown();
@@ -314,9 +314,50 @@ fn name_of(username: &str) -> &str {
 }
 
 fn show_list(view: &WebView, entries: &[Entry], origin: &str, at: Option<(i32, i32, i32, i32)>) {
+    let rows = matching(entries, origin).into_iter().map(|entry| {
+        let other = (entry.origin != origin).then(|| format!("saved for {}", host(&entry.origin)));
+        let (view, entry, origin) = (view.downgrade(), entry.clone(), origin.to_string());
+        Choice {
+            icon: "dialog-password-symbolic",
+            title: name_of(&entry.username).to_string(),
+            subtitle: other,
+            chosen: Box::new(move || {
+                let (view, origin, username) = (view.clone(), origin.clone(), entry.username.clone());
+                password_of(&entry, move |password| match (view.upgrade(), password) {
+                    (Some(view), Ok(password)) => {
+                        log::info!("passwords: filled in on {origin}");
+                        view.fill_login(&origin, &username, &password);
+                    }
+                    (_, Err(e)) => {
+                        log::warn!("passwords: {e}");
+                        changed();
+                    }
+                    _ => {}
+                });
+            }),
+        }
+    });
+    show_choices(view, at, rows.collect(), "Manage Passwords…", show);
+}
+
+/// Something to fill in a page's form with.
+pub(crate) struct Choice {
+    pub icon: &'static str,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub chosen: Box<dyn Fn()>,
+}
+
+/// A list under a page's field; `manage` shows them all.
+pub(crate) fn show_choices(
+    view: &WebView,
+    at: Option<(i32, i32, i32, i32)>,
+    choices: Vec<Choice>,
+    manage: &str,
+    on_manage: impl Fn(&WebView) + 'static,
+) {
     hide_list();
-    let found = matching(entries, origin);
-    if found.is_empty() {
+    if choices.is_empty() {
         return;
     }
     let rows = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -348,34 +389,21 @@ fn show_list(view: &WebView, entries: &[Entry], origin: &str, at: Option<(i32, i
         // the page keeps the keyboard: its field has to stay the active one
         gtk::Button::builder().child(&line).css_classes(["flat"]).focus_on_click(false).can_focus(false).build()
     };
-    for entry in found {
-        let other = (entry.origin != origin).then(|| format!("saved for {}", host(&entry.origin)));
-        let button = row("dialog-password-symbolic", name_of(&entry.username), other.as_deref());
-        let (view, entry, origin) = (view.downgrade(), entry.clone(), origin.to_string());
+    for choice in choices {
+        let button = row(choice.icon, &choice.title, choice.subtitle.as_deref());
         button.connect_clicked(move |_| {
             hide_list();
-            let (view, origin, username) = (view.clone(), origin.clone(), entry.username.clone());
-            password_of(&entry, move |password| match (view.upgrade(), password) {
-                (Some(view), Ok(password)) => {
-                    log::info!("passwords: filled in on {origin}");
-                    view.fill_login(&origin, &username, &password);
-                }
-                (_, Err(e)) => {
-                    log::warn!("passwords: {e}");
-                    changed();
-                }
-                _ => {}
-            });
+            (choice.chosen)();
         });
         rows.append(&button);
     }
     rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let manage = row("emblem-system-symbolic", "Manage Passwords…", None);
+    let manage = row("emblem-system-symbolic", manage, None);
     let v = view.downgrade();
     manage.connect_clicked(move |_| {
         hide_list();
         if let Some(view) = v.upgrade() {
-            show(&view);
+            on_manage(&view);
         }
     });
     rows.append(&manage);

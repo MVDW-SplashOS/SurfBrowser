@@ -15,7 +15,7 @@
 //!
 //! Everything runs on the CEF UI thread (= the GTK main thread).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -247,63 +247,15 @@ wrap_string_visitor! {
 
 type SnapshotDone = Box<dyn FnOnce(Result<u64, String>)>;
 
-thread_local! {
-    static SNAPSHOTS: RefCell<HashMap<i32, (PathBuf, SnapshotDone, Registration)>> = RefCell::default();
-    static NEXT_MESSAGE: Cell<i32> = const { Cell::new(0x5_0000) };
-}
-
 fn snapshot(browser: &Browser, path: PathBuf, done: SnapshotDone) {
-    let Some(host) = browser.host() else { return done(Err("The page is not open".into())) };
-    let mut observer = SnapshotObserver::new();
-    let Some(registration) = host.add_dev_tools_message_observer(Some(&mut observer)) else {
-        return done(Err("Cannot reach the page".into()));
+    let answer = move |result: Result<serde_json::Value, String>| {
+        let why = |e: String| if e.is_empty() { "The page cannot be saved as one file".to_string() } else { e };
+        done(result.map_err(why).and_then(|d| match d["data"].as_str() {
+            Some(mhtml) => write(&path, mhtml.as_bytes()),
+            None => Err(why(String::new())),
+        }))
     };
-    let id = NEXT_MESSAGE.with(|n| {
-        let id = n.get();
-        n.set(id + 1);
-        id
-    });
-    let mut params = dictionary_value_create();
-    if let Some(p) = params.as_mut() {
-        p.set_string(Some(&"format".into()), Some(&"mhtml".into()));
-    }
-    SNAPSHOTS.with_borrow_mut(|s| s.insert(id, (path, done, registration)));
-    if host.execute_dev_tools_method(id, Some(&"Page.captureSnapshot".into()), params.as_mut()) == 0 {
-        finish_snapshot(id, false, None);
-    }
-}
-
-fn finish_snapshot(id: i32, success: bool, result: Option<&[u8]>) {
-    let Some((path, done, _registration)) = SNAPSHOTS.with_borrow_mut(|s| s.remove(&id)) else { return };
-    let data = result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok());
-    let mhtml = data.as_ref().and_then(|d| d.get("data")).and_then(|d| d.as_str());
-    match (success, mhtml) {
-        (true, Some(m)) => done(write(&path, m.as_bytes())),
-        _ => {
-            let msg = data
-                .as_ref()
-                .and_then(|d| d.get("message"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("The page cannot be saved as one file");
-            done(Err(msg.to_string()))
-        }
-    }
-}
-
-wrap_dev_tools_message_observer! {
-    struct SnapshotObserver {}
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_method_result(
-            &self,
-            _browser: Option<&mut Browser>,
-            message_id: ::std::os::raw::c_int,
-            success: ::std::os::raw::c_int,
-            result: Option<&[u8]>,
-        ) {
-            finish_snapshot(message_id, success != 0, result);
-        }
-    }
+    crate::cdp::call(browser, "Page.captureSnapshot", &[("format", "mhtml".into())], Box::new(answer));
 }
 
 /// Why Chromium stopped a download, in words.

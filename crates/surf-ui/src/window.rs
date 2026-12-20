@@ -27,6 +27,8 @@ use crate::omnibox;
 use crate::prefs::{self, Prefs};
 use crate::session::{self, SavedGroup, SavedTab, SavedWindow};
 use crate::tab_groups::{self, Edit, Group, GroupId};
+use crate::tab_search;
+use crate::web_apps::{self, WebApp};
 use crate::{address, devtools, downloads, extensions, favicons, site_info, ui, widevine};
 
 /// App actions the windows use (registered by the app, which owns windows):
@@ -211,6 +213,8 @@ pub(crate) struct Inner {
     popup_title: gtk::Label,
     /// An extension's popup window (no tab strip).
     popup: Cell<bool>,
+    /// The website app whose window this is (web_apps.rs; a popup too).
+    web_app: RefCell<Option<WebApp>>,
     tab_view: adw::TabView,
     /// An extension's side panel, right of the page.
     side_panel: crate::side_panel::SidePanel,
@@ -264,6 +268,8 @@ pub(crate) struct Inner {
     circuit: Option<gtk::Button>,
     /// The shield at the end of the address bar (shields.rs).
     shield: gtk::MenuButton,
+    /// Before it, on pages in another language (translate).
+    translate: RefCell<Option<gtk::MenuButton>>,
     /// The main menu's zoom percentage (also resets the zoom).
     zoom_label: gtk::Button,
     /// The window waits for every page to close before it goes away.
@@ -320,6 +326,7 @@ impl BrowserWindow {
         menu.append_section(None, &zoom);
         let windows = gio::Menu::new();
         windows.append(Some("Reopen Closed Tab"), Some("win.reopen-tab"));
+        windows.append(Some("Search Tabs…"), Some("win.search-tabs"));
         windows.append(Some("New Window"), Some("app.new-window"));
         windows.append(Some("New Private Window"), Some("app.new-private-window"));
         windows.append(Some("New Tor Window"), Some("app.new-tor-window"));
@@ -338,14 +345,23 @@ impl BrowserWindow {
         let page = gio::Menu::new();
         page.append(Some("Find in Page…"), Some("win.find"));
         page.append(Some("Print…"), Some("win.print"));
-        page.append(Some("Save Page…"), Some("win.save-page"));
         page.append(Some("History"), Some("win.history"));
         page.append(Some("Downloads"), Some("win.downloads"));
-        page.append(Some("Developer Tools"), Some("win.devtools"));
+        if session != Session::Tor {
+            page.append(Some("Translate Page…"), Some("win.translate"));
+        }
+        let more = gio::Menu::new();
+        more.append(Some("Save Page…"), Some("win.save-page"));
+        if !private {
+            more.append(Some("Install as App…"), Some("win.install-app"));
+        }
+        more.append(Some("Developer Tools"), Some("win.devtools"));
+        page.append_submenu(Some("More Tools"), &more);
         menu.append_section(None, &page);
         let rest = gio::Menu::new();
         if !private {
             rest.append(Some("Passwords"), Some("win.passwords"));
+            rest.append(Some("Addresses and Cards"), Some("win.forms"));
             rest.append(Some("Extensions"), Some("win.extensions"));
             rest.append(Some("Import Browser Data…"), Some("win.import"));
             rest.append(Some("Clear Browsing Data…"), Some("win.clear-data"));
@@ -427,6 +443,12 @@ impl BrowserWindow {
         for b in &scroll_buttons {
             strip.append(b);
         }
+        let search_tabs = ui::icon_button("edit-find-symbolic", "Search Tabs");
+        search_tabs.set_action_name(Some("win.search-tabs"));
+        search_tabs.set_valign(gtk::Align::Center);
+        search_tabs.set_focus_on_click(false);
+        scroll_buttons[0].bind_property("visible", &search_tabs, "visible").sync_create().build();
+        strip.append(&search_tabs);
         new_tab.set_valign(gtk::Align::Center);
         strip.append(&new_tab);
         let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -485,6 +507,7 @@ impl BrowserWindow {
             scroll_buttons,
             popup_title: popup_title.clone(),
             popup: Cell::new(false),
+            web_app: RefCell::new(None),
             tab_view,
             side_panel,
             toolbar: toolbar.clone(),
@@ -518,6 +541,7 @@ impl BrowserWindow {
             session,
             circuit,
             shield,
+            translate: RefCell::new(None),
             zoom_label,
             closing: Cell::new(false),
         });
@@ -555,6 +579,22 @@ impl BrowserWindow {
 
     pub fn session(&self) -> Session {
         self.inner.session
+    }
+
+    /// Whether links and new tabs belong here: not in an extension's popup
+    /// nor a website app's window.
+    pub fn takes_tabs(&self) -> bool {
+        !self.inner.popup.get()
+    }
+
+    /// The website app it is the window of.
+    pub fn web_app(&self) -> Option<WebApp> {
+        self.inner.web_app.borrow().clone()
+    }
+
+    /// Makes it (new, without tabs) the window of `app`.
+    pub fn set_web_app(&self, app: &WebApp) {
+        self.inner.set_web_app(app);
     }
 
     /// The window's name in the extension host (empty: private).
@@ -982,8 +1022,10 @@ impl Inner {
             "new-tab",
             &["<Control>t"],
             with(|s| {
+                let s = s.tab_window();
                 s.add_tab(&s.new_tab_address(), true);
                 s.focus_address();
+                s.window.present();
             }),
         );
         ui::action(
@@ -998,6 +1040,7 @@ impl Inner {
                 }
             }),
         );
+        ui::action(app, w, "win", "search-tabs", &["<Control><Shift>a"], with(|s| s.search_tabs()));
         ui::action(app, w, "win", "reopen-tab", &["<Control><Shift>t"], with(|s| s.reopen_closed()));
         ui::action(
             app,
@@ -1253,7 +1296,13 @@ impl Inner {
                 this.open_target(url, target);
             }
         });
-        self.toolbar.add_top_bar(&bookmarks::bar(open, self.private));
+        self.toolbar.add_top_bar(&bookmarks::bar(open.clone(), self.private));
+        let (window, private) = (w.downgrade(), self.private);
+        ui::action(app, w, "win", "bookmarks", &["<Control><Shift>o"], move || {
+            if let Some(window) = window.upgrade() {
+                crate::bookmarks_manager::show(&window, open.clone(), private);
+            }
+        });
 
         // extensions: toolbar buttons (in private windows of those allowed
         // there), the Extensions dialog, and the restart banner
@@ -1283,10 +1332,32 @@ impl Inner {
         }
         if !self.private {
             ui::action(app, w, "win", "extensions", &[], move || manage());
+            ui::action(
+                app,
+                w,
+                "win",
+                "install-app",
+                &[],
+                with(|s| {
+                    let Some(view) = s.current().filter(|v| v.uri().starts_with("http")) else { return };
+                    let w = s.window.downgrade();
+                    web_apps::ask_install(&view, move |app| {
+                        if let Some(w) = w.upgrade() {
+                            let _ = WidgetExt::activate_action(&w, "app.open-web-app", Some(&app.id.to_variant()));
+                        }
+                    });
+                }),
+            );
             let window = self.window.downgrade();
             ui::action(app, w, "win", "passwords", &[], move || {
                 if let Some(window) = window.upgrade() {
                     crate::passwords::show(&window);
+                }
+            });
+            let window = self.window.downgrade();
+            ui::action(app, w, "win", "forms", &[], move || {
+                if let Some(window) = window.upgrade() {
+                    crate::forms::show(&window);
                 }
             });
             let window = self.window.downgrade();
@@ -1327,6 +1398,9 @@ impl Inner {
             gpu,
             move || gpu.set_revealed(true)
         ));
+        if !self.private {
+            self.toolbar.add_top_bar(&crate::update::banner());
+        }
         // after a crash: the tabs that were open
         if !self.private && session::crashed() {
             let banner = adw::Banner::builder()
@@ -1373,6 +1447,18 @@ impl Inner {
             this.sync_star();
         });
         let (current, open) = (Rc::downgrade(self), Rc::downgrade(self));
+        let this = Rc::downgrade(self);
+        let translate = crate::translate::button(move || this.upgrade().and_then(|t| t.current()));
+        if let Some(address) = self.shield.parent().and_downcast::<gtk::Box>() {
+            translate.insert_before(&address, Some(&self.shield));
+        }
+        let t = translate.downgrade();
+        ui::action(app, w, "win", "translate", &[], move || {
+            if let Some(t) = t.upgrade() {
+                crate::translate::open(&t);
+            }
+        });
+        self.translate.replace(Some(translate));
         crate::shields::attach(
             &self.shield,
             &self.prefs,
@@ -2499,7 +2585,7 @@ impl Inner {
             Some(up) => {
                 view.zoom_step(up);
             }
-            None => view.set_zoom_percent(100),
+            None => view.reset_zoom(),
         }
         self.sync_zoom();
     }
@@ -2528,7 +2614,9 @@ impl Inner {
                 }
             },
             Target::NewTab => {
-                self.add_tab(url, true);
+                let w = self.tab_window();
+                w.add_tab(url, true);
+                w.window.present();
             }
             Target::NewWindow | Target::PrivateWindow => {
                 if let Some(app) = self.window.application() {
@@ -2546,6 +2634,11 @@ impl Inner {
     fn run_command(self: &Rc<Self>, view: &WebView, command: Command) {
         let app = self.window.application();
         match command {
+            Command::NewTab(uri) if self.popup.get() => {
+                let w = self.tab_window();
+                w.add_tab(&uri, true);
+                w.window.present();
+            }
             Command::NewTab(uri) => {
                 self.add_tab_from(view, &uri, false);
             }
@@ -2565,7 +2658,9 @@ impl Inner {
                 }
             }
             Command::Search(words) => {
-                self.add_tab(&address::search(&words, &self.prefs.search_template()), true);
+                let w = self.tab_window();
+                w.add_tab(&address::search(&words, &self.prefs.search_template()), true);
+                w.window.present();
             }
             Command::SavePage => downloads::save_page(self.window.upcast_ref(), view),
             Command::BookmarkPage => self.bookmark_current(),
@@ -2649,10 +2744,88 @@ impl Inner {
     /// Selects `view`'s tab and raises the window.
     fn show_view(self: &Rc<Self>, view: &WebView) {
         let page = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone());
-        if let Some(page) = page.filter(|p| self.tab_view.page_position(p) >= 0) {
+        if let Some(page) = page {
+            // one in a collapsed group: the group opens
+            if let Some(group) = self.group_of(&page).filter(|_| self.is_parked(&page)) {
+                self.expand(group);
+            }
             self.tab_view.set_selected_page(&page);
         }
         self.window.present();
+    }
+
+    /// The dialog to find a tab, in any window of this session.
+    fn search_tabs(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        crate::tab_search::show(&self.window, move || {
+            this.upgrade().map(|this| this.tabs_to_search()).unwrap_or_default()
+        });
+    }
+
+    fn tabs_to_search(self: &Rc<Self>) -> (Vec<tab_search::Item>, Vec<tab_search::Item>) {
+        let mut windows: Vec<Rc<Inner>> = ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).collect());
+        windows.retain(|w| w.session == self.session && !w.popup.get() && !w.closing.get());
+        // this window's first
+        windows.sort_by_key(|w| !Rc::ptr_eq(w, self));
+        let mut open = Vec::new();
+        for w in &windows {
+            let (tv, parked) = (&w.tab_view, &w.parking);
+            let pages = (0..tv.n_pages()).map(|i| tv.nth_page(i));
+            for page in pages.chain((0..parked.n_pages()).map(|i| parked.nth_page(i))) {
+                let Some(view) = w.tab_for_page(&page) else { continue };
+                let group = w.group_of(&page).and_then(|id| w.group(id)).map(|g| g.name).unwrap_or_default();
+                let playing = view.is_playing_audio();
+                let (weak, v) = (Rc::downgrade(w), view.downgrade());
+                let show = move || {
+                    if let (Some(w), Some(v)) = (weak.upgrade(), v.upgrade()) {
+                        w.show_view(&v);
+                        v.grab_focus();
+                    }
+                };
+                let (weak, p) = (Rc::downgrade(w), page.clone());
+                let close = move || {
+                    if let Some(w) = weak.upgrade() {
+                        let tv = if w.is_parked(&p) { &w.parking } else { &w.tab_view };
+                        tv.close_page(&p);
+                    }
+                };
+                open.push(tab_search::Item {
+                    title: page.title().to_string(),
+                    url: view.uri(),
+                    icon: view.favicon().map(|t| t.upcast()),
+                    note: if playing { "Playing".into() } else { group },
+                    open: Box::new(show),
+                    close: Some(Box::new(close)),
+                });
+            }
+        }
+        let closed = self.with_closed(|l| {
+            let tabs = l.iter().rev().filter_map(|e| match &e.what {
+                Closed::Tab(tab) => Some((e.id, tab.clone())),
+                Closed::Window(_) => None,
+            });
+            tabs.collect::<Vec<_>>()
+        });
+        let closed = closed.into_iter().map(|(id, tab)| {
+            let this = Rc::downgrade(self);
+            let open = move || {
+                let Some(this) = this.upgrade() else { return };
+                let entry = this.with_closed(|l| l.iter().position(|e| e.id == id).map(|i| l.remove(i)));
+                if let Some(entry) = entry {
+                    this.reopen_entry(entry.what);
+                }
+            };
+            let icon = None;
+            tab_search::Item {
+                title: tab.title,
+                url: tab.uri,
+                icon,
+                note: String::new(),
+                open: Box::new(open),
+                close: None,
+            }
+        });
+        (open, closed.collect())
     }
 
     /// `page` closes: when it is the tab in front, the one used before it
@@ -2928,6 +3101,11 @@ impl Inner {
     /// A page opened `popup` (window.open, target=_blank): a tab, in its
     /// opener's group.
     pub(crate) fn add_opened_page(self: &Rc<Self>, opener: Option<&WebView>, popup: &WebView, select: bool) {
+        if self.popup.get() && self.tab_view.n_pages() > 0 {
+            let w = self.tab_window();
+            w.add_view(popup.clone(), None, true);
+            return w.window.present();
+        }
         let id = self.add_view(popup.clone(), None, select);
         if let Some(opener) = opener {
             self.join_group_of(id, opener);
@@ -3792,6 +3970,74 @@ impl Inner {
         }
     }
 
+    /// This window, or from one without tabs a normal one of its session
+    /// (opened if there is none).
+    fn tab_window(self: &Rc<Self>) -> Rc<Inner> {
+        if !self.popup.get() {
+            return self.clone();
+        }
+        let open = ALL_WINDOWS.with_borrow(|l| {
+            let mut windows = l.iter().rev().filter_map(Weak::upgrade);
+            windows.find(|w| w.session == self.session && !w.popup.get() && !w.closing.get())
+        });
+        let new = || {
+            let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
+            window_of_tab_view(&factory(self.session, None)?)
+        };
+        open.or_else(new).unwrap_or_else(|| self.clone())
+    }
+
+    fn set_web_app(self: &Rc<Self>, app: &WebApp) {
+        self.web_app.replace(Some(app.clone()));
+        web_apps::name_window(&self.window, &app.app_id());
+        self.set_popup_mode();
+        // title bar: back, reload, the title, the menu, the window's buttons
+        let handle = self.popup_title.parent();
+        if let Some((handle, strip)) = handle.and_then(|h| Some((h.clone(), h.parent().and_downcast::<gtk::Box>()?))) {
+            let back = ui::icon_button("go-previous-symbolic", "Back");
+            back.set_action_name(Some("win.back"));
+            let reload = ui::icon_button("view-refresh-symbolic", "Reload");
+            reload.set_action_name(Some("win.reload"));
+            let menu = gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Menu")
+                .menu_model(&web_apps::menu())
+                .build();
+            for b in [back.upcast_ref::<gtk::Widget>(), reload.upcast_ref(), menu.upcast_ref()] {
+                b.set_valign(gtk::Align::Center);
+                b.set_margin_top(5);
+                b.set_margin_bottom(5);
+                b.set_margin_start(6);
+                b.add_css_class("flat");
+            }
+            reload.insert_before(&strip, Some(&handle));
+            back.insert_before(&strip, Some(&reload));
+            // next to the window's buttons; the title takes the room
+            let end = strip.last_child().and_downcast::<gtk::WindowHandle>();
+            if let Some((end, controls)) = end.and_then(|e| Some((e.clone(), e.child().and_downcast::<gtk::Box>()?))) {
+                end.set_hexpand(false);
+                menu.insert_before(&controls, controls.last_child().as_ref());
+            }
+        }
+        let window = &self.window;
+        let Some(application) = window.application().and_downcast::<adw::Application>() else { return };
+        let this = Rc::downgrade(self);
+        ui::action(&application, window, "win", "app-in-browser", &[], move || {
+            let Some(this) = this.upgrade() else { return };
+            if let Some(view) = this.current() {
+                let w = this.tab_window();
+                w.add_tab(&view.uri(), true);
+                w.window.present();
+            }
+        });
+        let (w, app) = (window.downgrade(), app.clone());
+        ui::action(&application, window, "win", "app-uninstall", &[], move || {
+            if let Some(w) = w.upgrade() {
+                web_apps::ask_uninstall(&w, &app);
+            }
+        });
+    }
+
     pub(crate) fn set_popup_mode(&self) {
         self.popup.set(true);
         self.tab_bar.set_visible(false);
@@ -3879,7 +4125,19 @@ impl Inner {
             self.window.set_title(Some("Surf"));
             return;
         };
-        let title = view.title();
+        let mut title = view.title();
+        if let Some(app) = self.web_app.borrow().as_ref() {
+            if let Some(back) = self.window.lookup_action("back").and_downcast::<gio::SimpleAction>() {
+                back.set_enabled(view.can_go_back());
+            }
+            // without an address bar: say so when it is another site
+            let (own, now) = (surf_engine::web_origin(&app.url), surf_engine::web_origin(&view.uri()));
+            match now.filter(|n| Some(n) != own.as_ref()) {
+                Some(other) => title = format!("{} — {title}", other.trim_start_matches("https://")),
+                None if title.is_empty() => title = app.name.clone(),
+                None => {}
+            }
+        }
         self.window.set_title(Some(if title.is_empty() { "Surf" } else { &title }));
         // Don't overwrite what the user is typing.
         if !self.entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
@@ -3890,6 +4148,9 @@ impl Inner {
         self.sync_star();
         self.sync_zoom();
         self.sync_padlock(&view);
+        if let Some(b) = self.translate.borrow().as_ref() {
+            crate::translate::sync(b, &view);
+        }
         let (icon, tip) = crate::shields::icon(&view.uri());
         self.shield.set_icon_name(icon);
         self.shield.set_tooltip_text(Some(tip));

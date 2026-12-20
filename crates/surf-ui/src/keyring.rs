@@ -28,6 +28,11 @@ pub struct Items {
     pub locked: Vec<Item>,
 }
 
+/// An error of [`with`]: this computer has no keyring.
+pub fn missing(error: &str) -> bool {
+    error == "no Secret Service"
+}
+
 /// Runs `f` with the keyring; an error when there is none.
 pub fn with<T>(f: impl FnOnce(&Keyring) -> Result<T, String>) -> Result<T, String> {
     let context = glib::MainContext::new();

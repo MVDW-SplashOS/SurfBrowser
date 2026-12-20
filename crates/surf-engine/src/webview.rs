@@ -176,6 +176,10 @@ mod imp {
         pub(super) opened_by_page: Cell<bool>,
         /// The frame with the sign-in field the user is in (logins.rs).
         pub(super) login_frame: RefCell<Option<cef::Frame>>,
+        /// The same for an address or card field (forms.rs).
+        pub(super) form_frame: RefCell<Option<cef::Frame>>,
+        /// The page is translated, with these (translate.rs).
+        pub(super) translation: RefCell<Option<Translation>>,
         /// Reasons a page that closes itself has to wait (see `hold_open`).
         pub(super) holds: Cell<u32>,
         pub(super) close_after_holds: Cell<bool>,
@@ -416,6 +420,8 @@ pub(crate) fn certificate_allowed(session: u8, uri: &str, code: i32) -> bool {
     CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, c)| *p == session && *h == host && *c == code))
 }
 
+type Translation = std::rc::Rc<[crate::translate::TranslationModel]>;
+
 /// The load error of a page whose process ended (beyond Chromium's codes).
 pub const PAGE_CRASHED: i32 = -10_001;
 /// The same, for want of memory.
@@ -432,7 +438,7 @@ fn level_to_percent(level: f64) -> u32 {
     (1.2f64.powf(level) * 100.0).round() as u32
 }
 
-fn percent_to_level(percent: u32) -> f64 {
+pub(crate) fn percent_to_level(percent: u32) -> f64 {
     if percent == 100 { 0.0 } else { (percent as f64 / 100.0).ln() / 1.2f64.ln() }
 }
 
@@ -665,7 +671,16 @@ impl WebView {
 
     pub fn set_zoom_percent(&self, percent: u32) {
         if let Some(h) = self.host() {
-            h.set_zoom_level(percent_to_level(percent));
+            // (0 is CEF's word for the default, which may be another)
+            let level = percent_to_level(percent);
+            h.set_zoom_level(if level == 0.0 && h.default_zoom_level() != 0.0 { 1e-6 } else { level });
+        }
+    }
+
+    /// Back to the default zoom.
+    pub fn reset_zoom(&self) {
+        if let Some(h) = self.host() {
+            h.set_zoom_level(0.0);
         }
     }
 
@@ -776,6 +791,26 @@ impl WebView {
     pub fn fill_login(&self, origin: &str, username: &str, password: &str) {
         if let Some(frame) = self.imp().login_frame.borrow().as_ref() {
             crate::logins::fill(frame, origin, username, password);
+        }
+    }
+
+    pub(crate) fn set_translation(&self, models: Option<Translation>) {
+        self.imp().translation.replace(models);
+    }
+
+    pub(crate) fn translation(&self) -> Option<Translation> {
+        self.imp().translation.borrow().clone()
+    }
+
+    pub(crate) fn set_form_frame(&self, frame: Option<cef::Frame>) {
+        self.imp().form_frame.replace(frame);
+    }
+
+    /// Fills the form the user is in, if that is still `origin`'s: values by
+    /// the names of HTML's autocomplete (see [`crate::FormEvent::Field`]).
+    pub fn fill_form(&self, origin: &str, values: &std::collections::BTreeMap<String, String>) {
+        if let Some(frame) = self.imp().form_frame.borrow().as_ref() {
+            crate::forms::fill(frame, origin, values);
         }
     }
 
@@ -1238,6 +1273,9 @@ impl WebView {
         if imp.active_for_extensions.take() {
             crate::extension_tabs::set_active_tab(id);
         }
+        if self.is_tor() {
+            crate::page_look::tor_page(self);
+        }
         let ready = imp.ready_callbacks.take();
         for f in ready {
             f(self);
@@ -1263,6 +1301,7 @@ impl WebView {
         let imp = self.imp();
         imp.browser.borrow_mut().take();
         imp.login_frame.take();
+        imp.form_frame.take();
         imp.creating.set(false);
         imp.requested.set(false);
         if !imp.closed.replace(true) {

@@ -105,14 +105,14 @@ fn integrated(image: &Path) -> Option<String> {
 
 fn integrated_in(dir: &Path, image: &Path) -> Option<String> {
     let image = image.to_string_lossy();
-    let own = format!("{}.desktop", crate::APP_ID);
     // (exact: starts this very path, name)
     let mut found: Vec<(bool, String)> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".desktop") || name == own {
+            // (nor a website's, web_apps.rs)
+            if !name.ends_with(".desktop") || name.starts_with(crate::APP_ID) {
                 return None;
             }
             let file = glib::KeyFile::new();
@@ -203,7 +203,7 @@ fn desktop_entry(image: &Path) -> String {
 
 /// One argument of a desktop file's Exec key: quoted, with the characters
 /// the spec reserves escaped, then a string value's own escaping.
-fn exec_quote(arg: &str) -> String {
+pub(crate) fn exec_quote(arg: &str) -> String {
     let mut quoted = String::from("\"");
     for c in arg.chars() {
         match c {

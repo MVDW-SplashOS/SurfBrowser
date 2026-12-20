@@ -4,6 +4,8 @@
 pub mod address;
 pub mod appimage;
 pub mod bookmarks;
+mod bookmarks_file;
+mod bookmarks_manager;
 mod clear_data;
 mod context_menu;
 mod db;
@@ -16,6 +18,7 @@ pub mod extensions;
 mod favicons;
 pub mod file_chooser;
 mod find_bar;
+pub mod forms;
 mod fullscreen_pill;
 pub mod history;
 pub mod import;
@@ -33,10 +36,14 @@ pub mod shields;
 mod side_panel;
 mod site_info;
 mod tab_groups;
+mod tab_search;
 mod tor_page;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]
+pub mod translate;
 pub mod ui;
+pub mod update;
+pub mod web_apps;
 pub mod widevine;
 mod window;
 

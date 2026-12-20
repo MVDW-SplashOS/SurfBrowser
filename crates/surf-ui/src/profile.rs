@@ -33,7 +33,7 @@ pub fn ask_delete(parent: &impl IsA<gtk::Widget>) {
     let dialog = adw::AlertDialog::builder()
         .heading("Delete Your Profile?")
         .body(
-            "Your bookmarks, history, passwords, cookies and sign-ins, site data, extensions and settings are \
+            "Your bookmarks, history, passwords, addresses and cards, cookies and sign-ins, site data, extensions and settings are \
              deleted, and Surf restarts as new. Downloaded files stay.",
         )
         .build();
@@ -58,10 +58,13 @@ pub fn ask_delete(parent: &impl IsA<gtk::Widget>) {
         }
         // the passwords are in the keyring, which the next start can't empty
         // before it opens its window
+        crate::web_apps::uninstall_all();
         crate::passwords::delete_all(move || {
-            if let Some(w) = window {
-                let _ = w.activate_action(crate::extensions::RESTART_ACTION, None);
-            }
+            crate::forms::delete_cards(move || {
+                if let Some(w) = window {
+                    let _ = w.activate_action(crate::extensions::RESTART_ACTION, None);
+                }
+            });
         });
     });
     dialog.present(Some(parent));

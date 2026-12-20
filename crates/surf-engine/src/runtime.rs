@@ -129,6 +129,7 @@ impl Runtime {
     }
 
     pub fn shutdown(self) {
+        crate::translate::shutdown();
         crate::pump::stop();
         cef::shutdown();
     }

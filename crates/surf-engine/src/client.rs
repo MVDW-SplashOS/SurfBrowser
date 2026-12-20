@@ -60,6 +60,7 @@ wrap_request_context_handler! {
         fn on_request_context_initialized(&self, context: Option<&mut RequestContext>) {
             if let Some(context) = context {
                 crate::spelling::apply(context);
+                crate::page_look::apply(context);
             }
         }
     }
@@ -147,6 +148,7 @@ fn tor_context_initialized() {
     });
     set_preference(&context, "net.network_prediction_options", never);
     crate::spelling::turn_off(&context);
+    crate::page_look::turn_off(&context);
     let context = ok.then_some(context);
     if let Some(c) = &context {
         TOR.replace(TorContext::Ready(c.clone()));
@@ -331,6 +333,8 @@ wrap_client! {
                 || crate::media::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::print::on_browser_message(self.view.upgrade(), message)
                 || crate::logins::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
+                || crate::forms::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
+                || crate::translate::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::pip::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::store::on_browser_message(self.view.upgrade(), frame, message)) as _
         }

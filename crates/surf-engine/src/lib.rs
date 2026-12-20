@@ -21,6 +21,7 @@
 //! `SURF_BEGIN_FRAME=cef` (CEF times frames), `SURF_SYNC=flush`.
 
 mod adblock;
+mod cdp;
 mod clear;
 mod client;
 mod cookies;
@@ -30,6 +31,7 @@ mod downloads;
 mod egl;
 mod extension_tabs;
 mod file_dialog;
+mod forms;
 mod frames;
 mod https_first;
 mod ime;
@@ -38,6 +40,7 @@ mod logins;
 mod media;
 mod menu;
 mod page_frame;
+mod page_look;
 mod paywall;
 mod pip;
 mod print;
@@ -51,6 +54,8 @@ mod shields;
 mod spelling;
 mod store;
 mod tor;
+mod translate;
+mod web_app;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
@@ -66,9 +71,11 @@ pub use extension_tabs::{
     can_load_extensions, load_extension, post_host_message, query_host, set_host_handler, unload_extension,
 };
 pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
+pub use forms::{FormEvent, FormKind, set_form_handler};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use logins::{LoginEvent, set_login_handler, web_origin};
 pub use menu::{ContextMenu, Media, MediaKind};
+pub use page_look::set_page_look;
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
 pub use print::Paper;
 pub use prompts::{
@@ -85,4 +92,6 @@ pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
     start as retry_tor, tor_status,
 };
+pub use translate::{TranslationEvent, TranslationModel, set_translation_handler, unpack};
+pub use web_app::WebAppInfo;
 pub use webview::{HoldOpen, PAGE_CRASHED, PAGE_OUT_OF_MEMORY, WebView, connect_gpu_frames_failed};

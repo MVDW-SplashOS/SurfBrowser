@@ -464,7 +464,12 @@ fn folder_chooser(current: &str) -> FolderChooser {
 }
 
 /// Asks for a name; `done` gets it when the user confirms.
-fn name_dialog(parent: &impl IsA<gtk::Widget>, heading: &str, current: &str, done: impl Fn(String) + 'static) {
+pub(crate) fn name_dialog(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    current: &str,
+    done: impl Fn(String) + 'static,
+) {
     let entry = gtk::Entry::builder().text(current).activates_default(true).placeholder_text("Name").build();
     let dialog = adw::AlertDialog::builder().heading(heading).extra_child(&entry).build();
     dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Save")]);
@@ -577,7 +582,7 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
 /// Bookmarks are dragged as their address (a string): onto a folder on the
 /// bar (into it), the bar's free space (out of its folder), or a window's
 /// tab strip (a new tab, window.rs).
-fn drag_source(button: &gtk::Button, url: &str) {
+pub(crate) fn drag_source(button: &impl IsA<gtk::Widget>, url: &str) {
     let source = gtk::DragSource::builder().actions(gdk::DragAction::COPY | gdk::DragAction::MOVE).build();
     let url = url.to_string();
     source.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&url.to_value())));
@@ -591,7 +596,7 @@ fn drag_source(button: &gtk::Button, url: &str) {
 
 /// Takes bookmarks dropped here into `folder` ("" for the bar itself); an
 /// address that is no bookmark yet becomes one.
-fn drop_target(folder: String) -> gtk::DropTarget {
+pub(crate) fn drop_target(folder: String) -> gtk::DropTarget {
     let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
     target.connect_drop(move |_, value, _, _| {
         let Ok(url) = value.get::<String>() else { return false };
@@ -728,7 +733,7 @@ fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
     button
 }
 
-fn folder_menu(button: &gtk::Widget, x: f64, y: f64, name: &str) {
+pub(crate) fn folder_menu(button: &gtk::Widget, x: f64, y: f64, name: &str) {
     let model = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
     let rename = gio::SimpleAction::new("rename", None);
@@ -797,7 +802,7 @@ fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
     button
 }
 
-fn bookmark_menu(button: &gtk::Widget, x: f64, y: f64, url: &str, open: Open, private: bool) {
+pub(crate) fn bookmark_menu(button: &gtk::Widget, x: f64, y: f64, url: &str, open: Open, private: bool) {
     let model = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
     let add = |section: &gio::Menu, label: &str, name: &str, f: Box<dyn Fn()>| {
@@ -858,6 +863,7 @@ pub fn fill_menu(menu: &gio::Menu) {
     menu.remove_all();
     let actions = gio::Menu::new();
     actions.append(Some("Bookmark This Page"), Some("win.bookmark-page"));
+    actions.append(Some("All Bookmarks…"), Some("win.bookmarks"));
     actions.append(Some("Show Bookmarks Bar"), Some("win.bookmarks-bar"));
     menu.append_section(None, &actions);
     let entries = |folder: &str| {

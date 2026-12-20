@@ -1,0 +1,294 @@
+//! Updates of the AppImage (on a distribution, its packages update Surf).
+//!
+//! Every build replaces the AppImage of the release on GitHub, also under
+//! the same version. One is new when it was put there after this file was
+//! written and its checksum differs. It is downloaded next to the running
+//! one, compared with the checksum GitHub gives, and renamed over it: the
+//! same path, so desktop files and the default browser stay right, and the
+//! running Surf keeps the old image until it restarts.
+
+use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use serde_json::Value;
+
+use crate::appimage;
+
+const RELEASES: &str = "https://api.github.com/repos/MVDW-SplashOS/SurfBrowser/releases?per_page=100";
+/// Downloads come from here, whatever the list says.
+const DOWNLOADS: &str = "https://github.com/MVDW-SplashOS/SurfBrowser/releases/download/";
+const NAME: &str = "Surf-x86_64.AppImage";
+/// The first check after a start, and the time between them.
+const FIRST: u32 = 30;
+const EVERY: u32 = 12 * 3600;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Image {
+    url: String,
+    sha256: String,
+    size: u64,
+    /// When it was put there (Unix time).
+    time: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wanted {
+    Never,
+    /// Ask, with a bar in the window.
+    Ask,
+    Install,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum State {
+    Nothing,
+    Found(Image),
+    Downloading(u8),
+    /// In place: the next start is the new one.
+    Installed,
+    Failed(String),
+}
+
+thread_local! {
+    static STATE: RefCell<State> = const { RefCell::new(State::Nothing) };
+    static LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set(state: State) {
+    STATE.set(state);
+    let listeners: Vec<_> = LISTENERS.with_borrow(|l| l.clone());
+    for f in listeners {
+        f();
+    }
+}
+
+/// The AppImage to start at a restart, once it was updated.
+pub fn installed() -> Option<PathBuf> {
+    appimage::image().filter(|_| STATE.with_borrow(|s| *s == State::Installed))
+}
+
+/// The newest AppImage in GitHub's list of releases.
+fn newest(releases: &Value) -> Option<Image> {
+    let assets = releases.as_array()?.iter().filter(|r| r["draft"] != true).filter_map(|r| r["assets"].as_array());
+    let images = assets.flatten().filter(|a| a["name"] == NAME && a["state"] == "uploaded").filter_map(|a| {
+        let time = glib::DateTime::from_iso8601(a["updated_at"].as_str()?, None).ok()?.to_unix();
+        let url = a["browser_download_url"].as_str().filter(|u| u.starts_with(DOWNLOADS))?.to_string();
+        let sha256 = a["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase();
+        Some(Image { url, sha256, size: a["size"].as_u64()?, time })
+    });
+    images.max_by_key(|i| i.time)
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(hex(context.finish().as_ref())),
+            n => context.update(&buffer[..n]),
+        }
+    }
+}
+
+fn agent(whole: u64) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .timeout(Duration::from_secs(whole))
+        .user_agent("Surf")
+        .build()
+}
+
+/// A newer AppImage than `image`, if there is one.
+fn look(image: &Path) -> Result<Option<Image>, String> {
+    let text = agent(60).get(RELEASES).call().map_err(|e| e.to_string())?;
+    let mut body = Vec::new();
+    text.into_reader().take(32 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    let releases: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let Some(new) = newest(&releases) else { return Ok(None) };
+    let written = std::fs::metadata(image).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    let written = written.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    if new.time <= written || sha256(image).map_err(|e| e.to_string())? == new.sha256 {
+        return Ok(None);
+    }
+    Ok(Some(new))
+}
+
+/// Downloads `new` over `image`; `done` counts the bytes. Every build
+/// replaces the one before, so what was found earlier may be gone: the list
+/// is read again (GitHub's answer can be a minute old).
+fn install(image: &Path, new: &Image, done: &AtomicU64) -> Result<(), String> {
+    let now = look(image)?;
+    let new = now.as_ref().unwrap_or(new);
+    let part = image.with_extension("AppImage.part");
+    let result = download(&part, new, done).and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(image).map_or(0o755, |m| m.permissions().mode() & 0o777 | 0o100);
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(mode))
+            .and_then(|()| std::fs::rename(&part, image))
+            .map_err(|e| e.to_string())
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
+fn download(part: &Path, new: &Image, done: &AtomicU64) -> Result<(), String> {
+    let mut file = std::fs::File::create(part).map_err(|e| format!("{}: {e}", part.display()))?;
+    let response = agent(6 * 3600).get(&new.url).call().map_err(|e| e.to_string())?;
+    let mut reader = response.into_reader().take(new.size + 1);
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 1 << 18];
+    loop {
+        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        context.update(&buffer[..n]);
+        file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
+        done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    if hex(context.finish().as_ref()) != new.sha256 {
+        return Err("the download is not complete".into());
+    }
+    file.sync_all().map_err(|e| e.to_string())
+}
+
+/// Looks for a newer AppImage now and then; `wanted` is asked each time.
+pub fn start(wanted: impl Fn() -> Wanted + 'static) {
+    if appimage::image().is_none() {
+        return;
+    }
+    let wanted = Rc::new(wanted);
+    let w = wanted.clone();
+    glib::timeout_add_seconds_local_once(FIRST, move || check(&w));
+    glib::timeout_add_seconds_local(EVERY, move || {
+        check(&wanted);
+        glib::ControlFlow::Continue
+    });
+}
+
+fn check(wanted: &Rc<impl Fn() -> Wanted + 'static>) {
+    let busy = STATE.with_borrow(|s| matches!(s, State::Downloading(_) | State::Installed));
+    let Some(image) = appimage::image().filter(|_| !busy && wanted() != Wanted::Never) else { return };
+    let wanted = wanted.clone();
+    glib::spawn_future_local(async move {
+        match gio::spawn_blocking(move || look(&image)).await {
+            Ok(Ok(Some(new))) => {
+                log::info!("update: a new AppImage, {}", new.sha256);
+                if wanted() == Wanted::Install { fetch(new) } else { set(State::Found(new)) }
+            }
+            Ok(Ok(None)) => {
+                log::info!("update: this AppImage is the newest");
+                set(State::Nothing);
+            }
+            Ok(Err(e)) => log::warn!("update: cannot look for a new AppImage: {e}"),
+            Err(_) => log::warn!("update: the check stopped"),
+        }
+    });
+}
+
+fn fetch(new: Image) {
+    let Some(image) = appimage::image() else { return };
+    set(State::Downloading(0));
+    let done = Arc::new(AtomicU64::new(0));
+    let (count, size) = (done.clone(), new.size.max(1));
+    glib::timeout_add_local(Duration::from_millis(500), move || {
+        if !STATE.with_borrow(|s| matches!(s, State::Downloading(_))) {
+            return glib::ControlFlow::Break;
+        }
+        let percent = State::Downloading((count.load(Ordering::Relaxed) * 100 / size).min(100) as u8);
+        if STATE.with_borrow(|s| *s != percent) {
+            set(percent);
+        }
+        glib::ControlFlow::Continue
+    });
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || install(&image, &new, &done)).await;
+        set(match result.unwrap_or_else(|_| Err("the download stopped".into())) {
+            Ok(()) => {
+                log::info!("update: installed, used from the next start");
+                State::Installed
+            }
+            Err(e) => {
+                log::warn!("update: {e}");
+                State::Failed(e)
+            }
+        });
+    });
+}
+
+/// The bar in a window: a new version, its download, the restart.
+pub fn banner() -> adw::Banner {
+    let banner = adw::Banner::new("");
+    let weak = banner.downgrade();
+    let show = move || {
+        let Some(banner) = weak.upgrade() else { return };
+        let state = STATE.with_borrow(Clone::clone);
+        let (title, button) = match &state {
+            State::Nothing => return banner.set_revealed(false),
+            State::Found(new) => {
+                (format!("A new version of Surf is available ({} MB)", new.size / 1_000_000), Some("Update"))
+            }
+            State::Downloading(percent) => (format!("Downloading the new version of Surf: {percent}%"), None),
+            State::Installed => ("Surf is updated. Restart it to use the new version".to_string(), Some("Restart")),
+            State::Failed(e) => (format!("Surf could not be updated: {e}"), Some("Close")),
+        };
+        banner.set_title(&glib::markup_escape_text(&title));
+        banner.set_button_label(button);
+        banner.set_revealed(true);
+    };
+    show();
+    LISTENERS.with_borrow_mut(|l| l.push(Rc::new(show)));
+    banner.connect_button_clicked(|banner| match STATE.with_borrow(Clone::clone) {
+        State::Found(new) => fetch(new),
+        State::Installed => {
+            let _ = banner.activate_action(crate::extensions::RESTART_ACTION, None);
+        }
+        // (the next check finds it again)
+        State::Failed(_) => set(State::Nothing),
+        State::Nothing | State::Downloading(_) => {}
+    });
+    banner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn asset(name: &str, tag: &str, at: &str) -> Value {
+        json!({"name": name, "state": "uploaded", "size": 5, "updated_at": at, "digest": "sha256:AB",
+               "browser_download_url": format!("{DOWNLOADS}{tag}/{name}")})
+    }
+
+    #[test]
+    fn finds_the_newest() {
+        let releases = json!([
+            {"draft": false, "assets": [asset("cef.tar.bz2", "cef-1", "2026-12-21T00:00:00Z")]},
+            {"draft": false, "assets": [asset(NAME, "v0.3.0", "2026-12-20T11:30:30Z"), {"name": NAME}]},
+            {"draft": true, "assets": [asset(NAME, "v0.5.0", "2026-12-25T00:00:00Z")]},
+            {"draft": false, "assets": [asset(NAME, "v0.2.0", "2026-12-01T00:00:00Z")]},
+        ]);
+        let new = newest(&releases).unwrap();
+        assert_eq!((new.sha256.as_str(), new.time), ("ab", 1_797_766_230));
+        assert!(new.url.ends_with("v0.3.0/Surf-x86_64.AppImage"));
+        let mut other = asset(NAME, "v1", "2026-12-20T11:30:30Z");
+        other["browser_download_url"] = json!("https://example.com/Surf-x86_64.AppImage");
+        assert_eq!(newest(&json!([{"assets": [other]}])), None);
+        assert_eq!(newest(&json!({"message": "rate limit"})), None);
+    }
+}
