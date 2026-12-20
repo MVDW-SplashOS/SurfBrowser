@@ -1335,7 +1335,10 @@ impl WebView {
     /// user switched tabs).
     pub fn exit_fullscreen(&self) {
         if let Some(host) = self.host().filter(|h| h.is_fullscreen() == 1) {
-            host.exit_fullscreen(1);
+            // whether the page gets another size: told so, it waits for that
+            // (with the browser in fullscreen too, it stays the same)
+            let resizes = self.imp().size.get() != self.imp().windowed_size.get();
+            host.exit_fullscreen(resizes.into());
         }
         self.set_fullscreen(false);
         if let Some(host) = self.host() {

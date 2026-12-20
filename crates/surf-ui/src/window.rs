@@ -170,6 +170,9 @@ pub(crate) struct Inner {
     toolbar: adw::ToolbarView,
     layer: gtk::Overlay,
     fullscreen_pill: Rc<FullscreenPill>,
+    /// The browser is in fullscreen (F11), not only a page: it stays so
+    /// when a page leaves its own.
+    browser_fullscreen: Cell<bool>,
     find: Rc<crate::find_bar::FindBar>,
     /// Tabs the user closed whose pages are closing now.
     user_closed: RefCell<Vec<WebView>>,
@@ -439,6 +442,7 @@ impl BrowserWindow {
             toolbar: toolbar.clone(),
             layer,
             fullscreen_pill,
+            browser_fullscreen: Cell::new(false),
             find,
             user_closed: RefCell::default(),
             closing_tabs: RefCell::default(),
@@ -682,6 +686,20 @@ fn zoom_row() -> (gtk::Box, gtk::Button) {
     buttons.append(&label);
     buttons.append(&r#in);
     row.append(&buttons);
+    // beside it, as in Chrome
+    let fullscreen = gtk::Button::builder()
+        .icon_name("view-fullscreen-symbolic")
+        .tooltip_text("Full Screen (F11)")
+        .action_name("win.fullscreen")
+        .css_classes(["flat"])
+        .build();
+    fullscreen.connect_clicked(|b| {
+        if let Some(menu) = b.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
+            menu.popdown();
+        }
+    });
+    row.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    row.append(&fullscreen);
     (row, label)
 }
 
@@ -1155,6 +1173,7 @@ impl Inner {
             }),
         );
 
+        ui::action(app, w, "win", "fullscreen", &["F11"], with(|s| s.toggle_fullscreen()));
         ui::action(app, w, "win", "bookmark-page", &["<Control>d"], with(|s| s.bookmark_current()));
         ui::action(
             app,
@@ -1398,14 +1417,28 @@ impl Inner {
         // the pill's button, and the pointer at the top brings the pill back
         let this = Rc::downgrade(self);
         self.fullscreen_pill.connect_exit(move || {
-            if let Some(view) = this.upgrade().and_then(|t| t.current()) {
-                view.exit_fullscreen();
+            let Some(this) = this.upgrade() else { return };
+            match this.current().filter(|v| v.is_fullscreen()) {
+                Some(view) => view.exit_fullscreen(),
+                None => this.window.unfullscreen(),
+            }
+        });
+        // the bars shown for the address bar go when the page has the focus
+        let this = Rc::downgrade(self);
+        self.window.connect_focus_widget_notify(move |w| {
+            let Some(this) = this.upgrade().filter(|t| t.browser_fullscreen.get()) else { return };
+            let on_page = gtk::prelude::GtkWindowExt::focus(w).is_some_and(|f| f.is_ancestor(&this.tab_view));
+            if on_page && this.toolbar.reveals_top_bars() {
+                this.reveal_bars(false);
             }
         });
         let motion = gtk::EventControllerMotion::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-        let pill = Rc::downgrade(&self.fullscreen_pill);
+        let (pill, toolbar) = (Rc::downgrade(&self.fullscreen_pill), self.toolbar.downgrade());
         motion.connect_motion(move |_, _, y| {
-            if let Some(pill) = pill.upgrade() {
+            // (not over the address bar)
+            if let (Some(pill), Some(toolbar)) = (pill.upgrade(), toolbar.upgrade())
+                && !toolbar.reveals_top_bars()
+            {
                 pill.pointer(y);
             }
         });
@@ -1419,9 +1452,14 @@ impl Inner {
             if w.is_fullscreen() {
                 if let Some(view) = this.current().filter(|v| v.is_fullscreen()) {
                     this.page_fills_window(&view);
+                } else {
+                    // F11, the menu, an extension or the window manager
+                    this.browser_fullscreen.set(true);
+                    this.browser_fills_window();
                 }
                 return;
             }
+            this.browser_fullscreen.set(false);
             this.fullscreen_pill.leave();
             this.reveal_bars(true);
             let views: Vec<WebView> = this.tabs.borrow().iter().map(|t| t.view.clone()).collect();
@@ -1776,7 +1814,22 @@ impl Inner {
         self.fullscreen_pill.enter(&crate::prompts::site_name(&view.uri()));
     }
 
-    /// Shows or hides the bars above the page for a video's fullscreen, at
+    /// The browser in fullscreen (F11) shows the page only, as in Chrome.
+    fn browser_fills_window(&self) {
+        self.reveal_bars(false);
+        self.fullscreen_pill.enter_browser();
+    }
+
+    /// F11: the browser to fullscreen, or out of it (and of a page's).
+    fn toggle_fullscreen(&self) {
+        if self.window.is_fullscreen() {
+            self.window.unfullscreen();
+        } else {
+            self.window.fullscreen();
+        }
+    }
+
+    /// Shows or hides the bars above the page for fullscreen, at
     /// once: sliding, they gave the page a new size (and layout) every frame.
     fn reveal_bars(&self, reveal: bool) {
         const ANIMATIONS: &str = "gtk-enable-animations";
@@ -2267,6 +2320,8 @@ impl Inner {
                 } else {
                     this.window.fullscreen();
                 }
+            } else if this.browser_fullscreen.get() {
+                this.browser_fills_window();
             } else if this.window.is_fullscreen() {
                 // the bars come back with the window's old size
                 this.window.unfullscreen();
@@ -3573,6 +3628,11 @@ impl Inner {
     }
 
     fn focus_address(&self) {
+        // in fullscreen: its bars, until the page has the focus again
+        if self.browser_fullscreen.get() && !self.current().is_some_and(|v| v.is_fullscreen()) {
+            self.fullscreen_pill.hide();
+            self.reveal_bars(true);
+        }
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
     }

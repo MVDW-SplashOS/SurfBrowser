@@ -17,7 +17,8 @@ folder to move it in, or onto the tab strip to open it in a new tab), page zoom 
 Chrome), a new tab page with
 the eight most visited sites (right-click a tile to remove it), tab icons, a speaker on
 tabs playing sound (click it to mute), video fullscreen (a pill names
-the site and has an exit button; the pointer at the top edge brings it back), the mouse's
+the site and has an exit button; the pointer at the top edge brings it back), the browser in
+fullscreen (`F11`, or beside the zoom in the menu; `Ctrl+L` shows its bars), the mouse's
 back/forward buttons, middle click for a background tab, private
 windows (`Ctrl+Shift+N`), Tor windows (`Alt+Shift+N`, below), copy and paste with the desktop clipboard, a
 right-click menu, tab groups (right-click a tab; click a group's chip to

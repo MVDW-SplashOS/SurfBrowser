@@ -1,6 +1,6 @@
 //! The pill at the top of a page in fullscreen: whose page it is (a page
 //! could otherwise pass for the desktop or another site) and a button to
-//! leave. Shown for a few seconds, and again with the pointer at the top.
+//! leave; also for the whole browser in fullscreen (F11). Shown for a few seconds, and again with the pointer at the top.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,7 +26,7 @@ pub struct FullscreenPill {
     pub root: gtk::Revealer,
     label: gtk::Label,
     button: gtk::Button,
-    /// The page is in fullscreen.
+    /// The page or the browser is in fullscreen.
     on: Cell<bool>,
     hovered: Cell<bool>,
     hide: RefCell<Option<glib::SourceId>>,
@@ -38,8 +38,7 @@ impl FullscreenPill {
         STYLED.call_once(|| crate::ui::style(CSS));
         let label = gtk::Label::builder().ellipsize(pango::EllipsizeMode::Start).max_width_chars(48).build();
         // (never the focus: the keys are the page's)
-        let button =
-            gtk::Button::builder().label("Exit Full Screen (Esc)").can_focus(false).focus_on_click(false).build();
+        let button = gtk::Button::builder().can_focus(false).focus_on_click(false).build();
         let row = gtk::Box::builder().spacing(16).css_classes(["fullscreen-pill"]).build();
         row.append(&label);
         row.append(&button);
@@ -90,7 +89,17 @@ impl FullscreenPill {
 
     /// The page of `site` fills the screen now.
     pub fn enter(self: &Rc<Self>, site: &str) {
-        self.label.set_label(&format!("{site} is full screen"));
+        self.start(&format!("{site} is full screen"), "Esc");
+    }
+
+    /// The browser fills the screen (F11), its bars hidden.
+    pub fn enter_browser(self: &Rc<Self>) {
+        self.start("Surf is full screen", "F11");
+    }
+
+    fn start(self: &Rc<Self>, label: &str, key: &str) {
+        self.label.set_label(label);
+        self.button.set_label(&format!("Exit Full Screen ({key})"));
         self.on.set(true);
         self.show(AT_FIRST);
     }
@@ -102,6 +111,12 @@ impl FullscreenPill {
             timer.remove();
         }
         // at once: the window changes as well
+        self.root.set_reveal_child(false);
+        self.root.set_visible(false);
+    }
+
+    /// Not now (the browser's bars are there): until the pointer brings it.
+    pub fn hide(&self) {
         self.root.set_reveal_child(false);
         self.root.set_visible(false);
     }
