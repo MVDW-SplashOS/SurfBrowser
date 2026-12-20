@@ -230,6 +230,8 @@ fn main() -> ExitCode {
         });
         let Some(gone) = gone else { return };
         let session = gone.session();
+        // before its session ends: the engine tells the extensions in it
+        gone.closed();
         drop(gone);
         // the last private window ends the private session, the last Tor
         // window the Tor session (and tor)

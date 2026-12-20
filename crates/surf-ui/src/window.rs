@@ -554,6 +554,12 @@ impl BrowserWindow {
         Self { window, inner }
     }
 
+    /// The window left the app. To be told before its private or Tor session
+    /// is ended: until then the engine counts on that session.
+    pub fn closed(&self) {
+        crate::extension_host::unregister(&self.inner.ext_key);
+    }
+
     /// Opens `uri` in a new tab and returns its id.
     pub fn open_tab(&self, uri: &str, select: bool) -> TabId {
         self.inner.add_tab(uri, select)
