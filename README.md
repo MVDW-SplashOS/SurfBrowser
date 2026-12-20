@@ -377,6 +377,11 @@ browser's own dialog (`settings_dialog.rs`). It is built from the same
 declaration and writes the same file, plus a Downloads group: where files
 go and whether to ask (`LOCAL_DECLARATION` in `prefs.rs`).
 
+HTTPS-First (Always Use Secure Connections, on by default):
+http:// addresses load over https:// when the site supports it; else a
+page asks before opening the site over http:// (for that site until the
+browser closes). Local names and IP addresses are left alone.
+
 ### Downloads
 
 Downloads are SplashOS Downloads' job
@@ -648,33 +653,34 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 
 ## Known gaps
 
-- dmabuf frames from CEF are unverified on most real GPUs. With software GL
-  (llvmpipe, e.g. a VM's virtio GPU without 3D), CPU frames are used from the
-  start. On a GPU whose pages come out empty, no frames arrive, or frames
-  fail to copy, Surf switches to CPU frames for new pages, shows a banner
-  to restart for the open ones, and remembers that GPU (the renderer
-  name in `$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; delete it to
-  try again).
+- dmabuf (GPU) frames are tested on one real GPU, a Radeon 890M; elsewhere
+  only software GL was available (a VM: CPU frames from the start). With two
+  GPUs Surf makes the engine use the one GTK draws on (`render-node-override`
+  from GTK's EGL device; Chromium would take the compositor's main device,
+  and pages stayed black). On a GPU whose pages come out empty, no frames
+  arrive while the window is drawn, or frames fail to copy, Surf switches to
+  CPU frames for new pages, shows a banner to restart for the open ones, and
+  remembers that GPU for this build of Surf
+  (`$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; a new build tries again).
 - Importing brings bookmarks, history, site icons, cookies, extensions and
   (from Chromium browsers) passwords; not open tabs. Firefox's passwords
   come over as the CSV file it exports (Passwords, the folder button).
   Chromium cookies and passwords need the
   Secret Service: with KWallet (KDE's default for Chrome) they cannot be
   decrypted, and the import says how many stayed behind.
-- Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
-  The SplashOS CEF build (`engine/patches/splash`) makes up for that (see
-  Extensions above). With a stock CEF, extensions see no windows and their
-  tabs have no index. Buttons without a popup say they cannot work (the
-  Google Picture-in-Picture one is mapped to the built-in feature), and
+- Extensions: with SplashOS's CEF they work as listed under Extensions.
+  Still missing there: `tabs.detectLanguage` reads the page's `lang`
+  attribute (CEF has no language detection), `tabs.highlight` selects one
+  tab, `identity.getAuthToken` needs Chrome's Google sign-in
+  (`launchWebAuthFlow` works), and extensions cannot open private windows.
+  With a stock CEF (Spotify's, the development tree's) CEF pages are not
+  Chrome tabs: extensions see no windows, their tabs have no index, and
   context menus, shortcuts, permission requests and side panels don't work.
-  `tabs.detectLanguage` reads the page's `lang` attribute (CEF has no
-  language detection), `tabs.highlight` selects one tab, `identity.getAuthToken`
-  needs Chrome's Google sign-in (`launchWebAuthFlow` works), and extensions
-  cannot open private windows.
-- HTTPS-First (Settings: Always Use Secure Connections, on by default):
-  http:// addresses load over https:// when the site supports it; else a
-  page asks before opening the site over http:// (for that site until the
-  browser closes). Local names and IP addresses are left alone.
+- Casting sends what a page's cast button offers (YouTube, a video); not a
+  whole tab or the screen. Tested with emulated TVs only.
+- No passkeys or security keys (WebAuthn has no dialog in CEF's pages yet),
+  and no Safe Browsing lists: phishing and malware sites are not flagged
+  (content blocking catches some).
 - Protected video (Widevine): Chromium downloads the module into the
   profile itself (it may not be shipped), about a minute after the first
   start. On Linux it is loaded only at start-up, so a banner asks for a
@@ -685,9 +691,9 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   build with them (release `cef-158.0.7.14`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- DevTools has Elements, Console and Network, not Chrome's Sources
-  (debugger), Performance, Memory or Application panels; styles are shown,
-  not edited.
+- DevTools (Surf's own) has Elements, Console and Network, not Chrome's
+  Sources (debugger), Performance, Memory or Application panels; styles are
+  shown, not edited. Extensions' DevTools panels open in Chromium's DevTools.
 - Content blocking: uBO's isolated-world scriptlets run in the page's world
   (see `spikes/adblock`); procedural filters work in the page itself, so
   `:remove-attr` and the like are applied just after the page changes, not
