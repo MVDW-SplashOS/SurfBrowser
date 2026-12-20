@@ -621,6 +621,31 @@ impl WebView {
         }
     }
 
+    /// Reloads with everything fetched anew, nothing from the cache.
+    pub fn reload_ignore_cache(&self) {
+        if let Some(b) = self.imp().browser.borrow().as_ref() {
+            b.reload_ignore_cache();
+        }
+    }
+
+    /// Empties the browser's cache (all sites', as Chrome does; cookies and
+    /// site data stay), then reloads.
+    pub fn empty_cache_and_reload(&self) {
+        let Some(devtools) = self.devtools() else { return self.reload_ignore_cache() };
+        let view = self.downgrade();
+        devtools.call("Network.clearBrowserCache", serde_json::json!({}), move |r| {
+            if let Err(e) = r {
+                log::warn!("cannot empty the cache: {e}");
+            }
+            if let Some(view) = view.upgrade() {
+                view.reload_ignore_cache();
+            }
+        });
+        // the session has to be there for the answer; without one by then
+        // its end answers, and the page reloads all the same
+        glib::timeout_add_local_once(std::time::Duration::from_secs(10), move || drop(devtools));
+    }
+
     /// The page's zoom in percent. Chrome keeps zoom per site: the
     /// site's other pages and tabs follow, and it holds for next time.
     pub fn zoom_percent(&self) -> u32 {

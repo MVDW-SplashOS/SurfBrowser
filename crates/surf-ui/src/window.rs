@@ -179,7 +179,8 @@ pub(crate) struct Inner {
     /// own, forgotten with it (the others share CLOSED).
     closed: RefCell<Vec<ClosedEntry>>,
     entry: gtk::Entry,
-    bookmarks_menu: gio::Menu,
+    /// The bookmarks changed since they went into the main menu.
+    bookmarks_stale: Rc<Cell<bool>>,
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
@@ -279,8 +280,8 @@ impl BrowserWindow {
             tor.append(Some("New Tor Circuits"), Some("win.new-tor-circuits"));
             menu.append_section(None, &tor);
         }
+        // filled when the main menu opens (below)
         let bookmarks_menu = gio::Menu::new();
-        bookmarks::fill_menu(&bookmarks_menu);
         let marks = gio::Menu::new();
         marks.append_submenu(Some("Bookmarks"), &bookmarks_menu);
         menu.append_section(None, &marks);
@@ -311,6 +312,17 @@ impl BrowserWindow {
         if let Some(popover) = menu_button.popover().and_downcast::<gtk::PopoverMenu>() {
             popover.add_child(&zoom_row, "zoom");
         }
+        // The bookmarks go into the menu when it first opens, and again when
+        // they changed. Not earlier: putting a menu into a window makes GTK
+        // go over all entries of an action (here one for all bookmarks) for
+        // each of them, 16 seconds at the start with 800 bookmarks.
+        let bookmarks_stale = Rc::new(Cell::new(true));
+        let (stale, list) = (bookmarks_stale.clone(), bookmarks_menu.clone());
+        menu_button.connect_active_notify(move |button| {
+            if button.is_active() && stale.replace(false) {
+                bookmarks::fill_menu(&list);
+            }
+        });
         // not on SplashOS: the browser's own downloads, once there are any
         if !crate::on_splashos() {
             nav.append(&crate::download_list::toolbar_button());
@@ -434,7 +446,7 @@ impl BrowserWindow {
             nav: nav.clone(),
             menu_button: menu_button.clone(),
             entry,
-            bookmarks_menu,
+            bookmarks_stale,
             back,
             forward,
             reload,
@@ -1098,6 +1110,30 @@ impl Inner {
             app,
             w,
             "win",
+            "hard-reload",
+            &["<Control><Shift>r", "<Shift>F5", "<Control>F5"],
+            with(|s| {
+                if let Some(v) = s.current() {
+                    v.reload_ignore_cache()
+                }
+            }),
+        );
+        ui::action(
+            app,
+            w,
+            "win",
+            "empty-cache-reload",
+            &[],
+            with(|s| {
+                if let Some(v) = s.current() {
+                    v.empty_cache_and_reload()
+                }
+            }),
+        );
+        ui::action(
+            app,
+            w,
+            "win",
             "back",
             &["<Alt>Left"],
             with(|s| {
@@ -1244,7 +1280,7 @@ impl Inner {
         let bar = bar_action.clone();
         store.connect_changed(move || {
             let Some(this) = this.upgrade() else { return };
-            bookmarks::fill_menu(&this.bookmarks_menu);
+            this.bookmarks_stale.set(true);
             bar.set_state(&bookmarks::store().bar_visible().to_variant());
             this.sync_star();
         });
@@ -1276,6 +1312,18 @@ impl Inner {
         self.back.set_action_name(Some("win.back"));
         self.forward.set_action_name(Some("win.forward"));
         let this = Rc::downgrade(self);
+        // right click: the ways to reload, as Chrome has them
+        let click = gtk::GestureClick::builder().button(3).build();
+        click.connect_pressed(|g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let Some(button) = g.widget() else { return };
+            let model = gio::Menu::new();
+            model.append(Some("Reload"), Some("win.reload"));
+            model.append(Some("Hard Reload"), Some("win.hard-reload"));
+            model.append(Some("Empty Cache and Hard Reload"), Some("win.empty-cache-reload"));
+            ui::popup_at(&gtk::PopoverMenu::from_model(Some(&model)), &button, x, y);
+        });
+        self.reload.add_controller(click);
         self.reload.connect_clicked(move |_| {
             let Some(view) = this.upgrade().and_then(|s| s.current()) else { return };
             if view.is_loading() { view.stop_loading() } else { view.reload() }

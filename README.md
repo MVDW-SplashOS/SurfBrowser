@@ -35,6 +35,9 @@ collapse it), and Chrome extensions from the Chrome Web Store.
 - **Reopen Closed Tab** (Ctrl+Shift+T): the last 25 closed tabs and windows
   while the browser runs, where they were, without their back history (CEF
   cannot restore it). A private window has its own list, gone with it.
+- **Reload** (Ctrl+R, F5): right-click the button for Hard Reload
+  (Ctrl+Shift+R, Shift+F5: nothing from the cache) and Empty Cache and Hard
+  Reload (the cache of all sites; cookies and site data stay).
 
 ### Spelling
 

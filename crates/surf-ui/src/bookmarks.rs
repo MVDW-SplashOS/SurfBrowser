@@ -665,8 +665,8 @@ fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
     content
 }
 
-/// A folder on the bar: its bookmarks in a popover.
-fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
+/// A folder's bookmarks.
+fn folder_popover(name: &str, open: &Open, private: bool) -> gtk::Popover {
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(240).build();
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -704,12 +704,18 @@ fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
         });
         list.append(&button);
     }
+    popover
+}
+
+/// A folder on the bar: its bookmarks in a popover, made when it opens.
+fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
     let button = gtk::MenuButton::builder()
         .child(&icon_label(&gtk::Image::from_icon_name("folder-symbolic"), name))
-        .popover(&popover)
         .tooltip_text(name)
         .css_classes(["flat"])
         .build();
+    let folder = name.to_string();
+    button.set_create_popup_func(move |button| button.set_popover(Some(&folder_popover(&folder, &open, private))));
     let click = gtk::GestureClick::builder().button(3).build();
     let name = name.to_string();
     button.add_controller(drop_target(name.clone()));
@@ -842,6 +848,11 @@ fn menu_label(text: &str) -> String {
     short.replace('_', "__")
 }
 
+/// Most entries of one list in the main menu; longer ones are split into
+/// submenus ("1–200"). A menu much longer (1500 entries, 48000 pixels) did
+/// not show at all.
+const MENU_PAGE: usize = 200;
+
 /// Bookmarks listed in the main menu (win.open-bookmark with the address).
 pub fn fill_menu(menu: &gio::Menu) {
     menu.remove_all();
@@ -850,17 +861,30 @@ pub fn fill_menu(menu: &gio::Menu) {
     actions.append(Some("Show Bookmarks Bar"), Some("win.bookmarks-bar"));
     menu.append_section(None, &actions);
     let entries = |folder: &str| {
-        let list = gio::Menu::new();
         let items = store().items_in(folder);
         if items.is_empty() && !folder.is_empty() {
+            let list = gio::Menu::new();
             // no action: shown dimmed
             list.append(Some("Empty"), Some("win.empty-folder"));
+            return list;
         }
-        for b in items {
-            let title = if b.title.trim().is_empty() { &b.url } else { &b.title };
-            let item = gio::MenuItem::new(Some(&menu_label(title)), None);
-            item.set_action_and_target_value(Some("win.open-bookmark"), Some(&b.url.to_variant()));
-            list.append_item(&item);
+        let page = |items: &[Bookmark]| {
+            let list = gio::Menu::new();
+            for b in items {
+                let title = if b.title.trim().is_empty() { &b.url } else { &b.title };
+                let item = gio::MenuItem::new(Some(&menu_label(title)), None);
+                item.set_action_and_target_value(Some("win.open-bookmark"), Some(&b.url.to_variant()));
+                list.append_item(&item);
+            }
+            list
+        };
+        if items.len() <= MENU_PAGE {
+            return page(&items);
+        }
+        let list = gio::Menu::new();
+        for (i, items) in items.chunks(MENU_PAGE).enumerate() {
+            let first = i * MENU_PAGE + 1;
+            list.append_submenu(Some(&format!("{first}–{}", first + items.len() - 1)), &page(items));
         }
         list
     };
