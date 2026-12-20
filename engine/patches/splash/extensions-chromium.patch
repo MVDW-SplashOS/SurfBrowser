@@ -1446,6 +1446,23 @@
    SetProperty<"as">("SupportedUriSchemes", {});
    SetProperty<"as">("SupportedMimeTypes", {});
  
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -608,9 +608,11 @@
+   // contents, override the display scale with the preferred window scale here.
+   // TODO(crbug.com/336007385): Consolidate screen representation and a less
+   // hacky scale handling in platforms that support per-window scaling.
+-  if (ui::OzonePlatform::GetInstance()
+-          ->GetPlatformRuntimeProperties()
+-          .supports_per_window_scaling) {
++  // SplashOS: a windowless (off-screen) view has no window to ask; the scale
++  // its embedder gave stays.
++  if (GetNativeView() && ui::OzonePlatform::GetInstance()
++                             ->GetPlatformRuntimeProperties()
++                             .supports_per_window_scaling) {
+     const float window_scale =
+         display::Screen::Get()
+             ->GetPreferredScaleFactorForView(GetNativeView())
 --- a/extensions/browser/api/permissions/permissions_api.cc
 +++ b/extensions/browser/api/permissions/permissions_api.cc
 @@ -22,6 +22,11 @@
