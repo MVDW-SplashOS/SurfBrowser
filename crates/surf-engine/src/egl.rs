@@ -468,3 +468,47 @@ impl Drop for Blitter {
         }
     }
 }
+
+/// The render node (/dev/dri/renderD…) GTK draws on, asked from GTK's EGL
+/// display; None with a single render node, where there is nothing to pick.
+///
+/// Chromium picks the node the compositor names as its main device. With two
+/// GPUs that can be another one than its GL draws on: frame buffers made
+/// there cannot be drawn into, and pages never show (black).
+pub fn gtk_render_node(display: &gdk::Display) -> Option<String> {
+    let nodes = std::fs::read_dir("/dev/dri").ok()?;
+    if nodes.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("renderD")).count() < 2 {
+        return None;
+    }
+    let ctx = display.create_gl_context().ok()?;
+    ctx.set_allowed_apis(gdk::GLAPI::GLES);
+    ctx.realize().ok()?;
+    ctx.make_current();
+    let node = current_render_node();
+    gdk::GLContext::clear_current();
+    node
+}
+
+fn current_render_node() -> Option<String> {
+    const EGL_DEVICE_EXT: i32 = 0x322C;
+    const EGL_DRM_RENDER_NODE_FILE_EXT: i32 = 0x3377;
+    type QueryDisplayAttrib = unsafe extern "system" fn(*mut c_void, i32, *mut isize) -> u32;
+    type QueryDeviceString = unsafe extern "system" fn(*mut c_void, i32) -> *const std::ffi::c_char;
+    // SAFETY: loads libEGL.so.1; GTK itself already uses it.
+    let egl = unsafe { Egl::load_required() }.ok()?;
+    let dpy = egl.get_current_display()?;
+    let query_display = egl.get_proc_address("eglQueryDisplayAttribEXT")?;
+    let query_device = egl.get_proc_address("eglQueryDeviceStringEXT")?;
+    // SAFETY: EGL_EXT_device_query entry points, called as specified; the
+    // string belongs to EGL and is copied at once.
+    unsafe {
+        let query_display: QueryDisplayAttrib = std::mem::transmute(query_display);
+        let query_device: QueryDeviceString = std::mem::transmute(query_device);
+        let mut device = 0isize;
+        if query_display(dpy.as_ptr(), EGL_DEVICE_EXT, &mut device) == 0 || device == 0 {
+            return None;
+        }
+        let name = query_device(device as *mut c_void, EGL_DRM_RENDER_NODE_FILE_EXT);
+        (!name.is_null()).then(|| std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned())
+    }
+}

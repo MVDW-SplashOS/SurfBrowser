@@ -243,6 +243,9 @@ mod imp {
         pub(super) frame_checks: Cell<u32>,
         pub(super) empty_frames: Cell<u32>,
         pub(super) frame_errors: Cell<u32>,
+        /// Frame clock ticks: a window not drawn (hidden behind others, on
+        /// another workspace) gets none, and then asks for no frames.
+        pub(super) ticks: Cell<u64>,
     }
 
     #[glib::object_subclass]
@@ -1672,13 +1675,17 @@ impl WebView {
                 // (counted from when the page exists and is on screen)
                 let weak = self.downgrade();
                 let waited = Cell::new(0u32);
+                let ticks = Cell::new(0u64);
                 glib::timeout_add_seconds_local(1, move || {
                     let Some(view) = weak.upgrade() else { return glib::ControlFlow::Break };
                     let imp = view.imp();
                     if imp.dmabuf_stats.borrow().total > 0 || imp.cpu_stats.borrow().total > 0 {
                         return glib::ControlFlow::Break;
                     }
-                    if !view.is_mapped() || view.host().is_none() {
+                    // only seconds in which the window was drawn (and so asked
+                    // for frames) count
+                    let drawn = imp.ticks.get() > ticks.replace(imp.ticks.get()) + 10;
+                    if !drawn || !view.is_mapped() || view.host().is_none() {
                         return glib::ControlFlow::Continue;
                     }
                     waited.set(waited.get() + 1);
@@ -1701,6 +1708,7 @@ impl WebView {
     fn track_size(&self) {
         let begin_frames = self.external_begin_frame();
         self.add_tick_callback(move |view, _| {
+            view.imp().ticks.set(view.imp().ticks.get() + 1);
             if let (true, Some(host)) = (begin_frames, view.host()) {
                 host.send_external_begin_frame();
             }
