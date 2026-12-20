@@ -49,6 +49,7 @@ mod prompts;
 mod pump;
 mod query;
 mod runtime;
+mod safe_browsing;
 mod security;
 mod selftest;
 mod shields;
@@ -88,6 +89,7 @@ pub use prompts::{
     reset_site_permissions, set_prompts, set_site_permission, site_permissions,
 };
 pub use runtime::{Config, Runtime, run_subprocess};
+pub use safe_browsing::{DANGEROUS_MALWARE, DANGEROUS_PHISHING, set_safe_browsing, set_safe_browsing_lists};
 pub use security::{Certificate, Security};
 pub use selftest::run as selftest_dmabuf;
 pub use shields::{SiteShields, set_cookie_banner_blocking, set_site_shields, site_of, site_shields};

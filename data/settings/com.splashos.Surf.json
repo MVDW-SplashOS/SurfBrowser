@@ -225,6 +225,13 @@
           "default": true
         },
         {
+          "key": "safe-browsing",
+          "type": "switch",
+          "title": "Warn About Dangerous Sites",
+          "subtitle": "Before opening a site known for phishing or harmful software, checked on this computer against lists updated twice a day",
+          "default": true
+        },
+        {
           "key": "save-passwords",
           "type": "switch",
           "title": "Save and Fill In Passwords",

@@ -13,7 +13,7 @@ const MARK: &str = "delete-profile";
 /// Not personal: downloaded filter lists, how this computer's GPU draws,
 /// Surf's own icon.
 const KEEP_DATA: &[&str] = &["adblock"];
-const KEEP_CACHE: &[&str] = &["adblock", "gpu-frames-failed", "icons"];
+const KEEP_CACHE: &[&str] = &["adblock", "gpu-frames-failed", "icons", "safe-browsing"];
 
 fn data_dir() -> PathBuf {
     glib::user_data_dir().join("surf-browser")

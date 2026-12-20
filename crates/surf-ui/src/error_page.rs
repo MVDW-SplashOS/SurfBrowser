@@ -30,6 +30,24 @@ fn explain(code: i32, host: &str) -> Explained {
             ),
             false,
         ),
+        surf_engine::DANGEROUS_PHISHING => e(
+            "dialog-warning-symbolic",
+            "Deceptive Site Ahead",
+            format!(
+                "{host} is on a list of sites that pose as others to steal passwords, card numbers or other \
+                 personal information. Don’t enter anything there."
+            ),
+            false,
+        ),
+        surf_engine::DANGEROUS_MALWARE => e(
+            "dialog-warning-symbolic",
+            "Dangerous Site Ahead",
+            format!(
+                "{host} is on a list of sites that spread harmful software, which can steal your information or \
+                 damage your files. Don’t download anything from it."
+            ),
+            false,
+        ),
         surf_engine::PAGE_CRASHED => e(
             "computer-fail-symbolic",
             "This Page Crashed",
@@ -126,7 +144,15 @@ fn certificate_problem(code: i32, host: &str) -> String {
 
 /// Puts `view` in an overlay that shows the error page whenever the view's
 /// page fails to load. `search` searches the web for words.
+/// A dangerous site's warning is red, as in other browsers.
+const CSS: &str = "
+.dangerous-site { background-color: @error_bg_color; color: @error_fg_color; }
+.dangerous-site button.flat { color: @error_fg_color; }
+";
+
 pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
+    static STYLED: std::sync::Once = std::sync::Once::new();
+    STYLED.call_once(|| crate::ui::style(CSS));
     let overlay = gtk::Overlay::builder().child(view).build();
     let status = adw::StatusPage::builder().visible(false).css_classes(["view"]).build();
     overlay.add_overlay(&status);
@@ -148,7 +174,9 @@ pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
         status.set_description(Some(&glib::markup_escape_text(&e.body)));
 
         let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
-        if code == surf_engine::HTTPS_UNAVAILABLE {
+        let dangerous = code == surf_engine::DANGEROUS_MALWARE || code == surf_engine::DANGEROUS_PHISHING;
+        status.set_css_classes(if dangerous { &["view", "dangerous-site"] } else { &["view"] });
+        if code == surf_engine::HTTPS_UNAVAILABLE || dangerous {
             // back where you came from is the safe choice
             let label = if view.can_go_back() { "Go Back" } else { "Close Page" };
             let back = gtk::Button::builder().label(label).css_classes(["pill", "suggested-action"]).build();
@@ -163,11 +191,18 @@ pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
                 }
             });
             buttons.append(&back);
-            let go = gtk::Button::builder().label("Continue to HTTP Site").css_classes(["pill"]).build();
+            let go = gtk::Button::builder()
+                .label(if dangerous { "Visit This Unsafe Site" } else { "Continue to HTTP Site" })
+                .css_classes(if dangerous { ["flat"] } else { ["pill"] })
+                .build();
             let v = view.downgrade();
             go.connect_clicked(move |_| {
                 if let Some(v) = v.upgrade() {
-                    v.continue_over_http();
+                    if dangerous {
+                        v.continue_to_dangerous_site();
+                    } else {
+                        v.continue_over_http();
+                    }
                 }
             });
             buttons.append(&go);

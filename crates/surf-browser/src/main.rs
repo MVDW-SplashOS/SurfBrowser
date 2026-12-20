@@ -11,6 +11,7 @@
 //! $XDG_DATA_HOME/surf-browser; the package's lists under
 //! $XDG_DATA_DIRS/surf-browser/adblock come after it), SURF_OZONE
 //! (wayland), SURF_CEF_FLAGS, SURF_NO_SANDBOX, SURF_NO_LIST_UPDATES,
+//! SURF_SAFE_BROWSING_DIR,
 //! RUST_LOG; engine knobs are listed in surf-engine.
 
 mod migrate;
@@ -159,6 +160,7 @@ fn main() -> ExitCode {
     }
     surf_engine::set_content_blocking(prefs.block_ads());
     surf_engine::set_https_first(prefs.https_first());
+    surf_engine::set_safe_browsing(prefs.safe_browsing());
     surf_engine::set_spelling(prefs.spelling());
     let (zoom, font_size) = prefs.page_look();
     surf_engine::set_page_look(zoom, font_size);
@@ -166,11 +168,13 @@ fn main() -> ExitCode {
     surf_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
     surf_ui::shields::load();
     load_paywall_updates();
+    safe_browsing_lists();
     if prefs.bypass_paywalls() {
         update_paywall_rules();
     }
     prefs.connect_changed(|prefs| {
         surf_engine::set_https_first(prefs.https_first());
+        surf_engine::set_safe_browsing(prefs.safe_browsing());
         surf_engine::set_spelling(prefs.spelling());
         let (zoom, font_size) = prefs.page_look();
         surf_engine::set_page_look(zoom, font_size);
@@ -516,6 +520,90 @@ fn check_lists() {
     if let Err(e) = spawned {
         UPDATING.set(false);
         log::warn!("adblock: cannot start the list update: {e}");
+    }
+}
+
+/// The malware and phishing lists for warnings about dangerous sites
+/// (surf-engine's safe_browsing.rs), kept in the cache: loaded now, fetched
+/// when older than 12 hours (as often as they change), checked every hour.
+const SAFE_BROWSING_LISTS: [(&str, [&str; 2]); 2] = [
+    (
+        "malware.txt",
+        [
+            "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains.txt",
+            "https://curbengh.github.io/malware-filter/urlhaus-filter-domains.txt",
+        ],
+    ),
+    (
+        "phishing.txt",
+        [
+            "https://malware-filter.gitlab.io/malware-filter/phishing-filter-domains.txt",
+            "https://curbengh.github.io/malware-filter/phishing-filter-domains.txt",
+        ],
+    ),
+];
+
+fn safe_browsing_dir() -> PathBuf {
+    std::env::var_os("SURF_SAFE_BROWSING_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| glib::user_cache_dir().join("surf-browser").join("safe-browsing"))
+}
+
+fn safe_browsing_lists() {
+    load_safe_browsing_lists(false);
+    if std::env::var_os("SURF_NO_LIST_UPDATES").is_some() {
+        return;
+    }
+    glib::timeout_add_seconds_local(3600, || {
+        load_safe_browsing_lists(true);
+        glib::ControlFlow::Continue
+    });
+}
+
+/// In the background: fetches the lists that are due (all at the first
+/// call of the day, when `check_only` is false and one is missing), then
+/// hands the lists over.
+fn load_safe_browsing_lists(check_only: bool) {
+    let dir = safe_browsing_dir();
+    let no_updates = std::env::var_os("SURF_NO_LIST_UPDATES").is_some();
+    let age =
+        |name: &str| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    let due: Vec<_> = SAFE_BROWSING_LISTS
+        .iter()
+        .filter(|(name, _)| !no_updates && age(name).is_none_or(|a| a > std::time::Duration::from_secs(12 * 3600)))
+        .cloned()
+        .collect();
+    if check_only && due.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("safe browsing".into()).spawn(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(20))
+            .timeout(std::time::Duration::from_secs(60))
+            .build();
+        for (name, urls) in &due {
+            let fetched = urls.iter().find_map(|url| {
+                let text = agent.get(url).call().ok()?.into_string().ok()?;
+                // a list of hosts, not an error page
+                (text.lines().filter(|l| !l.starts_with('#') && l.contains('.')).count() > 100).then_some(text)
+            });
+            let saved = fetched.ok_or_else(|| "no mirror answered".to_string()).and_then(|text| {
+                let tmp = dir.join(format!(".{name}.part"));
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(&tmp, text))
+                    .and_then(|()| std::fs::rename(&tmp, dir.join(name)))
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(e) = saved {
+                log::warn!("safe browsing: cannot update {name}: {e}");
+            }
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let count = surf_engine::set_safe_browsing_lists(&read("malware.txt"), &read("phishing.txt"));
+        log::info!("safe browsing: {count} dangerous sites listed");
+    });
+    if let Err(e) = spawned {
+        log::warn!("safe browsing: cannot start: {e}");
     }
 }
 

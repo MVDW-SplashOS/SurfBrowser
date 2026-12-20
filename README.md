@@ -602,6 +602,22 @@ CSS, the click scripts, licence; the commit is in `rules.json`). To update:
 python3 -I crates/surf-cookies/tools/import_isdcac.py <I-Still-Dont-Care-About-Cookies> <commit>
 ```
 
+### Dangerous sites
+
+Before a page opens a site known for phishing or harmful software, Surf
+shows a red warning: Close Page (or Go Back), or Visit This Unsafe Site,
+which holds for that site until the browser closes (private and Tor windows
+ask on their own). Pages that send the browser there are caught too. The
+lists are checked on this computer, so no address leaves it: Google's Safe
+Browsing needs a Google key and sends address hashes to Google. They are
+[malware-filter](https://gitlab.com/malware-filter)'s domain lists (URLhaus
+for malware; OpenPhish, PhishTank and PhishStats for phishing), which leave
+out popular sites; a listed domain takes its subdomains along. Surf fetches
+them into `$XDG_CACHE_HOME/surf-browser/safe-browsing` when they are older
+than 12 hours, as often as they change (`SURF_NO_LIST_UPDATES` turns this
+off). Settings → Privacy → Warn About Dangerous Sites turns the warnings
+off (`surf-engine/src/safe_browsing.rs`).
+
 ### Paywalls
 
 News sites' paywalls are bypassed with the rules of
@@ -648,6 +664,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/surf-browser/profile`) |
 | `SURF_ADBLOCK_DIR` | filter data (see above) |
 | `SURF_PAYWALL_DIR` | BPC's updated rules (see Paywalls) |
+| `SURF_SAFE_BROWSING_DIR` | the dangerous site lists (default `$XDG_CACHE_HOME/surf-browser/safe-browsing`) |
 | `SURF_EXTENSIONS_DIR` | installed extensions |
 | `SURF_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/surf-browser/favicons`) |
 | `SURF_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/surf-browser/bookmarks.json`) |
@@ -691,8 +708,9 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   whole tab or the screen. Tested with emulated TVs only.
 - Passkeys are not offered in a form field's suggestions (conditional
   mediation); Google Password Manager's passkeys need Chrome's Google sign-in.
-- No Safe Browsing lists: phishing and malware sites are not flagged
-  (content blocking catches some).
+- Dangerous site warnings know the sites on malware-filter's lists only
+  (tens of thousands; Google's lists are larger and also cover single pages
+  of otherwise good sites). Downloads are not scanned.
 - Protected video (Widevine): Chromium downloads the module into the
   profile itself (it may not be shipped), about a minute after the first
   start. On Linux it is loaded only at start-up, so a banner asks for a

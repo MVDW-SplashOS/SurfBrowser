@@ -1108,6 +1108,16 @@ impl WebView {
         }
     }
 
+    /// After a dangerous site warning: open it anyway, and its other pages
+    /// too, until the browser closes.
+    pub fn continue_to_dangerous_site(&self) {
+        let uri = self.load_error_uri();
+        if matches!(self.load_error(), crate::DANGEROUS_MALWARE | crate::DANGEROUS_PHISHING) {
+            crate::safe_browsing::allow(&uri, self.session());
+            self.load_uri(&uri);
+        }
+    }
+
     /// After a certificate error: load the page anyway, and accept this
     /// error from this site until the browser closes.
     pub fn continue_despite_certificate_error(&self) {

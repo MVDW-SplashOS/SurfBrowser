@@ -841,6 +841,13 @@ wrap_request_handler! {
             if frame.is_main() != 1 {
                 return 0;
             }
+            // a site on the malware or phishing lists (safe_browsing.rs),
+            // also when a page sends the browser there
+            if let Some(code) = crate::safe_browsing::check(&url, view.session()) {
+                view.set_https_upgrade(None);
+                view.set_load_error(code, &url, "on the list of dangerous sites");
+                return 1;
+            }
             // HTTPS-First (https_first.rs)
             if is_redirect != 0 {
                 // the https:// version sends us back to http://: no secure site

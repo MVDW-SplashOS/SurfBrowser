@@ -316,6 +316,10 @@ impl Prefs {
     }
 
     /// Try https:// first for http:// addresses.
+    pub fn safe_browsing(&self) -> bool {
+        self.get("safe-browsing").as_bool().unwrap_or(true)
+    }
+
     pub fn https_first(&self) -> bool {
         self.get("https-first").as_bool().unwrap_or(true)
     }
