@@ -808,7 +808,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,1577 @@
+@@ -0,0 +1,1582 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -1829,7 +1829,12 @@
 +  }
 +
 +  // BookmarkModelObserver:
-+  void BookmarkModelLoaded(bool) override { ApplyNow(); }
++  void BookmarkModelLoaded(bool) override {
++    // Not from in here: observers after this one (the ordering of the merged
++    // surfaces) don't know the loaded nodes yet, and CHECK when some are added.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce([] { Get().ApplyNow(); }));
++  }
 +  void BookmarkModelBeingDeleted() override { model_ = nullptr; }
 +  void BookmarkNodeMoved(const bookmarks::BookmarkNode*,
 +                         size_t,

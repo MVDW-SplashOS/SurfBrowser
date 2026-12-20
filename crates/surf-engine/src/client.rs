@@ -474,7 +474,8 @@ wrap_display_handler! {
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let (Some(view), Some(title)) = (self.view.upgrade(), title) {
-                view.set_title(&title.to_string());
+                // (NUL: a page may set it, GTK's strings can't hold it)
+                view.set_title(&title.to_string().replace('\0', ""));
             }
         }
 

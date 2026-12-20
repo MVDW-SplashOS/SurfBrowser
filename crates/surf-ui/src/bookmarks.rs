@@ -19,6 +19,11 @@ use crate::{favicons, ui};
 /// The folder extensions see as Chrome's "Other bookmarks".
 const OTHER: &str = "Other bookmarks";
 
+/// `text` without NUL characters, which GTK's strings can't hold (it panics).
+fn no_nul(text: &str) -> String {
+    text.replace('\0', "")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bookmark {
     pub title: String,
@@ -63,16 +68,16 @@ impl Bookmarks {
             std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         let mut folders: Vec<String> = value["folders"]
             .as_array()
-            .map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).filter(|f| !f.is_empty()).collect())
+            .map(|a| a.iter().filter_map(|f| f.as_str().map(no_nul)).filter(|f| !f.is_empty()).collect())
             .unwrap_or_default();
         let items: Vec<Bookmark> = value["bookmarks"]
             .as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(|b| {
-                        let url = b["url"].as_str()?.to_string();
-                        let title = b["title"].as_str().unwrap_or(&url).to_string();
-                        let folder = b["folder"].as_str().unwrap_or_default().to_string();
+                        let url = no_nul(b["url"].as_str()?);
+                        let title = b["title"].as_str().map(no_nul).unwrap_or_else(|| url.clone());
+                        let folder = no_nul(b["folder"].as_str().unwrap_or_default());
                         Some(Bookmark { title, url, folder })
                     })
                     .collect()
@@ -214,6 +219,7 @@ impl Bookmarks {
             let mut items = self.0.items.borrow_mut();
             let mut folders = self.0.folders.borrow_mut();
             for (title, url, folder) in bookmarks {
+                let (title, url, folder) = (&no_nul(title), &no_nul(url), &no_nul(folder));
                 if items.iter().any(|b| &b.url == url) {
                     continue;
                 }
@@ -254,7 +260,7 @@ impl Bookmarks {
     /// An extension changed the list (`folders`, `items`); `merge` only adds.
     /// Listeners run in any case: extensions get back what it became.
     pub fn replace_from_extensions(&self, list: &Value, merge: bool) {
-        let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let text = |v: &Value, k: &str| no_nul(v[k].as_str().unwrap_or_default());
         let items: Vec<Bookmark> = list["items"]
             .as_array()
             .into_iter()
@@ -272,8 +278,9 @@ impl Bookmarks {
             let mut seen = std::collections::HashSet::new();
             let mut folders: Vec<String> = Vec::new();
             for f in list["folders"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                if !f.is_empty() && !folders.iter().any(|x| x == f) {
-                    folders.push(f.to_string());
+                let f = no_nul(f);
+                if !f.is_empty() && !folders.contains(&f) {
+                    folders.push(f);
                 }
             }
             *self.0.items.borrow_mut() = items.into_iter().filter(|b| seen.insert(b.url.clone())).collect();
@@ -972,6 +979,32 @@ mod tests {
         again.remove_folder("Job");
         assert!(!Bookmarks::at(&path).contains("https://a.example/"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn no_nul_characters() {
+        let path = temp("nul");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let list = json!({"folders": ["a\0b"], "bookmarks": [{"title": "x\0y", "url": "https://n.example/\0", "folder": "a\0b"}]});
+        std::fs::write(&path, list.to_string()).unwrap();
+        let b = Bookmarks::at(&path);
+        b.import(&[("i\0".into(), "https://i.example/".into(), "\0".into())]);
+        let text = |b: &Bookmarks| {
+            format!(
+                "{:?}{:?}",
+                b.folders(),
+                b.items().iter().map(|b| (&b.title, &b.url, &b.folder)).collect::<Vec<_>>()
+            )
+        };
+        assert_eq!(b.folders(), ["ab"]);
+        assert_eq!(b.items()[0].title, "xy");
+        assert!(!text(&b).contains("\\0"));
+        b.replace_from_extensions(
+            &json!({"folders": ["f\0"], "items": [{"title": "t\0", "url": "https://t.example/", "folder": "f\0"}]}),
+            false,
+        );
+        assert_eq!((b.folders(), b.items()[0].folder.as_str()), (vec!["f".to_string()], "f"));
+        assert!(!text(&b).contains("\\0"));
     }
 
     #[test]
