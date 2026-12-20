@@ -56,6 +56,7 @@ mod spelling;
 mod store;
 mod tor;
 mod translate;
+mod video_area;
 mod web_app;
 mod webview;
 

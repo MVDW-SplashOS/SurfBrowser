@@ -8,7 +8,10 @@
 //!
 //! Going to fullscreen and back is one step (`start_switch`): the page gets
 //! its new size first, and its last frame stays until a frame of that size
-//! has come and the view has taken it as well.
+//! has come and the view has taken it as well. Of a video it is known where
+//! it is in the page: the view then changes meanwhile, and the last frame is
+//! drawn with the video zoomed to the screen (or, going back, shrunk to its
+//! place in the page as it was), which is how the awaited frame looks.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::time::{Duration, Instant};
@@ -16,6 +19,8 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
+
+use crate::video_area::Area;
 
 /// How long a color taken from the page is used while its size changes.
 const COLOR_LASTS: Duration = Duration::from_millis(500);
@@ -30,6 +35,7 @@ mod imp {
         pub(super) scale: Cell<f64>,
         /// Going to or from fullscreen.
         pub(super) switch: RefCell<Option<Switch>>,
+        pub(super) windowed: RefCell<Option<Windowed>>,
         /// Fit a frame of another size, on black (fullscreen).
         pub(super) fit: Cell<bool>,
         pub(super) color: Cell<Option<(Instant, gdk::RGBA)>>,
@@ -58,6 +64,18 @@ mod imp {
         pub(super) fullscreen: bool,
         /// The page's last frame of the new size, with its scale.
         pub(super) next: Option<(gdk::Texture, f64)>,
+        /// The frame can be drawn in the new size too, see `Windowed`.
+        pub(super) zooms: bool,
+        /// The view has its new size.
+        pub(super) resized: bool,
+    }
+
+    /// The page before its video went to fullscreen.
+    pub struct Windowed {
+        pub(super) texture: gdk::Texture,
+        pub(super) scale: f64,
+        /// Where the video is in it.
+        pub(super) area: Area,
     }
 
     #[glib::object_subclass]
@@ -73,7 +91,14 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             // the window has changed: in this same picture, the page too
-            if self.switch.borrow().as_ref().is_some_and(|s| (width, height) != s.from) {
+            let mut ends = false;
+            if let Some(switch) = self.switch.borrow_mut().as_mut().filter(|s| (width, height) != s.from) {
+                // (or zoomed, until the page's frame comes)
+                switch.resized = switch.zooms && switch.next.is_none() && (width, height) == switch.to;
+                ends = !switch.resized;
+                log::debug!("fullscreen {}: the view after {:?}", switch.fullscreen, switch.started.elapsed());
+            }
+            if ends {
                 self.obj().end_switch();
             }
             if let Some(f) = self.on_resize.get() {
@@ -88,6 +113,12 @@ mod imp {
             let view = (self.obj().width() as f64, self.obj().height() as f64);
             let size = (texture.width() as f64, texture.height() as f64);
             let all = graphene::Rect::new(0.0, 0.0, view.0 as f32, view.1 as f32);
+            if let Some(fullscreen) = self.switch.borrow().as_ref().filter(|s| s.resized).map(|s| s.fullscreen)
+                && let Some(page) = self.windowed.borrow().as_ref()
+            {
+                zoomed(snapshot, texture, page, fullscreen, view);
+                return;
+            }
             let place = place(view, size, self.scale.get(), self.fit.get());
             if self.drawn.replace((view, size)) != (view, size) {
                 log::debug!("page drawn: {size:?} in {view:?}, fitted: {}", place.is_some() && self.fit.get());
@@ -103,6 +134,26 @@ mod imp {
             snapshot.append_texture(texture, &graphene::Rect::new(x as f32, y as f32, w as f32, h as f32));
             snapshot.pop();
         }
+    }
+
+    /// The frame with its video where it will be.
+    fn zoomed(snapshot: &gtk::Snapshot, texture: &gdk::Texture, page: &Windowed, fullscreen: bool, view: (f64, f64)) {
+        let rect = |(x, y, w, h): Area| graphene::Rect::new(x as f32, y as f32, w as f32, h as f32);
+        let size = (texture.width() as f64, texture.height() as f64);
+        let shape = (page.area.2, page.area.3);
+        let (from, to) = if fullscreen {
+            snapshot.append_color(&gdk::RGBA::BLACK, &rect((0.0, 0.0, view.0, view.1)));
+            (page.area, fitted(shape, view))
+        } else {
+            let (s, a) = (page.scale, page.area);
+            let (w, h) = (page.texture.width() as f64 / s, page.texture.height() as f64 / s);
+            snapshot.append_texture(&page.texture, &rect((0.0, 0.0, w, h)));
+            (fitted(shape, size), (a.0 / s, a.1 / s, a.2 / s, a.3 / s))
+        };
+        let by = to.2 / from.2;
+        snapshot.push_clip(&rect(to));
+        snapshot.append_texture(texture, &rect((to.0 - from.0 * by, to.1 - from.1 * by, size.0 * by, size.1 * by)));
+        snapshot.pop();
     }
 
     impl PageFrame {
@@ -154,10 +205,27 @@ impl PageFrame {
     }
 
     /// The view is about to get the size `to`: keeps the last frame until
-    /// it has, and a frame of that size has come.
-    pub fn start_switch(&self, to: (i32, i32), fullscreen: bool) {
+    /// it has, and a frame of that size has come. `video`: where in the
+    /// last frame the video is that goes to fullscreen. True when the view
+    /// can have its new size right away.
+    pub fn start_switch(&self, to: (i32, i32), fullscreen: bool, video: Option<Area>) -> bool {
+        let imp = self.imp();
         let from = (self.width(), self.height());
-        self.imp().switch.replace(Some(imp::Switch { started: Instant::now(), from, to, fullscreen, next: None }));
+        let scale = imp.scale.get();
+        let is_view = |texture: &gdk::Texture, scale: f64, view: (i32, i32)| {
+            let size = (texture.width() as f64, texture.height() as f64);
+            place((view.0 as f64, view.1 as f64), size, scale, false).is_none()
+        };
+        if fullscreen {
+            let texture = imp.texture.borrow().clone().filter(|t| is_view(t, scale, from));
+            imp.windowed.replace(texture.zip(video).map(|(texture, area)| imp::Windowed { texture, scale, area }));
+        } else if imp.windowed.borrow().as_ref().is_some_and(|w| w.scale != scale || !is_view(&w.texture, scale, to)) {
+            imp.windowed.take();
+        }
+        let zooms = from != to && imp.windowed.borrow().is_some();
+        let started = Instant::now();
+        imp.switch.replace(Some(imp::Switch { started, from, to, fullscreen, next: None, zooms, resized: false }));
+        zooms
     }
 
     pub fn is_switching(&self) -> bool {
@@ -174,18 +242,23 @@ impl PageFrame {
             self.imp().scale.set(scale);
         }
         self.imp().fit.set(switch.fullscreen);
+        if !switch.fullscreen {
+            self.imp().windowed.take();
+        }
         self.queue_draw();
     }
 
     /// True when this is the first frame a switch waited for.
     pub fn set_texture(&self, texture: Option<&gdk::Texture>, scale: f64) -> bool {
         imp::gap(&self.imp().came, "a frame");
+        let mut resized = false;
         if let (Some(switch), Some(texture)) = (self.imp().switch.borrow_mut().as_mut(), texture) {
             let to = (switch.to.0 as f64, switch.to.1 as f64);
             if place(to, (texture.width() as f64, texture.height() as f64), scale, false).is_some() {
                 return false;
             }
-            if switch.to != switch.from {
+            resized = switch.resized;
+            if switch.to != switch.from && !resized {
                 let first = switch.next.replace((texture.clone(), scale)).is_none();
                 if first {
                     log::debug!("fullscreen {}: frame after {:?}", switch.fullscreen, switch.started.elapsed());
@@ -194,6 +267,9 @@ impl PageFrame {
             }
         }
         // (a switch to the size it has needs nothing but this frame)
+        if resized {
+            log::debug!("the page's own frame, after the zoomed one");
+        }
         let first = self.is_switching();
         self.end_switch();
         self.imp().texture.replace(texture.cloned());
@@ -209,6 +285,13 @@ impl PageFrame {
     }
 }
 
+/// The largest area of the shape of `size` in the middle of `view`.
+fn fitted(size: (f64, f64), view: (f64, f64)) -> Area {
+    let by = (view.0 / size.0).min(view.1 / size.1);
+    let (w, h) = (size.0 * by, size.1 * by);
+    ((view.0 - w) / 2.0, (view.1 - h) / 2.0, w, h)
+}
+
 /// Where a frame of `size` device pixels goes in a view of logical size
 /// `view`: x, y, width, height; None when it is the view's own size.
 fn place(view: (f64, f64), size: (f64, f64), scale: f64, fit: bool) -> Option<(f64, f64, f64, f64)> {
@@ -219,9 +302,7 @@ fn place(view: (f64, f64), size: (f64, f64), scale: f64, fit: bool) -> Option<(f
         return None;
     }
     if fit {
-        let by = (view.0 / size.0).min(view.1 / size.1);
-        let (w, h) = (size.0 * by, size.1 * by);
-        return Some(((view.0 - w) / 2.0, (view.1 - h) / 2.0, w, h));
+        return Some(fitted(size, view));
     }
     Some((0.0, 0.0, size.0 / scale, size.1 / scale))
 }

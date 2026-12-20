@@ -139,6 +139,8 @@ mod imp {
         /// The view's size before the page's fullscreen.
         pub(super) windowed_size: Cell<(i32, i32)>,
         pub(super) fullscreen_switches: Cell<u32>,
+        /// Where the page's video was at the last click or key.
+        pub(super) video_area: Cell<Option<(Instant, crate::video_area::Area)>>,
         #[property(get, set = Self::set_muted)]
         pub(super) muted: Cell<bool>,
         pub(super) audible_frames: RefCell<std::collections::HashSet<String>>,
@@ -1352,10 +1354,15 @@ impl WebView {
         self.update_security();
     }
 
+    pub(crate) fn set_video_area(&self, area: Option<(Instant, crate::video_area::Area)>) {
+        self.imp().video_area.set(area);
+    }
+
     /// The page goes to fullscreen or leaves it. As in Chrome that is one
     /// step on screen: the page gets its new size together with the news
     /// (CEF asks for the size right after this), its last frame stays, and
-    /// only when the new one is there `is-fullscreen` tells the window.
+    /// only when the new one is there `is-fullscreen` tells the window. For a
+    /// video the window is told at once: its picture is zoomed meanwhile.
     pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
         let imp = self.imp();
         if imp.wants_fullscreen.replace(fullscreen) == fullscreen {
@@ -1372,8 +1379,19 @@ impl WebView {
             self.follow_fullscreen();
             return;
         };
-        picture.start_switch(to, fullscreen);
+        let area = crate::video_area::fresh(imp.video_area.get()).filter(|_| fullscreen);
+        let at_once = picture.start_switch(to, fullscreen, area);
         imp.size.set(to);
+        if at_once {
+            // (not in CEF's callback: it asks for the size first)
+            let weak = self.downgrade();
+            glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                if let Some(view) = weak.upgrade() {
+                    view.follow_fullscreen();
+                }
+                glib::ControlFlow::Break
+            });
+        }
         let switch = imp.fullscreen_switches.get().wrapping_add(1);
         imp.fullscreen_switches.set(switch);
         // a page too busy to draw: without it

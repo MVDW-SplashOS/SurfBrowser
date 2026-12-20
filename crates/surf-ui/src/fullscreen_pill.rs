@@ -12,18 +12,24 @@ use gtk::{glib, pango};
 /// How long it shows at first, and once the pointer has left it.
 const AT_FIRST: Duration = Duration::from_secs(5);
 const AFTER_POINTER: Duration = Duration::from_millis(1200);
+const FADE: Duration = Duration::from_millis(220);
 /// How near the top edge the pointer brings it back.
 const EDGE: f64 = 3.0;
 
+// It fades by its colors: GTK's own crossfade builds a shader when first
+// used, which held up the video for 200 ms.
 const CSS: &str = "
 .fullscreen-pill { margin-top: 24px; padding: 8px 8px 8px 20px; border-radius: 999px;
-    background: rgba(30, 30, 34, 0.94); color: white; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4); }
-.fullscreen-pill button { border-radius: 999px; padding: 4px 14px; background: rgba(255, 255, 255, 0.14); color: white; }
-.fullscreen-pill button:hover { background: rgba(255, 255, 255, 0.24); }
+    background: transparent; color: transparent; box-shadow: 0 2px 12px transparent; transition: all 200ms ease-out; }
+.fullscreen-pill.shown { background: rgba(30, 30, 34, 0.94); color: white; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4); }
+.fullscreen-pill button { border-radius: 999px; padding: 4px 14px; background: transparent; color: transparent;
+    transition: all 200ms ease-out; }
+.fullscreen-pill.shown button { background: rgba(255, 255, 255, 0.14); color: white; }
+.fullscreen-pill.shown button:hover { background: rgba(255, 255, 255, 0.24); }
 ";
 
 pub struct FullscreenPill {
-    pub root: gtk::Revealer,
+    pub root: gtk::Box,
     label: gtk::Label,
     button: gtk::Button,
     /// The page or the browser is in fullscreen.
@@ -42,28 +48,16 @@ impl FullscreenPill {
         let row = gtk::Box::builder().spacing(16).css_classes(["fullscreen-pill"]).build();
         row.append(&label);
         row.append(&button);
-        let root = gtk::Revealer::builder()
-            .child(&row)
-            // (a crossfade's shader is built when first used: that held up
-            // the video for 200 ms)
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Start)
-            .visible(false)
-            .build();
+        row.set_halign(gtk::Align::Center);
+        row.set_valign(gtk::Align::Start);
+        row.set_visible(false);
         let pill = Rc::new(Self {
-            root,
+            root: row.clone(),
             label,
             button,
             on: Cell::new(false),
             hovered: Cell::new(false),
             hide: RefCell::default(),
-        });
-        // gone once it slid away: nothing lies over a video then
-        pill.root.connect_child_revealed_notify(|r| {
-            if !r.reveals_child() {
-                r.set_visible(false);
-            }
         });
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(&pill);
@@ -113,26 +107,32 @@ impl FullscreenPill {
             timer.remove();
         }
         // at once: the window changes as well
-        self.root.set_reveal_child(false);
+        self.root.remove_css_class("shown");
         self.root.set_visible(false);
     }
 
     /// Not now (the browser's bars are there): until the pointer brings it.
     pub fn hide(&self) {
-        self.root.set_reveal_child(false);
+        self.root.remove_css_class("shown");
         self.root.set_visible(false);
     }
 
     /// The pointer moved, `y` below the window's top.
     pub fn pointer(self: &Rc<Self>, y: f64) {
-        if self.on.get() && y <= EDGE && !self.root.reveals_child() {
+        if self.on.get() && y <= EDGE && !self.root.has_css_class("shown") {
             self.show(AFTER_POINTER);
         }
     }
 
     fn show(self: &Rc<Self>, time: Duration) {
         self.root.set_visible(true);
-        self.root.set_reveal_child(true);
+        // (from its colors of now, once it is there)
+        let root = self.root.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(root) = root.upgrade().filter(|r| r.is_visible()) {
+                root.add_css_class("shown");
+            }
+        });
         self.hide_after(time);
     }
 
@@ -143,7 +143,14 @@ impl FullscreenPill {
             pill.hide.take();
             // (leaving it starts the time again)
             if !pill.hovered.get() {
-                pill.root.set_reveal_child(false);
+                pill.root.remove_css_class("shown");
+                // gone once it faded: nothing lies over a video then
+                let root = pill.root.downgrade();
+                glib::timeout_add_local_once(FADE, move || {
+                    if let Some(root) = root.upgrade().filter(|r| !r.has_css_class("shown")) {
+                        root.set_visible(false);
+                    }
+                });
             }
         });
         if let Some(old) = self.hide.replace(Some(timer)) {

@@ -655,7 +655,21 @@
  #include "ui/touch_selection/touch_selection_controller.h"
  
  namespace {
-@@ -1615,6 +1618,12 @@
+@@ -126,6 +129,13 @@
+     return ids;
+   }
+ 
++  cc::DeadlinePolicy GetResizeDeadlinePolicy() const override {
++    // SplashOS: a frame of a new size comes once the page has drawn it. With
++    // the default the next frame has the old page in its corner, for windows
++    // that would show a gap else; the client keeps the last frame itself.
++    return cc::DeadlinePolicy::UseSpecifiedDeadline(120u);
++  }
++
+   void InvalidateLocalSurfaceIdOnEviction() override {
+     view_->InvalidateLocalSurfaceId();
+   }
+@@ -1615,6 +1625,12 @@
      state = text_input_manager->GetTextInputState();
    }
  
@@ -668,7 +682,7 @@
    if (state && !state->show_ime_if_needed) {
      return;
    }
-@@ -1635,6 +1644,42 @@
+@@ -1635,6 +1651,42 @@
    handler->OnVirtualKeyboardRequested(browser_impl_->GetBrowser(), mode);
  }
  
