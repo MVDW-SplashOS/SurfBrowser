@@ -69,10 +69,24 @@ pub fn connect_gpu_frames_failed(f: impl Fn() + 'static) {
     FAILED_LISTENERS.with_borrow_mut(|l| l.push(Rc::new(f)));
 }
 
-/// Kept in the cache with the renderer it failed on: the next start uses CPU
-/// frames from the beginning (a new driver or GPU tries again).
+/// Kept in the cache with the renderer and the Surf build it failed on: the
+/// next start uses CPU frames from the beginning (a new driver, GPU or build
+/// tries again; one bad build must not keep the GPU off for good).
 fn marker() -> std::path::PathBuf {
     glib::user_cache_dir().join("surf-browser").join("gpu-frames-failed")
+}
+
+/// This build of Surf: size and time of the program file (the same for every
+/// AppImage update otherwise, whose version stays the same).
+fn build_stamp() -> String {
+    let meta = std::env::current_exe().and_then(std::fs::metadata);
+    let time = meta.as_ref().ok().and_then(|m| m.modified().ok());
+    let secs = time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    format!("{} {}", meta.map_or(0, |m| m.len()), secs)
+}
+
+fn marker_text(renderer: &str, build: &str) -> String {
+    format!("{}\n{}\n", renderer.trim(), build.trim())
 }
 
 /// SURF_TEST_NO_FRAMES: frames are dropped while GPU frames are tried, as
@@ -82,7 +96,7 @@ fn no_frames_test() -> bool {
 }
 
 fn failed_before(renderer: &str) -> bool {
-    std::fs::read_to_string(marker()).is_ok_and(|r| r.trim() == renderer.trim())
+    std::fs::read_to_string(marker()).is_ok_and(|r| r == marker_text(renderer, &build_stamp()))
 }
 
 fn gpu_frames_failed(reason: &str) {
@@ -95,7 +109,7 @@ fn gpu_frames_failed(reason: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&path, &renderer) {
+    if let Err(e) = std::fs::write(&path, marker_text(&renderer, &build_stamp())) {
         log::warn!("cannot write {}: {e}", path.display());
     }
     let listeners: Vec<_> = FAILED_LISTENERS.with_borrow(|l| l.clone());
@@ -1969,6 +1983,19 @@ mod tests {
         assert!(!software_gl("AMD Radeon Graphics (radeonsi, renoir, LLVM 19.1.7, DRM 3.61, 6.12.0)"));
         assert!(!software_gl("Mesa Intel(R) UHD Graphics 620 (KBL GT2)"));
         assert!(!software_gl("virgl (AMD Radeon Graphics)"));
+    }
+
+    #[test]
+    fn marker_needs_the_same_build() {
+        use super::{build_stamp, marker_text};
+        let gpu = "AMD Radeon 890M Graphics (radeonsi, strix1)";
+        let now = marker_text(gpu, &build_stamp());
+        assert_eq!(now, marker_text(&format!(" {gpu}\n"), &build_stamp()));
+        // a marker from an older build, or from before builds were written
+        assert_ne!(now, marker_text(gpu, "1 2"));
+        assert_ne!(now, gpu);
+        assert_ne!(now, marker_text("Mesa Intel(R) UHD Graphics 620", &build_stamp()));
+        assert!(!build_stamp().starts_with("0 "));
     }
 }
 
