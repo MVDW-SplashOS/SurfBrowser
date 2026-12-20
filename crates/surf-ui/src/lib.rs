@@ -6,6 +6,7 @@ pub mod appimage;
 pub mod bookmarks;
 mod bookmarks_file;
 mod bookmarks_manager;
+pub mod cast;
 mod clear_data;
 mod context_menu;
 mod db;

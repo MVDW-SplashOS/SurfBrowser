@@ -21,6 +21,7 @@
 //! `SURF_BEGIN_FRAME=cef` (CEF times frames), `SURF_SYNC=flush`.
 
 mod adblock;
+mod cast;
 mod cdp;
 mod clear;
 mod client;
@@ -59,6 +60,7 @@ mod web_app;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
+pub use cast::{CastDevice, CastState, set_cast_handler};
 pub use clear::{ClearData, can_clear_data, clear_data};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
 pub use cookies::{ImportedCookie, import_cookies};

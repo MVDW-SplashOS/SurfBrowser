@@ -92,6 +92,7 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
     // the engine's own: a page's focused element, for the input method
     match message.get("type").and_then(|t| t.as_str()) {
         Some("text_input") => return crate::ime::on_text_input(&message),
+        Some("cast_devices" | "cast_gone") => return crate::cast::on_message(&message),
         Some("data_cleared") => return crate::clear::on_cleared(&message),
         _ => {}
     }

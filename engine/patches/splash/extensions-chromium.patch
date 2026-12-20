@@ -1377,6 +1377,38 @@
    // Exposed for testing.
    virtual std::unique_ptr<content::LoginDelegate>
    CreateLoginDelegateFromLoginHandler(
+--- a/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
++++ b/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ 
+ #include "build/build_config.h"
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+@@ -51,6 +52,11 @@
+ 
+ bool MediaRouterDialogControllerViews::ShowMediaRouterDialogForPresentation(
+     std::unique_ptr<StartPresentationContext> context) {
++  // Surf asks for the device itself: there is no Chrome window to put the
++  // media popup on.
++  if (splash::PickCastDevice(initiator(), context)) {
++    return true;
++  }
+   // Block tab fullscreen to prevent UI spoofing. The GMC device picker is a
+   // trusted browser surface that should not coexist with attacker-controlled
+   // fullscreen content.
+@@ -80,6 +86,9 @@
+ 
+ void MediaRouterDialogControllerViews::CreateMediaRouterDialog(
+     MediaRouterDialogActivationLocation activation_location) {
++  if (splash::PickCastDevice(initiator(), start_presentation_context_)) {
++    return;
++  }
+   base::Time dialog_creation_time = base::Time::Now();
+   if (GetActionController()) {
+     GetActionController()->OnDialogShown();
 --- a/components/system_media_controls/linux/system_media_controls_linux.cc
 +++ b/components/system_media_controls/linux/system_media_controls_linux.cc
 @@ -7,6 +7,7 @@

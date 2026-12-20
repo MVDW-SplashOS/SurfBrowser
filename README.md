@@ -135,6 +135,14 @@ shares the profile, so you stay signed in. Links to new tabs open in a normal
 window, and on another site the title shows which. Removing the launcher, or
 "Uninstall" in the app's menu, removes it.
 
+### Casting to a TV
+
+A page's cast button (YouTube's, a video's own) opens Surf's "Cast to a
+Device" with the Chromecasts and DIAL TVs on the network, also when one is
+busy, with a button to stop it (`surf-engine/src/cast.rs`, `surf-ui/src/cast.rs`).
+Chromium finds and drives them. Sending a whole tab or the screen is not
+there, and Tor windows never cast.
+
 ### Updates of the AppImage
 
 The AppImage looks twice a day for a newer one in this repository's release and
@@ -674,7 +682,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.11`, arguments in its notes). The
+  build with them (release `cef-158.0.7.12`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools has Elements, Console and Network, not Chrome's Sources

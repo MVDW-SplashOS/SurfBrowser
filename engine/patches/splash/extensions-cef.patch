@@ -736,7 +736,7 @@
  
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,146 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -752,6 +752,7 @@
 +
 +#include <map>
 +#include <set>
++#include <memory>
 +#include <string>
 +#include <vector>
 +
@@ -771,6 +772,10 @@
 +
 +namespace extensions {
 +class Extension;
++}
++
++namespace media_router {
++class StartPresentationContext;
 +}
 +
 +namespace splash {
@@ -816,6 +821,13 @@
 +// runtime.onStartup for an extension loaded at start-up, once there is a
 +// window (extensions ask for it).
 +void SendStartup(const std::string& extension_id);
++
++// The page wants to show something on a TV (`context`, null: its default).
++// Surf gets the devices ("cast_devices", again when they change) until it
++// answers "cast_close". False: not one of Surf's pages, `context` is kept.
++bool PickCastDevice(
++    content::WebContents* contents,
++    std::unique_ptr<media_router::StartPresentationContext>& context);
 +// (`with_private`: private windows too, for an extension allowed there)
 +std::vector<const Window*> Windows(bool with_private);
 +const Window* FindWindow(int id, bool with_private);
@@ -873,7 +885,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,1702 @@
+@@ -0,0 +1,1847 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -904,6 +916,12 @@
 +#include "chrome/browser/browser_process.h"
 +#include "chrome/browser/extensions/api/omnibox/omnibox_api.h"
 +#include "chrome/browser/extensions/extension_util.h"
++#include "chrome/browser/ui/media_router/cast_dialog_controller.h"
++#include "chrome/browser/ui/media_router/cast_dialog_model.h"
++#include "chrome/browser/ui/media_router/media_router_ui.h"
++#include "components/media_router/browser/presentation/start_presentation_context.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
 +#include "chrome/browser/omnibox/omnibox_suggestions_watcher_factory.h"
 +#include "chrome/common/extensions/api/sessions.h"
 +#include "chrome/common/extensions/api/tab_groups.h"
@@ -1816,6 +1834,125 @@
 +  return !contexts.empty();
 +}
 +
++// The devices a page can cast to, while Surf asks for one. Goes with the
++// page: the request in it does too.
++class CastPicker : public content::WebContentsUserData<CastPicker>,
++                   public content::WebContentsObserver,
++                   public media_router::CastDialogController::Observer {
++ public:
++  ~CastPicker() override {
++    if (ui_) {
++      ui_->RemoveObserver(this);
++    }
++  }
++
++  void Start(std::unique_ptr<media_router::MediaRouterUI> ui) {
++    ui_ = std::move(ui);
++    // (tells the devices known so far)
++    ui_->AddObserver(this);
++  }
++
++  media_router::MediaRouterUI* ui() { return ui_.get(); }
++
++  // media_router::CastDialogController::Observer:
++  void OnModelUpdated(const media_router::CastDialogModel& model) override {
++    base::DictValue message;
++    message.Set("type", "cast_devices");
++    message.Set("browser", browser_id_);
++    message.Set("title", model.dialog_header());
++    base::ListValue devices;
++    for (const media_router::UIMediaSink& sink : model.media_sinks()) {
++      base::DictValue device;
++      device.Set("id", sink.id);
++      device.Set("name", sink.friendly_name);
++      device.Set("state", State(sink.state));
++      device.Set("audio",
++                 sink.icon_type == media_router::SinkIconType::CAST_AUDIO ||
++                     sink.icon_type ==
++                         media_router::SinkIconType::CAST_AUDIO_GROUP);
++      if (sink.route) {
++        device.Set("route", sink.route->media_route_id());
++        device.Set("playing", sink.route->description());
++      }
++      if (sink.issue) {
++        device.Set("issue", sink.issue->info().title);
++      }
++      devices.Append(std::move(device));
++    }
++    message.Set("devices", std::move(devices));
++    Send(message);
++  }
++
++  // content::WebContentsObserver:
++  void PrimaryPageChanged(content::Page& page) override { Gone(); }
++  void WebContentsDestroyed() override { Gone(); }
++
++ private:
++  friend content::WebContentsUserData<CastPicker>;
++  explicit CastPicker(content::WebContents* contents)
++      : content::WebContentsUserData<CastPicker>(*contents),
++        content::WebContentsObserver(contents),
++        browser_id_(BrowserIdOf(contents)) {}
++
++  static const char* State(media_router::UIMediaSinkState state) {
++    switch (state) {
++      case media_router::UIMediaSinkState::AVAILABLE:
++        return "available";
++      case media_router::UIMediaSinkState::CONNECTING:
++        return "connecting";
++      case media_router::UIMediaSinkState::CONNECTED:
++        return "connected";
++      case media_router::UIMediaSinkState::DISCONNECTING:
++        return "disconnecting";
++      case media_router::UIMediaSinkState::UNAVAILABLE:
++        return "unavailable";
++    }
++  }
++
++  void Gone() {
++    base::DictValue message;
++    message.Set("type", "cast_gone");
++    message.Set("browser", browser_id_);
++    Send(message);
++    GetWebContents().RemoveUserData(UserDataKey());  // deletes this
++  }
++
++  const int browser_id_;
++  std::unique_ptr<media_router::MediaRouterUI> ui_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(CastPicker);
++
++// {"type":"cast_start","browser","device"}, {"type":"cast_stop","browser",
++// "route"} and {"type":"cast_close","browser"} (the page hears that nothing
++// was picked, if so).
++bool Cast(const std::string& type, const base::DictValue& m) {
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  CastPicker* picker = contents ? CastPicker::FromWebContents(contents) : nullptr;
++  if (!picker) {
++    return false;
++  }
++  if (type == "cast_close") {
++    contents->RemoveUserData(CastPicker::UserDataKey());
++    return true;
++  }
++  const std::string* id = m.FindString(type == "cast_start" ? "device" : "route");
++  if (!id) {
++    return false;
++  }
++  // (a copy: the list it may come from changes)
++  const std::string target = *id;
++  if (type == "cast_stop") {
++    picker->ui()->StopCasting(target);
++    return true;
++  }
++  picker->ui()->StartCasting(target, media_router::MediaCastMode::PRESENTATION);
++  return true;
++}
++
 +// {"type":"extension_options","extension"}: what the user can allow it, and
 +// what it is allowed.
 +base::DictValue ExtensionOptions(const base::DictValue& m) {
@@ -2386,6 +2523,23 @@
 +  Send(message);
 +}
 +
++bool PickCastDevice(
++    content::WebContents* contents,
++    std::unique_ptr<media_router::StartPresentationContext>& context) {
++  if (!g_handler || !BrowserIdOf(contents)) {
++    return false;
++  }
++  // (an earlier request that was not answered yet ends)
++  contents->RemoveUserData(CastPicker::UserDataKey());
++  CastPicker::CreateForWebContents(contents);
++  CastPicker::FromWebContents(contents)->Start(
++      context ? media_router::MediaRouterUI::CreateWithStartPresentationContext(
++                    contents, std::move(context))
++              : media_router::MediaRouterUI::CreateWithDefaultMediaSource(
++                    contents));
++  return true;
++}
++
 +int BrowserIdOf(const content::WebContents* contents) {
 +  if (!contents) {
 +    return 0;
@@ -2503,6 +2657,9 @@
 +    return splash::ClearData(*m);
 +  } else if (*type == "default_zoom") {
 +    return splash::SetDefaultZoom(*m);
++  } else if (*type == "cast_start" || *type == "cast_stop" ||
++             *type == "cast_close") {
++    return splash::Cast(*type, *m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
 +  } else if (*type == "set_shortcut") {
@@ -2559,8 +2716,8 @@
 +    // "extension_load" and "extension_unload" work
 +    result.Set("load", true);
 +    // 2: "pinned", "groups", bookmarks, options, shortcuts, omnibox;
-+    // 3: "clear_data"; 4: "default_zoom"
-+    result.Set("features", 4);
++    // 3: "clear_data"; 4: "default_zoom"; 5: "cast_devices"
++    result.Set("features", 5);
 +  } else {
 +    return nullptr;
 +  }
