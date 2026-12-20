@@ -748,6 +748,63 @@ wrap_request_handler! {
             }
         }
 
+        /// HTTP authentication. On the network thread: no view here.
+        fn auth_credentials(
+            &self,
+            browser: Option<&mut Browser>,
+            origin_url: Option<&CefString>,
+            is_proxy: ::std::os::raw::c_int,
+            host: Option<&CefString>,
+            port: ::std::os::raw::c_int,
+            realm: Option<&CefString>,
+            _scheme: Option<&CefString>,
+            callback: Option<&mut AuthCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
+            let text = |s: Option<&CefString>| s.map(|s| s.to_string()).unwrap_or_default();
+            crate::prompts::sign_in_wanted(
+                browser.identifier(),
+                &text(origin_url),
+                is_proxy != 0,
+                &text(host),
+                port,
+                text(realm),
+                callback.clone(),
+            );
+            1
+        }
+
+        fn on_render_process_terminated(
+            &self,
+            _browser: Option<&mut Browser>,
+            status: TerminationStatus,
+            error_code: ::std::os::raw::c_int,
+            _error_string: Option<&CefString>,
+        ) {
+            let Some(view) = self.view.upgrade() else { return };
+            log::warn!("the process of {} ended: {:?} ({error_code})", view.uri(), status);
+            view.crashed(status == TerminationStatus::PROCESS_OOM);
+        }
+
+        fn on_render_process_unresponsive(
+            &self,
+            _browser: Option<&mut Browser>,
+            callback: Option<&mut UnresponsiveProcessCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(view), Some(callback)) = (self.view.upgrade(), callback) else { return 0 };
+            if !crate::prompts::has_handler() {
+                return 0;
+            }
+            log::warn!("{} does not answer", view.uri());
+            let page = crate::prompts::HungPage::new(callback.clone());
+            crate::prompts::send(Some(view), crate::prompts::PromptEvent::Hung(page));
+            1
+        }
+
+        fn on_render_process_responsive(&self, _browser: Option<&mut Browser>) {
+            crate::prompts::send(self.view.upgrade(), crate::prompts::PromptEvent::Responsive);
+        }
+
         fn resource_request_handler(
             &self,
             browser: Option<&mut Browser>,

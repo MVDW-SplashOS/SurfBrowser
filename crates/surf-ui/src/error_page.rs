@@ -30,6 +30,19 @@ fn explain(code: i32, host: &str) -> Explained {
             ),
             false,
         ),
+        surf_engine::PAGE_CRASHED => e(
+            "computer-fail-symbolic",
+            "This Page Crashed",
+            "Something went wrong while showing this page. Your other tabs are not affected. Reload it to continue."
+                .into(),
+            false,
+        ),
+        surf_engine::PAGE_OUT_OF_MEMORY => e(
+            "computer-fail-symbolic",
+            "This Page Ran Out of Memory",
+            "The computer had too little free memory for this page. Close other tabs or apps, then reload it.".into(),
+            false,
+        ),
         -106 => {
             e("network-offline-symbolic", "You’re Offline", "Connect to the internet, then try again.".into(), false)
         }
@@ -158,6 +171,16 @@ pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
                 }
             });
             buttons.append(&go);
+        } else if code == surf_engine::PAGE_CRASHED || code == surf_engine::PAGE_OUT_OF_MEMORY {
+            let reload = gtk::Button::builder().label("Reload").css_classes(["pill", "suggested-action"]).build();
+            let v = view.downgrade();
+            reload.connect_clicked(move |_| {
+                if let Some(v) = v.upgrade() {
+                    v.reload();
+                    v.grab_focus();
+                }
+            });
+            buttons.append(&reload);
         } else {
             let again = gtk::Button::builder().label("Try Again").css_classes(["pill", "suggested-action"]).build();
             let (v, u) = (view.downgrade(), uri.clone());
@@ -244,6 +267,7 @@ mod tests {
         assert_eq!(super::explain(-106, "").title, "You’re Offline");
         assert_eq!(super::explain(-202, "a.example").title, "Connection Not Secure");
         assert_eq!(super::explain(-118, "a.example").title, "Connection Timed Out");
+        assert_eq!(super::explain(surf_engine::PAGE_CRASHED, "a.example").title, "This Page Crashed");
         assert_eq!(super::explain(-999, "a.example").title, "Page Unavailable");
         assert_eq!(
             super::explain(surf_engine::HTTPS_UNAVAILABLE, "a.example").title,

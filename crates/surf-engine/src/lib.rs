@@ -21,6 +21,7 @@
 //! `SURF_BEGIN_FRAME=cef` (CEF times frames), `SURF_SYNC=flush`.
 
 mod adblock;
+mod clear;
 mod client;
 mod cookies;
 mod devtools;
@@ -53,6 +54,7 @@ mod tor;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
+pub use clear::{ClearData, can_clear_data, clear_data};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
 pub use cookies::{ImportedCookie, import_cookies};
 pub use devtools::{DevTools, ListenerId};
@@ -70,8 +72,8 @@ pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
 pub use print::Paper;
 pub use prompts::{
-    JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
-    set_site_permission, site_permissions,
+    HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, SignInRequest,
+    reset_site_permissions, set_prompts, set_site_permission, site_permissions,
 };
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use security::{Certificate, Security};
@@ -83,4 +85,4 @@ pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
     start as retry_tor, tor_status,
 };
-pub use webview::{HoldOpen, WebView, connect_gpu_frames_failed};
+pub use webview::{HoldOpen, PAGE_CRASHED, PAGE_OUT_OF_MEMORY, WebView, connect_gpu_frames_failed};

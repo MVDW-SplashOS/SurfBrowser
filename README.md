@@ -34,11 +34,30 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   prints and closes itself stays until its PDF is made
   (`surf-engine/src/print.rs`).
 - **Reopen Closed Tab** (Ctrl+Shift+T): the last 25 closed tabs and windows
-  while the browser runs, where they were, without their back history (CEF
-  cannot restore it). A private window has its own list, gone with it.
+  where they were, without their back history (CEF cannot restore it), and
+  after those the windows of the last time Surf ran. A private window has
+  its own list, gone with it.
+- **The tabs of the last time** (`surf-ui/src/session.rs`): the normal
+  windows' tabs, pins and groups are kept in `session.json`. After a crash a
+  bar offers to restore them; Settings → On Startup → Continue Where You Left
+  Off opens them every time (after two crashes in a row it asks first).
+  Restored tabs load when you go to them.
 - **Reload** (Ctrl+R, F5): right-click the button for Hard Reload
   (Ctrl+Shift+R, Shift+F5: nothing from the cache) and Empty Cache and Hard
   Reload (the cache of all sites; cookies and site data stay).
+
+### Crashes, sign-in dialogs, clearing data
+
+- A page whose process crashed, or ran out of memory, says so, with Reload;
+  one that stops answering can be stopped.
+- **Sign-in dialogs** (HTTP authentication: routers, NAS boxes, proxies) show
+  which site asks, fill in the saved password and offer to save a new one.
+  Extensions answer first, as in Chrome (`webRequest.onAuthRequired`).
+- **Clear Browsing Data** (Ctrl+Shift+Delete, main menu): the history,
+  cookies and site data, the cache and the list of downloads, of the last
+  hour up to all of it. The padlock clears one site
+  (`surf-ui/src/clear_data.rs`; cookies and cache need our CEF's
+  `clear_data`).
 
 ### Spelling
 
@@ -599,7 +618,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.9`, arguments in its notes). The
+  build with them (release `cef-158.0.7.10`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools has Elements, Console and Network, not Chrome's Sources

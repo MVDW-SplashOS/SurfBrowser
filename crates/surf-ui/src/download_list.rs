@@ -399,10 +399,17 @@ impl Downloads {
 
     /// Take every finished download off the list.
     pub fn clear(&self) {
-        self.0.items.borrow_mut().retain(Item::unfinished);
+        self.clear_since(0);
+    }
+
+    /// Those started since `since` (Unix time).
+    pub fn clear_since(&self, since: i64) {
+        self.0.items.borrow_mut().retain(|i| i.unfinished() || i.started < since);
         crate::db::check(
             "clear the downloads",
-            self.0.db.execute("DELETE FROM downloads WHERE state NOT IN ('running', 'paused')", []),
+            self.0
+                .db
+                .execute("DELETE FROM downloads WHERE state NOT IN ('running', 'paused') AND started >= ?1", [since]),
         );
         self.emit(Change::List);
     }

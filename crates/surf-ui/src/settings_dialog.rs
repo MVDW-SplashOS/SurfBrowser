@@ -53,6 +53,14 @@ pub fn show(parent: &impl IsA<gtk::Widget>, prefs: &Prefs) {
         .title("Profile")
         .description("Everything Surf keeps about you, on this computer.")
         .build();
+    let clear = adw::ButtonRow::builder().title("Clear Browsing Data…").build();
+    let d = dialog.downgrade();
+    clear.connect_activated(move |_| {
+        if let Some(d) = d.upgrade() {
+            crate::clear_data::show(&d);
+        }
+    });
+    profile.add(&clear);
     let delete = adw::ButtonRow::builder().title("Delete Profile…").build();
     delete.add_css_class("destructive-action");
     let d = dialog.downgrade();

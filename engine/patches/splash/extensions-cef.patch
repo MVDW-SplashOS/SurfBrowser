@@ -333,6 +333,71 @@
      otr_profile = static_cast<OffTheRecordProfileImpl*>(profile_);
      status = CreateStatus::kInitialized;
      should_destroy_ = true;
+--- a/libcef/browser/chrome/chrome_content_browser_client_cef.cc
++++ b/libcef/browser/chrome/chrome_content_browser_client_cef.cc
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/login/http_auth_coordinator.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "components/performance_manager/embedder/performance_manager_registry.h"
+@@ -712,6 +713,44 @@
+       std::move(auth_required_callback));
+ }
+ 
++namespace {
++
++// SplashOS: extensions answer first, as in Chrome; then the client is asked
++// (CefRequestHandler::GetAuthCredentials) in place of Chrome's dialog, which
++// windowless browsers cannot show.
++class HttpAuthCoordinatorCef : public HttpAuthCoordinator {
++ public:
++  bool HasOwnDialog(content::WebContents* web_contents) override {
++    auto browser = CefBrowserHostBase::GetBrowserForContents(web_contents);
++    return browser && browser->IsAlloyStyle();
++  }
++
++  std::unique_ptr<content::LoginDelegate> CreateLoginDelegateFromLoginHandler(
++      content::WebContents* web_contents,
++      const net::AuthChallengeInfo& auth_info,
++      const content::GlobalRequestID& request_id,
++      const GURL& url,
++      scoped_refptr<net::HttpResponseHeaders> response_headers,
++      content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback)
++      override {
++    if (!HasOwnDialog(web_contents)) {
++      return HttpAuthCoordinator::CreateLoginDelegateFromLoginHandler(
++          web_contents, auth_info, request_id, url, response_headers,
++          std::move(auth_required_callback));
++    }
++    return std::make_unique<net_service::LoginDelegate>(
++        auth_info, web_contents, request_id, url,
++        std::move(auth_required_callback));
++  }
++};
++
++}  // namespace
++
++std::unique_ptr<HttpAuthCoordinator>
++ChromeContentBrowserClientCef::CreateHttpAuthCoordinator() {
++  return std::make_unique<HttpAuthCoordinatorCef>();
++}
++
+ void ChromeContentBrowserClientCef::ExposeInterfacesToRenderer(
+     service_manager::BinderRegistry* registry,
+     blink::AssociatedInterfaceRegistry* associated_registry,
+--- a/libcef/browser/chrome/chrome_content_browser_client_cef.h
++++ b/libcef/browser/chrome/chrome_content_browser_client_cef.h
+@@ -142,6 +142,7 @@
+       content::GuestPageHolder* guest,
+       content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback)
+       override;
++  std::unique_ptr<HttpAuthCoordinator> CreateHttpAuthCoordinator() override;
+   void ExposeInterfacesToRenderer(
+       service_manager::BinderRegistry* registry,
+       blink::AssociatedInterfaceRegistry* associated_registry,
 --- a/libcef/browser/chrome/extensions/chrome_extension_util.cc
 +++ b/libcef/browser/chrome/extensions/chrome_extension_util.cc
 @@ -4,11 +4,13 @@
@@ -808,7 +873,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,1582 @@
+@@ -0,0 +1,1664 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -862,6 +927,8 @@
 +#include "content/public/browser/context_menu_params.h"
 +#include "extensions/common/command.h"
 +#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
++#include "content/public/browser/browsing_data_filter_builder.h"
++#include "content/public/browser/browsing_data_remover.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "extensions/browser/permissions/active_tab_permission_granter.h"
 +#include "extensions/common/api/extension_action/action_info.h"
@@ -1636,6 +1703,83 @@
 +  return true;
 +}
 +
++// Reports that clearing data is done, once.
++class ClearObserver : public content::BrowsingDataRemover::Observer {
++ public:
++  ClearObserver(content::BrowsingDataRemover* remover, int id)
++      : remover_(remover), id_(id) {
++    remover_->AddObserver(this);
++  }
++  ~ClearObserver() override { remover_->RemoveObserver(this); }
++
++  void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
++    base::DictValue message;
++    message.Set("type", "data_cleared");
++    message.Set("id", id_);
++    message.Set("complete", failed_data_types == 0);
++    delete this;
++    Send(message);
++  }
++
++ private:
++  raw_ptr<content::BrowsingDataRemover> remover_;
++  const int id_;
++};
++
++// {"type":"clear_data","id","since","until","cookies","cache","site",
++// "browser"}: clears what sites stored (cookies, storage, licenses) and/or
++// the cache: all of it or from `since` to `until` (Unix seconds), of every
++// site or one (its registrable domain, or a host without one), in the
++// session of `browser` or the normal one. "data_cleared" follows.
++bool ClearData(const base::DictValue& m) {
++  using Remover = content::BrowsingDataRemover;
++  content::BrowserContext* context = ExtensionProfile();
++  if (std::optional<int> id = m.FindInt("browser")) {
++    auto browser = CefBrowserHostBase::GetBrowserForBrowserId(*id);
++    content::WebContents* contents =
++        browser ? browser->GetWebContents() : nullptr;
++    context = contents ? contents->GetBrowserContext() : nullptr;
++  }
++  if (!context) {
++    return false;
++  }
++  uint64_t mask = 0;
++  if (m.FindBool("cookies").value_or(false)) {
++    mask |= Remover::DATA_TYPE_COOKIES | Remover::DATA_TYPE_DOM_STORAGE |
++            Remover::DATA_TYPE_MEDIA_LICENSES |
++            Remover::DATA_TYPE_PRIVACY_SANDBOX |
++            Remover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
++  }
++  if (m.FindBool("cache").value_or(false)) {
++    mask |= Remover::DATA_TYPE_CACHE;
++  }
++  if (!mask) {
++    return false;
++  }
++  const double since = m.FindDouble("since").value_or(0);
++  const double until = m.FindDouble("until").value_or(0);
++  const base::Time begin =
++      since > 0 ? base::Time::FromSecondsSinceUnixEpoch(since) : base::Time();
++  const base::Time end = until > 0
++                             ? base::Time::FromSecondsSinceUnixEpoch(until)
++                             : base::Time::Max();
++  const uint64_t origins =
++      Remover::ORIGIN_TYPE_UNPROTECTED_WEB | Remover::ORIGIN_TYPE_PROTECTED_WEB;
++  Remover* remover = context->GetBrowsingDataRemover();
++  auto* observer = new ClearObserver(remover, m.FindInt("id").value_or(0));
++  const std::string* site = m.FindString("site");
++  if (site && !site->empty()) {
++    auto filter = content::BrowsingDataFilterBuilder::Create(
++        content::BrowsingDataFilterBuilder::Mode::kDelete);
++    filter->AddRegisterableDomain(*site);
++    remover->RemoveWithFilterAndReply(begin, end, mask, origins,
++                                      std::move(filter), observer);
++  } else {
++    remover->RemoveAndReply(begin, end, mask, origins, observer);
++  }
++  return true;
++}
++
 +// {"type":"extension_options","extension"}: what the user can allow it, and
 +// what it is allowed.
 +base::DictValue ExtensionOptions(const base::DictValue& m) {
@@ -2319,6 +2463,8 @@
 +    return splash::LoadExtension(*m);
 +  } else if (*type == "extension_unload") {
 +    return splash::UnloadExtension(*m);
++  } else if (*type == "clear_data") {
++    return splash::ClearData(*m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
 +  } else if (*type == "set_shortcut") {
@@ -2374,8 +2520,9 @@
 +  } else if (type == "extension_runtime") {
 +    // "extension_load" and "extension_unload" work
 +    result.Set("load", true);
-+    // "pinned", "groups", bookmarks, options, shortcuts, omnibox
-+    result.Set("features", 2);
++    // 2: "pinned", "groups", bookmarks, options, shortcuts, omnibox;
++    // 3: "clear_data"
++    result.Set("features", 3);
 +  } else {
 +    return nullptr;
 +  }

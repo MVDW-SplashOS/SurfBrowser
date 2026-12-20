@@ -1332,6 +1332,51 @@
    }
  
    key_->SetPrefs(prefs_.get());
+--- a/chrome/browser/ui/login/http_auth_coordinator.cc
++++ b/chrome/browser/ui/login/http_auth_coordinator.cc
+@@ -72,6 +72,10 @@
+   LoginTabHelper::CreateForWebContents(web_contents);
+ }
+ 
++bool HttpAuthCoordinator::HasOwnDialog(content::WebContents* web_contents) {
++  return false;
++}
++
+ std::unique_ptr<content::LoginDelegate>
+ HttpAuthCoordinator::CreateLoginDelegateFromLoginHandler(
+     content::WebContents* web_contents,
+@@ -227,7 +231,8 @@
+     return;
+   }
+ 
+-  if (is_request_for_primary_main_frame_navigation_) {
++  const bool own_dialog = coordinator_->HasOwnDialog(web_contents_.get());
++  if (is_request_for_primary_main_frame_navigation_ && !own_dialog) {
+     // For main frame resources, create a login tab helper. The login tab helper
+     // will take care of flows (3b) and (5b), see class comment.
+     coordinator_->CreateLoginTabHelper(web_contents_.get());
+@@ -248,7 +253,7 @@
+   web_modal::WebContentsModalDialogManager* manager =
+       web_modal::WebContentsModalDialogManager::FromWebContents(
+           web_contents_.get());
+-  if (!manager) {
++  if (!manager && !own_dialog) {
+     std::move(callback_).Run(std::nullopt);
+     return;
+   }
+--- a/chrome/browser/ui/login/http_auth_coordinator.h
++++ b/chrome/browser/ui/login/http_auth_coordinator.h
+@@ -78,6 +78,10 @@
+   // Exposed for testing.
+   virtual void CreateLoginTabHelper(content::WebContents* web_contents);
+ 
++  // SplashOS: whether CreateLoginDelegateFromLoginHandler() asks for main
++  // frames too, without Chrome's login dialog.
++  virtual bool HasOwnDialog(content::WebContents* web_contents);
++
+   // Exposed for testing.
+   virtual std::unique_ptr<content::LoginDelegate>
+   CreateLoginDelegateFromLoginHandler(
 --- a/components/system_media_controls/linux/system_media_controls_linux.cc
 +++ b/components/system_media_controls/linux/system_media_controls_linux.cc
 @@ -7,6 +7,7 @@

@@ -189,6 +189,8 @@ mod imp {
         /// for the runtime or for Tor).
         pub(super) requested: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
+        /// Loaded once the page is shown (a restored tab).
+        pub(super) deferred: RefCell<Option<String>>,
         /// A small picture of the page as it was last shown (tab previews).
         pub(super) thumbnail: RefCell<Option<gdk::Texture>>,
         pub(super) close_requested: Cell<bool>,
@@ -347,6 +349,7 @@ mod imp {
         // background) waits until it is shown.
         fn map(&self) {
             self.parent_map();
+            self.obj().load_deferred();
             if let Some(host) = self.obj().host() {
                 host.was_hidden(false as _);
             }
@@ -413,7 +416,11 @@ pub(crate) fn certificate_allowed(session: u8, uri: &str, code: i32) -> bool {
     CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, c)| *p == session && *h == host && *c == code))
 }
 
-/// Whether `code` is a certificate error (net_error_list.h: -200 to -299).
+/// The load error of a page whose process ended (beyond Chromium's codes).
+pub const PAGE_CRASHED: i32 = -10_001;
+/// The same, for want of memory.
+pub const PAGE_OUT_OF_MEMORY: i32 = -10_002;
+
 /// Width of [`WebView::thumbnail`], in pixels.
 pub const THUMBNAIL_WIDTH: f32 = 480.0;
 
@@ -429,6 +436,7 @@ fn percent_to_level(percent: u32) -> f64 {
     if percent == 100 { 0.0 } else { (percent as f64 / 100.0).ln() / 1.2f64.ln() }
 }
 
+/// Whether `code` is a certificate error (net_error_list.h: -200 to -299).
 pub fn is_certificate_error(code: i32) -> bool {
     (-299..=-200).contains(&code)
 }
@@ -593,6 +601,7 @@ impl WebView {
         if imp.closed.get() || imp.close_requested.get() {
             return;
         }
+        imp.deferred.take();
         let frame = imp.browser.borrow().as_ref().and_then(|b| b.main_frame());
         match frame {
             Some(frame) => frame.load_url(Some(&uri.into())),
@@ -616,6 +625,7 @@ impl WebView {
     }
 
     pub fn reload(&self) {
+        self.load_deferred();
         if let Some(b) = self.imp().browser.borrow().as_ref() {
             b.reload();
         }
@@ -623,6 +633,7 @@ impl WebView {
 
     /// Reloads with everything fetched anew, nothing from the cache.
     pub fn reload_ignore_cache(&self) {
+        self.load_deferred();
         if let Some(b) = self.imp().browser.borrow().as_ref() {
             b.reload_ignore_cache();
         }
@@ -1071,6 +1082,38 @@ impl WebView {
         }
         self.notify("load-error");
         self.update_security();
+    }
+
+    /// The page's process ended; the UI says so, with Reload.
+    pub(crate) fn crashed(&self, out_of_memory: bool) {
+        let imp = self.imp();
+        imp.video_frames.borrow_mut().clear();
+        self.set_bool(&imp.has_video, "has-video", false);
+        let uri = self.uri();
+        self.set_load_error(if out_of_memory { PAGE_OUT_OF_MEMORY } else { PAGE_CRASHED }, &uri, "");
+    }
+
+    /// Shows `uri` and `title` as this page's, but loads it only once it is
+    /// shown: the tabs that come back with a session.
+    pub fn load_when_shown(&self, uri: &str, title: &str) {
+        self.imp().deferred.replace(Some(uri.to_owned()));
+        self.set_uri(uri);
+        self.set_title(title);
+        if self.is_mapped() {
+            self.load_deferred();
+        }
+    }
+
+    /// Waits to be shown before it loads (see [`WebView::load_when_shown`]).
+    pub fn is_deferred(&self) -> bool {
+        self.imp().deferred.borrow().is_some()
+    }
+
+    fn load_deferred(&self) {
+        let uri = self.imp().deferred.take();
+        if let Some(uri) = uri {
+            self.load_uri(&uri);
+        }
     }
 
     pub(crate) fn pip_report(&self, frame: cef::Frame, what: &str) {

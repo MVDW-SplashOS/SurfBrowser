@@ -55,6 +55,22 @@
       "title": "New Windows and Tabs",
       "settings": [
         {
+          "key": "startup",
+          "type": "choice",
+          "title": "On Startup",
+          "default": "start-page",
+          "choices": [
+            {
+              "value": "start-page",
+              "title": "Open the Start Page"
+            },
+            {
+              "value": "last-tabs",
+              "title": "Continue Where You Left Off"
+            }
+          ]
+        },
+        {
           "key": "start-page",
           "type": "text",
           "title": "Start Page",

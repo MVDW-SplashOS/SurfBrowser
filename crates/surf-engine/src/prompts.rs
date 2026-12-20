@@ -260,8 +260,86 @@ impl Drop for PermissionRequest {
     }
 }
 
+/// A server (or proxy) wants a name and password for a page (HTTP
+/// authentication): answer it once, or it is cancelled when dropped, and
+/// the page shows what the server sends without one.
+pub struct SignInRequest {
+    /// The address that asks, `https://example.com`; of a proxy its
+    /// `host:port`.
+    pub origin: String,
+    pub proxy: bool,
+    /// What the server calls the protected part; requests with the same
+    /// origin and realm want the same answer.
+    pub realm: String,
+    callback: Option<AuthCallback>,
+}
+
+impl SignInRequest {
+    pub fn answer(mut self, username: &str, password: &str) {
+        if let Some(c) = self.callback.take() {
+            c.cont(Some(&username.into()), Some(&password.into()));
+        }
+    }
+}
+
+impl Drop for SignInRequest {
+    fn drop(&mut self) {
+        if let Some(c) = self.callback.take() {
+            c.cancel();
+        }
+    }
+}
+
+/// From CEF's network thread (get_auth_credentials): asks on the main one.
+pub(crate) fn sign_in_wanted(
+    browser: i32,
+    url: &str,
+    proxy: bool,
+    host: &str,
+    port: i32,
+    realm: String,
+    callback: AuthCallback,
+) {
+    let origin = if proxy {
+        format!("{host}:{port}")
+    } else {
+        crate::web_origin(url).unwrap_or_else(|| format!("http://{host}:{port}"))
+    };
+    let request = SignInRequest { origin, proxy, realm, callback: Some(callback) };
+    glib::idle_add_once(move || {
+        log::info!("sign-in wanted by {} (browser {browser})", request.origin);
+        // without a tab, or someone to ask, dropping it cancels
+        if let Some(view) = crate::webview::view_by_browser_id(browser) {
+            send(Some(view), PromptEvent::SignIn(request));
+        }
+    });
+}
+
+/// A page that does not answer: wait for it, or stop it (it then counts as
+/// crashed).
+pub struct HungPage(UnresponsiveProcessCallback);
+
+impl HungPage {
+    pub(crate) fn new(callback: UnresponsiveProcessCallback) -> Self {
+        Self(callback)
+    }
+
+    pub fn wait(self) {
+        self.0.wait();
+    }
+
+    pub fn stop(self) {
+        self.0.terminate();
+    }
+}
+
 pub enum PromptEvent {
     JsDialog(JsDialog),
+    /// HTTP authentication.
+    SignIn(SignInRequest),
+    Hung(HungPage),
+    /// The page that hung answers again.
+    Responsive,
     /// The page went away or reloaded: its open dialog is no longer
     /// answered (close it).
     JsDialogReset,
@@ -282,11 +360,11 @@ pub fn set_prompts(f: impl Fn(Option<WebView>, PromptEvent) + 'static) {
     HANDLER.with_borrow_mut(|h| *h = Some(Box::new(f)));
 }
 
-fn has_handler() -> bool {
+pub(crate) fn has_handler() -> bool {
     HANDLER.with_borrow(|h| h.is_some())
 }
 
-fn send(view: Option<WebView>, event: PromptEvent) {
+pub(crate) fn send(view: Option<WebView>, event: PromptEvent) {
     HANDLER.with_borrow(|h| {
         if let Some(h) = h {
             h(view, event)

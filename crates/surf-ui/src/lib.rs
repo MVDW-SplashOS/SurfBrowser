@@ -4,6 +4,7 @@
 pub mod address;
 pub mod appimage;
 pub mod bookmarks;
+mod clear_data;
 mod context_menu;
 mod db;
 mod devtools;
@@ -26,6 +27,7 @@ pub mod prefs;
 mod print;
 pub mod profile;
 pub mod prompts;
+pub mod session;
 mod settings_dialog;
 pub mod shields;
 mod side_panel;

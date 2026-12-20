@@ -25,6 +25,7 @@ use crate::fullscreen_pill::FullscreenPill;
 use crate::history;
 use crate::omnibox;
 use crate::prefs::{self, Prefs};
+use crate::session::{self, SavedGroup, SavedTab, SavedWindow};
 use crate::tab_groups::{self, Edit, Group, GroupId};
 use crate::{address, devtools, downloads, extensions, favicons, site_info, ui, widevine};
 
@@ -116,8 +117,7 @@ struct ClosedTab {
 #[derive(Clone, Debug)]
 enum Closed {
     Tab(ClosedTab),
-    /// All tabs of a window, and which was in front.
-    Window(Vec<ClosedTab>, usize),
+    Window(SavedWindow),
 }
 
 /// Something closed, with its number and time (seconds) for extensions.
@@ -129,6 +129,7 @@ struct ClosedEntry {
 }
 
 const MAX_CLOSED: usize = 25;
+static NEXT_CLOSED: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     /// What was closed in the normal windows, the last at the end.
@@ -137,6 +138,52 @@ thread_local! {
     static ALL_WINDOWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
     /// Opens an empty window (private or not) for a tab dragged out.
     static EMPTY_WINDOW: RefCell<Option<WindowFactory>> = const { RefCell::new(None) };
+}
+
+/// The normal windows as they can be opened again (session.rs).
+pub(crate) fn saved_windows() -> Vec<SavedWindow> {
+    let windows: Vec<_> = ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).collect());
+    windows.iter().filter(|w| w.session == Session::Normal && !w.closing.get()).filter_map(|w| w.saved()).collect()
+}
+
+fn open_saved(session: Session, saved: &SavedWindow) -> Option<Rc<Inner>> {
+    let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
+    let view = factory(session, (saved.width > 0 && saved.height > 0).then_some((saved.width, saved.height)))?;
+    let window = window_of_tab_view(&view)?;
+    if saved.maximized {
+        window.window.maximize();
+    }
+    window.fill(saved);
+    window.window.present();
+    Some(window)
+}
+
+/// Opens the windows of an earlier session; how many.
+pub(crate) fn open_windows(windows: &[SavedWindow]) -> usize {
+    windows.iter().filter_map(|w| open_saved(Session::Normal, w)).count()
+}
+
+/// Makes the windows of the session before reopenable (Ctrl+Shift+T), the
+/// first of them first.
+pub(crate) fn remember_windows(windows: &[SavedWindow], time: i64) {
+    CLOSED.with_borrow_mut(|l| {
+        for w in windows.iter().rev() {
+            let id = NEXT_CLOSED.fetch_add(1, Ordering::Relaxed);
+            l.push(ClosedEntry { id, time, what: Closed::Window(w.clone()) });
+        }
+    });
+}
+
+/// Takes [`remember_windows`]'s back: they are open again.
+pub(crate) fn forget_windows(windows: &[SavedWindow], time: i64) {
+    let theirs = |e: &ClosedEntry| e.time == time && matches!(&e.what, Closed::Window(w) if windows.contains(w));
+    CLOSED.with_borrow_mut(|l| l.retain(|e| !theirs(e)));
+}
+
+/// Forgets what was closed since `since` (with the history).
+pub(crate) fn forget_closed(since: i64) {
+    CLOSED.with_borrow_mut(|l| l.retain(|e| e.time < since));
+    surf_engine::post_host_message(&json!({"type": "sessions_changed"}));
 }
 
 fn window_of_tab_view(view: &adw::TabView) -> Option<Rc<Inner>> {
@@ -177,7 +224,7 @@ pub(crate) struct Inner {
     /// Tabs the user closed whose pages are closing now.
     user_closed: RefCell<Vec<WebView>>,
     /// The tabs of this window while it closes.
-    closing_tabs: RefCell<(Vec<ClosedTab>, usize)>,
+    closing_tabs: RefCell<Option<SavedWindow>>,
     /// Closed tabs to reopen, the last at the end: a private window's
     /// own, forgotten with it (the others share CLOSED).
     closed: RefCell<Vec<ClosedEntry>>,
@@ -301,6 +348,7 @@ impl BrowserWindow {
             rest.append(Some("Passwords"), Some("win.passwords"));
             rest.append(Some("Extensions"), Some("win.extensions"));
             rest.append(Some("Import Browser Data…"), Some("win.import"));
+            rest.append(Some("Clear Browsing Data…"), Some("win.clear-data"));
         }
         rest.append(Some("Settings"), Some("win.settings"));
         rest.append(Some("About Surf"), Some("app.about"));
@@ -513,18 +561,6 @@ impl BrowserWindow {
     pub fn extension_key(&self) -> String {
         self.inner.ext_key.clone()
     }
-
-    /// The pages open in this window, in tab order (collapsed groups last).
-    pub fn uris(&self) -> Vec<String> {
-        let (tv, parked) = (&self.inner.tab_view, &self.inner.parking);
-        (0..tv.n_pages())
-            .map(|i| tv.nth_page(i))
-            .chain((0..parked.n_pages()).map(|i| parked.nth_page(i)))
-            .filter_map(|page| self.inner.tab_for_page(&page))
-            .map(|v| v.uri())
-            .filter(|u| !u.is_empty() && u != "about:blank")
-            .collect()
-    }
 }
 
 /// Private windows look different (a purple title bar and a label), so the
@@ -536,7 +572,8 @@ impl BrowserWindow {
 /// libadwaita builds the bar differently).
 fn fit_tabs(tab_bar: &adw::TabBar) {
     fn walk(w: &gtk::Widget) {
-        if let Some(scrolled) = w.downcast_ref::<gtk::ScrolledWindow>() {
+        // (pinned tabs stay as narrow as their icon)
+        if let Some(scrolled) = w.downcast_ref::<gtk::ScrolledWindow>().filter(|s| !s.has_css_class("pinned")) {
             scrolled.set_propagate_natural_width(true);
         }
         let mut child = w.first_child();
@@ -547,6 +584,21 @@ fn fit_tabs(tab_bar: &adw::TabBar) {
     }
     walk(tab_bar.upcast_ref());
     tab_bar.set_hexpand(false);
+}
+
+/// The scrolled window of the tabs that are not pinned.
+fn tab_scroller(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    if let Some(s) = w.downcast_ref::<gtk::ScrolledWindow>() {
+        return (!s.has_css_class("pinned")).then(|| s.clone());
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(found) = tab_scroller(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 /// `<` and `>` for a tab bar with more tabs than fit: each scrolls most of
@@ -561,21 +613,7 @@ fn tab_scroll_buttons(tab_bar: &adw::TabBar) -> [gtk::Button; 2] {
             b.set_visible(false);
             b
         });
-    // the scrolled window of the tabs that are not pinned
-    fn find(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
-        if let Some(s) = w.downcast_ref::<gtk::ScrolledWindow>() {
-            return (!s.has_css_class("pinned")).then(|| s.clone());
-        }
-        let mut child = w.first_child();
-        while let Some(c) = child {
-            if let Some(found) = find(&c) {
-                return Some(found);
-            }
-            child = c.next_sibling();
-        }
-        None
-    }
-    let Some(scrolled) = find(tab_bar.upcast_ref()) else { return buttons };
+    let Some(scrolled) = tab_scroller(tab_bar.upcast_ref()) else { return buttons };
     let adjustment = scrolled.hadjustment();
 
     let update = {
@@ -711,6 +749,7 @@ pub fn style_private_windows() {
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
          tabbar tab { min-width: 200px; }
+         tabbar .pinned tab { min-width: 0; }
          popover.tab-hover-card > contents { padding: 0; }
          .tab-hover-picture { border-top: 1px solid alpha(currentColor, 0.1); }
          .find-bar { margin: 6px 14px; padding: 4px; border-radius: 10px; background: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 5px alpha(black, 0.3); }
@@ -1251,6 +1290,12 @@ impl Inner {
                 }
             });
             let window = self.window.downgrade();
+            ui::action(app, w, "win", "clear-data", &["<Control><Shift>Delete"], move || {
+                if let Some(window) = window.upgrade() {
+                    crate::clear_data::show(&window);
+                }
+            });
+            let window = self.window.downgrade();
             ui::action(app, w, "win", "import", &[], move || {
                 if let Some(window) = window.upgrade() {
                     crate::import::show(window.upcast_ref(), false);
@@ -1282,6 +1327,30 @@ impl Inner {
             gpu,
             move || gpu.set_revealed(true)
         ));
+        // after a crash: the tabs that were open
+        if !self.private && session::crashed() {
+            let banner = adw::Banner::builder()
+                .title("Surf did not close properly last time")
+                .button_label("Restore Tabs")
+                .revealed(true)
+                .build();
+            self.toolbar.add_top_bar(&banner);
+            let this = Rc::downgrade(self);
+            banner.connect_button_clicked(move |banner| {
+                banner.set_revealed(false);
+                let Some(this) = this.upgrade() else { return };
+                let fresh = this.is_fresh();
+                if session::restore() && fresh {
+                    this.window.close();
+                }
+            });
+            let b = banner.downgrade();
+            session::connect_restored(move || {
+                if let Some(b) = b.upgrade() {
+                    b.set_revealed(false);
+                }
+            });
+        }
         let widevine = adw::Banner::builder()
             .title("Protected video is ready to play after a restart")
             .button_label("Restart")
@@ -1652,13 +1721,14 @@ impl Inner {
             if this.tabs.borrow().is_empty() {
                 return glib::Propagation::Proceed;
             }
+            if !this.private && !this.closing.get() {
+                // with this window in it, for when it is the last one
+                session::save();
+            }
+            *this.closing_tabs.borrow_mut() = this.saved();
             this.closing.set(true);
             this.expand_all();
             let pages: Vec<adw::TabPage> = (0..this.tab_view.n_pages()).map(|i| this.tab_view.nth_page(i)).collect();
-            let front = this.tab_view.selected_page();
-            let kept: Vec<_> = pages.iter().filter_map(|p| Some((p, this.closed_tab(p)?))).collect();
-            let selected = kept.iter().position(|(p, _)| Some(*p) == front.as_ref()).unwrap_or(0);
-            *this.closing_tabs.borrow_mut() = (kept.into_iter().map(|(_, t)| t).collect(), selected);
             for page in pages {
                 this.tab_view.close_page(&page);
             }
@@ -2178,6 +2248,10 @@ impl Inner {
     /// A tab for `view`; `uri` None: its page loads by itself (one another
     /// page opened).
     fn add_view(self: &Rc<Self>, view: WebView, uri: Option<&str>, select: bool) -> TabId {
+        self.add_view_at(view, uri, select, false)
+    }
+
+    fn add_view_at(self: &Rc<Self>, view: WebView, uri: Option<&str>, select: bool, pinned: bool) -> TabId {
         let id = TabId::next();
         view.set_vexpand(true);
         let (prefs, v) = (self.prefs.clone(), view.downgrade());
@@ -2196,7 +2270,7 @@ impl Inner {
             .resize_end_child(false)
             .shrink_end_child(false)
             .build();
-        let page = self.tab_view.append(&dock);
+        let page = if pinned { self.tab_view.append_pinned(&dock) } else { self.tab_view.append(&dock) };
         page.set_title(NEW_TAB_TITLE);
         // the window the tab is in now: tabs move between windows (dragged)
         let owner: Owner = Rc::new(RefCell::new(Rc::downgrade(self)));
@@ -2285,8 +2359,17 @@ impl Inner {
         }
         // history (not in private windows)
         if !self.private {
-            view.connect_uri_notify(|view| history::store().record(&view.uri(), &view.title()));
-            view.connect_title_notify(|view| history::store().set_title(&view.uri(), &view.title()));
+            // (a restored tab that did not load yet was not visited now)
+            view.connect_uri_notify(|view| {
+                if !view.is_deferred() {
+                    history::store().record(&view.uri(), &view.title());
+                }
+                session::changed();
+            });
+            view.connect_title_notify(|view| {
+                history::store().set_title(&view.uri(), &view.title());
+                session::changed();
+            });
         }
         // the site's icon on the tab (and kept for bookmarks)
         let private = self.private;
@@ -2600,10 +2683,123 @@ impl Inner {
         Some(ClosedTab {
             uri,
             title: tab.view.title(),
-            position: self.tab_view.page_position(page).max(0),
+            position: if self.is_parked(page) { 0 } else { self.tab_view.page_position(page).max(0) },
             pinned: page.is_pinned(),
             group: tab.group,
         })
+    }
+
+    /// The window as it can be opened again; None: nothing in it to keep.
+    fn saved(&self) -> Option<SavedWindow> {
+        let (tv, parked) = (&self.tab_view, &self.parking);
+        let mut pages: Vec<adw::TabPage> = (0..tv.n_pages()).map(|i| tv.nth_page(i)).collect();
+        // the tabs of collapsed groups, where they will be when expanded
+        let mut collapsed: Vec<(u32, GroupId)> =
+            self.groups.borrow().iter().filter_map(|g| Some((g.collapsed?, g.id))).collect();
+        collapsed.sort_unstable();
+        let mut added = 0;
+        for (at, id) in collapsed {
+            let members = (0..parked.n_pages()).map(|i| parked.nth_page(i)).filter(|p| self.group_of(p) == Some(id));
+            let members: Vec<_> = members.collect();
+            let at = (at as usize + added).min(pages.len());
+            added += members.len();
+            pages.splice(at..at, members);
+        }
+        let front = tv.selected_page();
+        let mut active = 0;
+        let mut tabs = Vec::new();
+        for page in &pages {
+            let Some(tab) = self.closed_tab(page) else { continue };
+            if front.as_ref() == Some(page) {
+                active = tabs.len();
+            }
+            tabs.push(SavedTab { url: tab.uri, title: tab.title, pinned: tab.pinned, group: tab.group });
+        }
+        if tabs.is_empty() {
+            return None;
+        }
+        let groups = self.groups.borrow();
+        let groups = groups.iter().filter(|g| tabs.iter().any(|t| t.group == Some(g.id)));
+        let groups = groups.map(|g| SavedGroup {
+            id: g.id,
+            name: g.name.clone(),
+            color: g.color.name().to_lowercase(),
+            collapsed: g.collapsed.is_some(),
+        });
+        let groups = groups.collect();
+        // (the size it goes back to, when it is maximized)
+        let (width, height) = self.window.default_size();
+        Some(SavedWindow { tabs, active, groups, width, height, maximized: self.window.is_maximized() })
+    }
+
+    /// Puts the tabs of `saved` in this (new) window. Only the one in front
+    /// loads; the others do when they are shown.
+    fn fill(self: &Rc<Self>, saved: &SavedWindow) {
+        let mut pages = Vec::new();
+        for tab in &saved.tabs {
+            let view = match self.session {
+                Session::Normal => WebView::new(),
+                Session::Private => WebView::new_private(),
+                Session::Tor => WebView::new_tor(),
+            };
+            let page = self.page_of(self.add_view_at(view.clone(), None, false, tab.pinned));
+            pages.push((page, view, tab));
+        }
+        if let Some((page, ..)) = pages.get(saved.active).or(pages.first()) {
+            self.tab_view.set_selected_page(page);
+        }
+        for (page, view, tab) in &pages {
+            view.load_when_shown(&tab.url, &tab.title);
+            if let Some(icon) = favicons::get(&tab.url) {
+                page.set_icon(Some(&icon));
+            }
+        }
+        for group in &saved.groups {
+            let color = tab_groups::Color::by_name(&group.color).unwrap_or(tab_groups::Color::Grey);
+            self.groups.borrow_mut().push(Group { id: group.id, name: group.name.clone(), color, collapsed: None });
+            self.groups_made.set(self.groups_made.get() + 1);
+        }
+        for (page, _, tab) in &pages {
+            if let Some(id) = tab.group.filter(|id| saved.groups.iter().any(|g| g.id == *id)) {
+                self.place_in_group(page, Some(id));
+            }
+        }
+        for group in saved.groups.iter().filter(|g| g.collapsed) {
+            self.collapse(group.id);
+        }
+        // the tab bar ends up at its last tabs: to the one in front, once
+        // all have their width (the tabs are equally wide)
+        let this = Rc::downgrade(self);
+        let (mut last, mut same, mut left) = (0.0, 0, 50);
+        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            let Some(this) = this.upgrade() else { return glib::ControlFlow::Break };
+            let (tv, scroller) = (&this.tab_view, tab_scroller(this.tab_bar.upcast_ref()));
+            let (Some(page), Some(scroller)) = (tv.selected_page(), scroller) else { return glib::ControlFlow::Break };
+            let count = tv.n_pages() - tv.n_pinned_pages();
+            if page.is_pinned() || count == 0 {
+                return glib::ControlFlow::Break;
+            }
+            let a = scroller.hadjustment();
+            let width = (a.upper() - a.lower()) / count as f64;
+            let middle = a.lower() + width * ((tv.page_position(&page) - tv.n_pinned_pages()) as f64 + 0.5);
+            a.set_value(middle - a.page_size() / 2.0);
+            let size = a.upper() + a.page_size();
+            same = if size == last && this.window.is_mapped() { same + 1 } else { 0 };
+            (last, left) = (size, left - 1);
+            if same == 4 || left == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+    }
+
+    /// The only tab is one that a new window starts with.
+    fn is_fresh(&self) -> bool {
+        let tabs = self.tabs.borrow();
+        let [tab] = tabs.as_slice() else { return false };
+        let uri = tab.view.uri();
+        !tab.view.can_go_back()
+            && (uri.is_empty()
+                || uri == "about:blank"
+                || uri == self.new_tab_address()
+                || uri == self.prefs.start_page())
     }
 
     /// The closed tabs this window can reopen.
@@ -2612,10 +2808,9 @@ impl Inner {
     }
 
     fn remember_closed(&self, closed: Closed) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let time = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
         self.with_closed(|l| {
-            l.push(ClosedEntry { id: NEXT.fetch_add(1, Ordering::Relaxed), time, what: closed });
+            l.push(ClosedEntry { id: NEXT_CLOSED.fetch_add(1, Ordering::Relaxed), time, what: closed });
             if l.len() > MAX_CLOSED {
                 l.remove(0);
             }
@@ -2646,15 +2841,9 @@ impl Inner {
                 }
                 Some((self.clone(), Some(id)))
             }
-            Closed::Window(tabs, selected) => {
-                let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
-                let view = factory(self.session, None)?;
-                let window = window_of_tab_view(&view)?;
-                for (i, tab) in tabs.iter().enumerate() {
-                    window.reopen(tab, i == selected);
-                }
-                window.window.present();
-                Some((window, None))
+            Closed::Window(saved) => {
+                session::reopened(&saved);
+                Some((open_saved(self.session, &saved)?, None))
             }
         }
     }
@@ -2714,9 +2903,8 @@ impl Inner {
         // Closing the last tab closes the window, as in other browsers.
         if self.tabs.borrow().is_empty() {
             log::info!("{}: last tab closed, closing the window", self.log_name());
-            let (tabs, selected) = self.closing_tabs.take();
-            if !tabs.is_empty() {
-                self.remember_closed(Closed::Window(tabs, selected));
+            if let Some(window) = self.closing_tabs.take() {
+                self.remember_closed(Closed::Window(window));
             }
             self.window.destroy();
             return;
@@ -3238,6 +3426,9 @@ impl Inner {
 
     /// Tells extensions (SplashOS's CEF) this window's state and tabs.
     pub(crate) fn report_to_extensions(&self) {
+        if self.session == Session::Normal {
+            session::changed();
+        }
         if self.ext_key.is_empty() || self.closing.get() {
             return;
         }
@@ -3469,7 +3660,12 @@ impl Inner {
             let entry = |e: &ClosedEntry| {
                 let (tabs, window) = match &e.what {
                     Closed::Tab(t) => (vec![tab(t)], false),
-                    Closed::Window(tabs, _) => (tabs.iter().map(tab).collect(), true),
+                    Closed::Window(w) => {
+                        let tab = |(i, t): (usize, &SavedTab)| {
+                            json!({"url": t.url, "title": t.title, "index": i, "pinned": t.pinned})
+                        };
+                        (w.tabs.iter().enumerate().map(tab).collect(), true)
+                    }
                 };
                 json!({"id": e.id.to_string(), "time": e.time, "tabs": tabs, "window": window})
             };

@@ -547,7 +547,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     dialog.connect_closed(move |_| {
         let _ = &fill;
     });
-    clear.connect_clicked(clear_dialog);
+    clear.connect_clicked(crate::clear_data::show);
     dialog.present(Some(parent));
     search.grab_focus();
 }
@@ -564,31 +564,6 @@ fn day_label(when: &glib::DateTime) -> String {
         }
     }
     when.format("%A %-d %B %Y").map(|s| s.to_string()).unwrap_or_default()
-}
-
-/// Asks how much to forget, then does.
-fn clear_dialog(parent: &gtk::Button) {
-    let dialog = adw::AlertDialog::builder()
-        .heading("Clear History?")
-        .body("Choose how much of the list of visited pages to forget. Cookies and other site data stay.")
-        .build();
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("hour", "Last Hour");
-    dialog.add_response("day", "Last Day");
-    dialog.add_response("all", "Everything");
-    dialog.set_response_appearance("all", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    dialog.connect_response(None, |_, response| {
-        let since = match response {
-            "hour" => now() - 3600,
-            "day" => now() - 86_400,
-            "all" => 0,
-            _ => return,
-        };
-        store().clear_since(since);
-    });
-    dialog.present(Some(parent));
 }
 
 #[cfg(test)]

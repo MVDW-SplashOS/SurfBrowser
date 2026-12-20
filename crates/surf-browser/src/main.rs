@@ -15,7 +15,7 @@
 
 mod migrate;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -235,13 +235,8 @@ fn main() -> ExitCode {
         #[weak]
         app,
         move |_, _| {
-            // a deleted profile takes its pages with it
-            let uris: Vec<String> = if surf_ui::profile::delete_requested() {
-                Vec::new()
-            } else {
-                BROWSER_WINDOWS.with_borrow(|ws| ws.iter().filter(|b| !b.is_private()).flat_map(|b| b.uris()).collect())
-            };
-            RESTART.with_borrow_mut(|r| *r = Some(uris));
+            surf_ui::session::freeze();
+            RESTART.set(true);
             log::info!("restart: closing the windows");
             for window in app.windows() {
                 window.close();
@@ -271,10 +266,27 @@ fn main() -> ExitCode {
     }
 
     // URLs from this launch open in the first window.
-    let initial = Rc::new(RefCell::new(uris));
+    let initial = Rc::new(RefCell::new(Some(uris)));
+    let restarted = args.iter().any(|a| a == RESTARTED);
     let p = prefs.clone();
     app.connect_activate(move |app| {
-        let uris = std::mem::take(&mut *initial.borrow_mut());
+        let uris = match initial.borrow_mut().take() {
+            Some(uris) => {
+                // the tabs of the last time, with the links added to them
+                if surf_ui::session::start(restarted) {
+                    BROWSER_WINDOWS.with_borrow(|ws| {
+                        if let Some(b) = ws.last() {
+                            for uri in &uris {
+                                b.open_tab(uri, true);
+                            }
+                        }
+                    });
+                    return;
+                }
+                uris
+            }
+            None => Vec::new(),
+        };
         open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris }, Session::Normal);
         // a new profile: the welcome, with importing from another browser
         if let Some(window) = BROWSER_WINDOWS.with_borrow(|ws| ws.last().map(|b| b.window.clone())) {
@@ -307,6 +319,7 @@ fn main() -> ExitCode {
     let a = app.clone();
     glib::unix_signal_add_local(15, move || {
         log::info!("SIGTERM: closing the windows");
+        surf_ui::session::freeze();
         for window in a.windows() {
             window.close();
         }
@@ -316,20 +329,24 @@ fn main() -> ExitCode {
     let status = app.run_with_args(&args[..1]);
     drop(BROWSER_WINDOWS.with_borrow_mut(std::mem::take));
     runtime.shutdown();
-    if let Some(uris) = RESTART.with_borrow_mut(Option::take) {
+    surf_ui::session::finish();
+    if RESTART.get() {
         // the same process image again: the app's D-Bus name goes with exec
         use std::os::unix::process::CommandExt;
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
         restore_stderr();
-        let err = std::process::Command::new(exe).args(uris).exec();
+        let err = std::process::Command::new(exe).arg(RESTARTED).exec();
         eprintln!("cannot restart: {err}");
     }
     ExitCode::from(status.value().clamp(0, 255) as u8)
 }
 
+/// The argument of a Surf that restarted itself.
+const RESTARTED: &str = "--restarted";
+
 thread_local! {
-    /// Set by app.restart: the pages to open again.
-    static RESTART: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// Set by app.restart: start again, with the same tabs.
+    static RESTART: Cell<bool> = const { Cell::new(false) };
     static BROWSER_WINDOWS: RefCell<Vec<BrowserWindow>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -387,7 +404,7 @@ fn update_lists() {
 }
 
 thread_local! {
-    static UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn check_lists() {

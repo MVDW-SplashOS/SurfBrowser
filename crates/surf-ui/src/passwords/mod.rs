@@ -182,7 +182,7 @@ pub(crate) fn import(mut logins: Vec<Login>, replace: bool, done: impl FnOnce(Re
 
 fn on_event(view: &WebView, event: LoginEvent) {
     let s = state();
-    if Prefs::load().get(SETTING).as_bool() == Some(false) {
+    if !enabled() {
         return hide_list();
     }
     match event {
@@ -245,6 +245,59 @@ fn take_sent(view: &WebView) -> Option<Login> {
     let i = sent.iter().position(|c| c.view.upgrade().as_ref() == Some(view))?;
     let c = sent.remove(i);
     (c.at.elapsed() < PATIENCE).then_some(c.login)
+}
+
+// ---- sign-in dialogs (HTTP authentication, prompts.rs) ---------------------
+
+fn enabled() -> bool {
+    Prefs::load().get(SETTING).as_bool() != Some(false)
+}
+
+/// The sign-in saved for exactly `origin`, if there is one.
+pub(crate) fn saved_for(origin: &str, f: impl FnOnce(&str, &str) + 'static) {
+    if !enabled() {
+        return;
+    }
+    let origin = origin.to_string();
+    with_loaded(false, move |loaded| {
+        let Ok(loaded) = loaded else { return };
+        let Some(entry) = loaded.entries.iter().find(|e| e.origin == origin).cloned() else { return };
+        password_of(&entry.clone(), move |password| {
+            if let Ok(password) = password {
+                f(&entry.username, &password);
+            }
+        });
+    });
+}
+
+/// The user signed in to `origin` with these: saved (after asking) when the
+/// page then loads without being asked again.
+pub(crate) fn answered(view: &WebView, origin: &str, username: &str, password: &str) {
+    if !enabled() {
+        return;
+    }
+    let s = state();
+    s.sent.borrow_mut().retain(|c| c.view.upgrade().is_some_and(|v| &v != view));
+    let login = Login { origin: origin.into(), username: username.into(), password: password.into() };
+    s.sent.borrow_mut().push(Sent { view: view.downgrade(), login, at: Instant::now() });
+    let id: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let held = id.clone();
+    id.set(Some(view.connect_notify_local(Some("is-loading"), move |view, _| {
+        if !view.is_loading() {
+            if let Some(id) = held.take() {
+                view.disconnect(id);
+            }
+            signed_in(view);
+        }
+    })));
+}
+
+/// `origin` asks (again): whether it just refused the last answer, which is
+/// then not saved.
+pub(crate) fn refused(view: &WebView, origin: &str) -> bool {
+    let ours =
+        state().sent.borrow().iter().any(|c| c.view.upgrade().as_ref() == Some(view) && c.login.origin == origin);
+    ours && take_sent(view).is_some()
 }
 
 // ---- picking an account ----------------------------------------------------

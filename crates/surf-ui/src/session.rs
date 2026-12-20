@@ -1,0 +1,277 @@
+//! The open tabs, kept for the next start: `session.json` in the data
+//! folder has the normal windows (never private or Tor ones) with their
+//! tabs and groups, written a moment after something changed. The next
+//! start opens them again when the user wants that ("On Startup"), offers
+//! them when Surf did not close properly, and otherwise leaves them to
+//! Ctrl+Shift+T.
+//!
+//! The windows of the last session stay in the file until there is
+//! something new worth keeping: a start that fails, or that shows only an
+//! empty tab, loses nothing.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gtk::glib;
+use serde::{Deserialize, Serialize};
+
+use crate::prefs::Prefs;
+use crate::window;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTab {
+    pub url: String,
+    pub title: String,
+    pub pinned: bool,
+    pub group: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedGroup {
+    pub id: u32,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindow {
+    pub tabs: Vec<SavedTab>,
+    /// The tab in front.
+    pub active: usize,
+    pub groups: Vec<SavedGroup>,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct File {
+    /// Surf closed properly.
+    clean: bool,
+    /// Starts after a crash that opened the tabs by themselves and did not
+    /// last: not again after [`MAX_TRIES`], a page may be what crashes it.
+    tries: u32,
+    /// When it was written (Unix time).
+    time: i64,
+    windows: Vec<SavedWindow>,
+}
+
+const MAX_TRIES: u32 = 2;
+/// A start that lasts this long was not stopped by one of its pages.
+const LASTED: Duration = Duration::from_secs(60);
+const DELAY: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct State {
+    /// What is in the file (None: not started, nothing is written).
+    file: RefCell<Option<File>>,
+    /// The session before, until it was opened again.
+    previous: RefCell<Vec<SavedWindow>>,
+    previous_time: Cell<i64>,
+    crashed: Cell<bool>,
+    pending: Cell<bool>,
+    /// Surf is closing: the windows that go now are the ones to keep.
+    frozen: Cell<bool>,
+    restored: RefCell<Vec<Box<dyn Fn()>>>,
+}
+
+thread_local! {
+    static STATE: State = State::default();
+}
+
+fn path() -> PathBuf {
+    glib::user_data_dir().join("surf-browser").join("session.json")
+}
+
+fn read(path: &Path) -> File {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(File { clean: true, ..File::default() })
+}
+
+fn write(path: &Path, file: &File) {
+    let new = path.with_extension("json.new");
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&new, serde_json::to_vec(file).expect("JSON values")))
+        .and_then(|()| std::fs::rename(&new, path));
+    if let Err(e) = written {
+        log::warn!("session: cannot write {}: {e}", path.display());
+    }
+}
+
+/// Changes the file, if that changes anything.
+fn update(f: impl FnOnce(&mut File)) {
+    STATE.with(|s| {
+        let mut file = s.file.borrow_mut();
+        let Some(file) = file.as_mut() else { return };
+        let before = file.clone();
+        f(file);
+        if *file != before {
+            file.time = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+            write(&path(), file);
+        }
+    });
+}
+
+/// Whether the user wants the last tabs at every start.
+fn wanted() -> bool {
+    Prefs::load().get("startup").as_str() == Some("last-tabs")
+}
+
+/// At the start: reads the last session and opens its windows when they are
+/// wanted (`restart`: Surf restarted itself, they always are). Returns
+/// whether it opened any.
+pub fn start(restart: bool) -> bool {
+    let file = read(&path());
+    let crashed = !file.clean && !file.windows.is_empty();
+    let open = !file.windows.is_empty() && (restart || wanted() && !(crashed && file.tries >= MAX_TRIES));
+    log::info!(
+        "session: {} windows from the last time{}",
+        file.windows.len(),
+        if crashed { ", which did not close properly" } else { "" }
+    );
+    STATE.with(|s| {
+        s.previous.replace(file.windows.clone());
+        s.previous_time.set(file.time);
+        s.crashed.set(crashed && !open);
+        s.file.replace(Some(file));
+    });
+    update(|f| {
+        f.clean = false;
+        f.tries = if crashed && open { f.tries + 1 } else { 0 };
+    });
+    glib::timeout_add_local_once(LASTED, || update(|f| f.tries = 0));
+    if open {
+        return restore();
+    }
+    STATE.with(|s| window::remember_windows(&s.previous.borrow(), s.previous_time.get()));
+    false
+}
+
+/// The last session ended in a crash, and its tabs are not open again yet.
+pub(crate) fn crashed() -> bool {
+    STATE.with(|s| s.crashed.get())
+}
+
+/// Opens the windows of the last session; whether there were any.
+pub(crate) fn restore() -> bool {
+    let (windows, time) = STATE.with(|s| {
+        s.crashed.set(false);
+        (s.previous.take(), s.previous_time.get())
+    });
+    window::forget_windows(&windows, time);
+    let opened = window::open_windows(&windows);
+    log::info!("session: opened {opened} windows again");
+    tell();
+    opened > 0
+}
+
+fn tell() {
+    let listeners = STATE.with(|s| s.restored.take());
+    for f in listeners {
+        f();
+    }
+}
+
+/// `window` was opened again by itself (Ctrl+Shift+T). Once all of the last
+/// session's are, there is nothing left to offer.
+pub(crate) fn reopened(window: &SavedWindow) {
+    let done = STATE.with(|s| {
+        let mut previous = s.previous.borrow_mut();
+        previous.retain(|w| w != window);
+        previous.is_empty() && s.crashed.replace(false)
+    });
+    if done {
+        tell();
+    }
+}
+
+/// `f` runs once the tabs of a crashed session are open again.
+pub(crate) fn connect_restored(f: impl Fn() + 'static) {
+    STATE.with(|s| s.restored.borrow_mut().push(Box::new(f)));
+}
+
+/// Something about the tabs changed: saved in a moment.
+pub(crate) fn changed() {
+    if STATE.with(|s| s.frozen.get() || s.pending.replace(true)) {
+        return;
+    }
+    glib::timeout_add_local_once(DELAY, || {
+        STATE.with(|s| s.pending.set(false));
+        save();
+    });
+}
+
+/// Saves the open windows now. The last one that closes stays: it is what
+/// was open when Surf closed.
+pub(crate) fn save() {
+    if STATE.with(|s| s.frozen.get()) {
+        return;
+    }
+    let windows = window::saved_windows();
+    if !windows.is_empty() {
+        update(|f| f.windows = windows);
+    }
+}
+
+/// Surf closes all its windows: they are the session, however long each
+/// takes.
+pub fn freeze() {
+    save();
+    STATE.with(|s| s.frozen.set(true));
+}
+
+/// Surf closed properly.
+pub fn finish() {
+    update(|f| f.clean = true);
+}
+
+/// The history is cleared: so are the tabs of the session before, unless
+/// they are open.
+pub(crate) fn forget(since: i64) {
+    window::forget_closed(since);
+    if STATE.with(|s| s.previous_time.get() < since) {
+        return;
+    }
+    STATE.with(|s| {
+        s.previous.take();
+        s.crashed.set(false);
+    });
+    tell();
+    update(|f| f.windows = window::saved_windows());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_and_reads() {
+        let dir = std::env::temp_dir().join(format!("surf-session-{}", std::process::id()));
+        let path = dir.join("session.json");
+        // no file: nothing to offer, and no crash
+        assert_eq!(read(&path), File { clean: true, ..File::default() });
+        let tab = SavedTab { url: "https://a.example/".into(), title: "A".into(), pinned: true, group: Some(2) };
+        let window = SavedWindow { tabs: vec![tab], width: 900, ..SavedWindow::default() };
+        let file = File { clean: false, tries: 1, time: 5, windows: vec![window] };
+        write(&path, &file);
+        assert_eq!(read(&path), file);
+        // a damaged file
+        std::fs::write(&path, b"{\"windows\": [").unwrap();
+        assert!(read(&path).windows.is_empty());
+        // one of a later version, with more in it
+        std::fs::write(&path, br#"{"new": 1, "clean": false, "windows": [{"tabs": [{"url": "x", "more": 2}]}]}"#)
+            .unwrap();
+        assert_eq!(read(&path).windows[0].tabs[0].url, "x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

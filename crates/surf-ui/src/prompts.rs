@@ -4,6 +4,9 @@
 //!   before a page with unsaved changes unloads) as dialogs over the tab,
 //!   headed "example.com says". A background tab's dialog waits until the
 //!   tab is in front.
+//! - A server's question for a name and password (HTTP authentication), as
+//!   a dialog with the saved one filled in.
+//! - A page that doesn't answer: wait, or stop it.
 //! - Permission requests as a popover from the address bar: "example.com
 //!   wants to: Use your camera", Block or Allow; closing it is "not now".
 //!   One at a time, when the asking tab is in front.
@@ -19,7 +22,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use surf_engine::{JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, WebView};
+use surf_engine::{
+    HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, SignInRequest, WebView,
+};
 
 use crate::db;
 
@@ -33,6 +38,21 @@ pub fn install() {
         PromptEvent::JsDialogReset => {
             if let Some(view) = view {
                 close_js_dialog(&view);
+            }
+        }
+        // dropped without a tab: cancelled
+        PromptEvent::SignIn(request) => {
+            if let Some(view) = view {
+                sign_in(&view, request);
+            }
+        }
+        PromptEvent::Hung(page) => match view {
+            Some(view) => hung(&view, page),
+            None => page.wait(),
+        },
+        PromptEvent::Responsive => {
+            if let Some(view) = view {
+                answers_again(&view);
             }
         }
         PromptEvent::Permission(request) => match view {
@@ -160,6 +180,190 @@ fn close_js_dialog(view: &WebView) {
     for (_, alert, pending) in open {
         // dropped unanswered: CEF has let go of it
         pending.borrow_mut().take();
+        alert.force_close();
+    }
+}
+
+// ---- HTTP authentication ----
+
+/// A sign-in dialog of a page and the requests it answers.
+struct SignIn {
+    view: glib::WeakRef<WebView>,
+    origin: String,
+    realm: String,
+    waiting: Rc<RefCell<Vec<SignInRequest>>>,
+}
+
+thread_local! {
+    static SIGN_INS: RefCell<Vec<SignIn>> = const { RefCell::new(Vec::new()) };
+}
+
+fn sign_in(view: &WebView, request: SignInRequest) {
+    // a page's parts ask for the same at once: one dialog for all
+    let same = SIGN_INS.with_borrow(|l| {
+        l.iter()
+            .find(|s| s.view.upgrade().as_ref() == Some(view) && s.origin == request.origin && s.realm == request.realm)
+            .map(|s| s.waiting.clone())
+    });
+    if let Some(waiting) = same {
+        waiting.borrow_mut().push(request);
+        return;
+    }
+    let (origin, realm, proxy) = (request.origin.clone(), request.realm.clone(), request.proxy);
+    let again = crate::passwords::refused(view, &origin);
+    let waiting = Rc::new(RefCell::new(vec![request]));
+    SIGN_INS.with_borrow_mut(|l| {
+        l.push(SignIn { view: view.downgrade(), origin: origin.clone(), realm, waiting: waiting.clone() });
+    });
+    let weak = view.downgrade();
+    // (never shown: `waiting` goes with the closure, which cancels them)
+    when_shown(view, move || {
+        if let Some(view) = weak.upgrade() {
+            present_sign_in(&view, origin, proxy, again, waiting);
+        }
+    });
+}
+
+fn present_sign_in(view: &WebView, origin: String, proxy: bool, again: bool, waiting: Rc<RefCell<Vec<SignInRequest>>>) {
+    let name = origin.split_once("://").map_or(origin.as_str(), |(_, h)| h);
+    let mut body = if proxy {
+        format!("The proxy {name} asks for a user name and password.")
+    } else {
+        format!("{origin} asks for a user name and password.")
+    };
+    if !proxy && origin.starts_with("http://") {
+        body.push_str(" The connection is not secure: others on the network can see what you enter.");
+    }
+    if again {
+        body = format!("The user name or password was not right. {body}");
+    }
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let user = adw::EntryRow::builder().title("User Name").activates_default(true).build();
+    let password = adw::PasswordEntryRow::builder().title("Password").activates_default(true).build();
+    list.append(&user);
+    list.append(&password);
+    let alert = adw::AlertDialog::builder()
+        .heading(format!("Sign In to {name}"))
+        .body(&body)
+        .body_use_markup(false)
+        .extra_child(&list)
+        .build();
+    alert.add_responses(&[("cancel", "Cancel"), ("ok", "Sign In")]);
+    alert.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    alert.set_default_response(Some("ok"));
+    alert.set_close_response("cancel");
+    if !proxy && !view.is_tor() {
+        let (u, p) = (user.downgrade(), password.downgrade());
+        crate::passwords::saved_for(&origin, move |name, secret| {
+            if let (Some(u), Some(p)) = (u.upgrade(), p.upgrade())
+                && u.text().is_empty()
+                && p.text().is_empty()
+            {
+                u.set_text(name);
+                p.set_text(secret);
+            }
+        });
+    }
+    let handlers: Rc<RefCell<Vec<glib::SignalHandlerId>>> = Rc::default();
+    let ids = handlers.clone();
+    let v = view.downgrade();
+    let all = waiting.clone();
+    let finish = Rc::new(RefCell::new(Some(move |answer: Option<(String, String)>| {
+        SIGN_INS.with_borrow_mut(|l| l.retain(|s| !Rc::ptr_eq(&s.waiting, &all)));
+        let view = v.upgrade();
+        if let Some(view) = &view {
+            for id in ids.take() {
+                view.disconnect(id);
+            }
+        }
+        // dropped, they are cancelled
+        let requests = all.take();
+        let Some((name, secret)) = answer else { return };
+        if let Some(view) = view.filter(|v| !proxy && !v.is_private()) {
+            crate::passwords::answered(&view, &origin, &name, &secret);
+        }
+        for request in requests {
+            request.answer(&name, &secret);
+        }
+    })));
+    let (f, u, p) = (finish.clone(), user.clone(), password.clone());
+    alert.connect_response(None, move |_, response| {
+        if let Some(finish) = f.take() {
+            finish((response == "ok").then(|| (u.text().to_string(), p.text().to_string())));
+        }
+    });
+    // the page went elsewhere or away: nothing waits for an answer
+    let a = alert.downgrade();
+    let close = move || {
+        // (not from inside the signal that finish() disconnects)
+        let (a, finish) = (a.clone(), finish.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(finish) = finish.take() {
+                finish(None);
+                if let Some(a) = a.upgrade() {
+                    a.force_close();
+                }
+            }
+        });
+    };
+    let c = close.clone();
+    handlers.borrow_mut().extend([view.connect_uri_notify(move |_| c()), view.connect_closed(move |_| close())]);
+    alert.present(Some(view));
+    user.grab_focus();
+}
+
+// ---- pages that don't answer ----
+
+type HungDialog = (glib::WeakRef<WebView>, adw::AlertDialog, Rc<RefCell<Option<HungPage>>>);
+
+thread_local! {
+    static HUNG: RefCell<Vec<HungDialog>> = const { RefCell::new(Vec::new()) };
+}
+
+fn hung(view: &WebView, page: HungPage) {
+    answers_again(view);
+    let title = view.title();
+    let name = if title.is_empty() { site_name(&view.uri()) } else { title.to_string() };
+    let alert = adw::AlertDialog::new(
+        Some("Page Not Responding"),
+        Some(&format!(
+            "“{name}” does not react. You can wait for it, or stop it; what you entered there is then lost."
+        )),
+    );
+    alert.set_body_use_markup(false);
+    alert.add_responses(&[("wait", "Wait"), ("stop", "Stop Page")]);
+    alert.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("wait"));
+    alert.set_close_response("wait");
+    let page = Rc::new(RefCell::new(Some(page)));
+    HUNG.with_borrow_mut(|l| l.push((view.downgrade(), alert.clone(), page.clone())));
+    alert.connect_response(None, move |a, response| {
+        HUNG.with_borrow_mut(|l| l.retain(|(_, d, _)| d != a));
+        let Some(page) = page.take() else { return };
+        if response == "stop" {
+            page.stop();
+        } else {
+            page.wait();
+        }
+    });
+    let weak = view.downgrade();
+    when_shown(view, move || {
+        // (it may have come back before its tab was shown)
+        let open = HUNG.with_borrow(|l| l.iter().any(|(_, d, _)| *d == alert));
+        if let (true, Some(view)) = (open, weak.upgrade()) {
+            alert.present(Some(&view));
+        }
+    });
+}
+
+fn answers_again(view: &WebView) {
+    let open: Vec<HungDialog> = HUNG.with_borrow_mut(|l| {
+        let (mine, rest) = l.drain(..).partition(|(v, ..)| v.upgrade().as_ref() == Some(view));
+        *l = rest;
+        mine
+    });
+    for (_, alert, page) in open {
+        page.take();
         alert.force_close();
     }
 }
