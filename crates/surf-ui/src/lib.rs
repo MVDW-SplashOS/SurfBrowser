@@ -45,6 +45,7 @@ pub mod translate;
 pub mod ui;
 pub mod update;
 pub mod web_apps;
+pub mod webauthn;
 pub mod widevine;
 mod window;
 

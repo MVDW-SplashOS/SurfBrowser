@@ -93,6 +93,7 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
     match message.get("type").and_then(|t| t.as_str()) {
         Some("text_input") => return crate::ime::on_text_input(&message),
         Some("cast_devices" | "cast_gone") => return crate::cast::on_message(&message),
+        Some("webauthn" | "webauthn_gone") => return crate::webauthn::on_message(&message),
         Some("data_cleared") => return crate::clear::on_cleared(&message),
         _ => {}
     }

@@ -87,6 +87,17 @@ into a keyring once there is one. The code: `surf-engine/src/logins.rs`
 `SURF_KEYRING=none` tests the second case; the ignored test
 `keeps_in_the_keyring` wants a session with a keyring of its own.
 
+### Passkeys and security keys
+
+When a site asks for a passkey (to sign in, or to make one), Surf shows the
+steps: where the passkey is (a USB security key, or a phone or tablet),
+touching the key, its PIN, which account, and what went wrong. A phone or
+tablet scans the QR code shown and is reached over Bluetooth (Chromium's
+hybrid transport; not tested yet, as the test machine has no Bluetooth). Chromium does the
+work; with SplashOS's CEF it reports each step to Surf (`surf-engine/src/webauthn.rs`,
+`surf-ui/src/webauthn.rs`). Passkeys offered in a form field's suggestions
+(conditional mediation) are not shown: such sites also have a button.
+
 ### Translating pages
 
 A page in a language you do not read gets a translate button in the address
@@ -678,8 +689,9 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   context menus, shortcuts, permission requests and side panels don't work.
 - Casting sends what a page's cast button offers (YouTube, a video); not a
   whole tab or the screen. Tested with emulated TVs only.
-- No passkeys or security keys (WebAuthn has no dialog in CEF's pages yet),
-  and no Safe Browsing lists: phishing and malware sites are not flagged
+- Passkeys are not offered in a form field's suggestions (conditional
+  mediation); Google Password Manager's passkeys need Chrome's Google sign-in.
+- No Safe Browsing lists: phishing and malware sites are not flagged
   (content blocking catches some).
 - Protected video (Widevine): Chromium downloads the module into the
   profile itself (it may not be shipped), about a minute after the first
@@ -688,7 +700,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.14`, arguments in its notes). The
+  build with them (release `cef-158.0.7.15`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools (Surf's own) has Elements, Console and Network, not Chrome's

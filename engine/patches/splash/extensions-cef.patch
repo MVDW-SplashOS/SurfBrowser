@@ -750,7 +750,7 @@
  
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,156 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -791,6 +791,9 @@
 +namespace media_router {
 +class StartPresentationContext;
 +}
++
++class AuthenticatorRequestDialogViewController;
++struct AuthenticatorRequestDialogModel;
 +
 +namespace splash {
 +
@@ -835,6 +838,13 @@
 +// runtime.onStartup for an extension loaded at start-up, once there is a
 +// window (extensions ask for it).
 +void SendStartup(const std::string& extension_id);
++
++// A WebAuthn request (passkey, security key, phone) needs the user: Surf
++// shows its steps ("webauthn", again at each change, "webauthn_gone" at the
++// end) and answers "webauthn_action". Null: not one of Surf's pages.
++std::unique_ptr<AuthenticatorRequestDialogViewController> WebAuthnPrompt(
++    content::WebContents* contents,
++    AuthenticatorRequestDialogModel* model);
 +
 +// The page wants to show something on a TV (`context`, null: its default).
 +// Surf gets the devices ("cast_devices", again when they change) until it
@@ -899,7 +909,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,1847 @@
+@@ -0,0 +1,2088 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -994,6 +1004,9 @@
 +#include "extensions/common/mojom/manifest.mojom-shared.h"
 +#include "third_party/skia/include/core/SkColor.h"
 +#include "ui/gfx/image/image.h"
++#include "chrome/browser/ui/webauthn/authenticator_request_dialog_view_controller.h"
++#include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
++#include "device/fido/pin.h"
 +
 +namespace splash {
 +
@@ -1967,6 +1980,232 @@
 +  return true;
 +}
 +
++// Chrome's WebAuthn dialog in Surf: the model's step and choices go to
++// Surf as {"type":"webauthn","browser",...}; Surf's buttons come back as
++// {"type":"webauthn_action","browser","action",...}.
++class WebAuthnUi : public AuthenticatorRequestDialogViewController,
++                   public AuthenticatorRequestDialogModel::Observer {
++ public:
++  WebAuthnUi(int browser_id, AuthenticatorRequestDialogModel* model)
++      : browser_id_(browser_id), model_(model) {
++    model_->observers.AddObserver(this);
++    Prompts()[browser_id_] = this;
++    Post();
++  }
++  ~WebAuthnUi() override {
++    if (model_) {
++      model_->observers.RemoveObserver(this);
++    }
++    auto it = Prompts().find(browser_id_);
++    if (it != Prompts().end() && it->second == this) {
++      Prompts().erase(it);
++    }
++    base::DictValue message;
++    message.Set("type", "webauthn_gone");
++    message.Set("browser", browser_id_);
++    Send(message);
++  }
++
++  static std::map<int, WebAuthnUi*>& Prompts() {
++    static base::NoDestructor<std::map<int, WebAuthnUi*>> prompts;
++    return *prompts;
++  }
++
++  // "cancel", "retry", "confirm", "mechanism" (index), "account" (index),
++  // "pin" (pin), "bluetooth"
++  bool Act(const base::DictValue& m) {
++    if (!model_) {
++      return false;
++    }
++    const std::string* action = m.FindString("action");
++    if (!action) {
++      return false;
++    }
++    using Step = AuthenticatorRequestDialogModel::Step;
++    const size_t index =
++        static_cast<size_t>(std::max(0, m.FindInt("index").value_or(0)));
++    if (*action == "cancel") {
++      model_->OnCancelRequest();
++    } else if (*action == "retry") {
++      model_->StartOver();
++    } else if (*action == "bluetooth") {
++      model_->PowerOnBleAdapter();
++    } else if (*action == "confirm") {
++      switch (model_->step()) {
++        case Step::kSelectPriorityMechanism:
++          model_->OnUserConfirmedPriorityMechanism();
++          break;
++        case Step::kResidentCredentialConfirmation:
++          model_->OnResidentCredentialConfirmed();
++          break;
++        case Step::kOffTheRecordInterstitial:
++          model_->OnOffTheRecordInterstitialAccepted();
++          break;
++        default:
++          return false;
++      }
++    } else if (*action == "mechanism") {
++      if (index >= model_->mechanisms.size()) {
++        return false;
++      }
++      // (a copy: the callback may replace the list)
++      base::RepeatingClosure callback = model_->mechanisms[index].callback;
++      callback.Run();
++    } else if (*action == "account") {
++      if (index >= model_->creds.size()) {
++        return false;
++      }
++      if (model_->step() == Step::kPreSelectAccount) {
++        model_->OnAccountPreselectedIndex(index);
++      } else {
++        model_->OnAccountSelected(index);
++      }
++    } else if (*action == "pin") {
++      const std::string* pin = m.FindString("pin");
++      if (!pin) {
++        return false;
++      }
++      model_->OnHavePIN(base::UTF8ToUTF16(*pin));
++    } else {
++      return false;
++    }
++    return true;
++  }
++
++  // AuthenticatorRequestDialogModel::Observer:
++  void OnStepTransition() override { Post(); }
++  void OnSheetModelChanged() override { Post(); }
++  void OnModelDestroyed(AuthenticatorRequestDialogModel* model) override {
++    model_ = nullptr;
++  }
++
++ private:
++  static const char* MechanismKind(
++      const AuthenticatorRequestDialogModel::Mechanism& mechanism) {
++    using M = AuthenticatorRequestDialogModel::Mechanism;
++    if (std::holds_alternative<M::Credential>(mechanism.type)) {
++      return "passkey";
++    }
++    if (std::holds_alternative<M::Hybrid>(mechanism.type)) {
++      return "phone";
++    }
++    if (const auto* t = std::get_if<M::Transport>(&mechanism.type)) {
++      switch (t->value()) {
++        case AuthenticatorTransport::kUsbHumanInterfaceDevice:
++          return "usb";
++        case AuthenticatorTransport::kHybrid:
++          return "phone";
++        case AuthenticatorTransport::kInternal:
++          return "this-device";
++        default:
++          return "other";
++      }
++    }
++    if (std::holds_alternative<M::Password>(mechanism.type)) {
++      return "password";
++    }
++    return "other";
++  }
++
++  void Post() {
++    if (!model_) {
++      return;
++    }
++    using Step = AuthenticatorRequestDialogModel::Step;
++    std::ostringstream step;
++    step << model_->step();
++    base::DictValue message;
++    message.Set("type", "webauthn");
++    message.Set("browser", browser_id_);
++    // "kUsbInsertAndActivate" -> "UsbInsertAndActivate"
++    std::string name = step.str();
++    if (name.size() > 1 && name[0] == 'k') {
++      name = name.substr(1);
++    }
++    message.Set("step", name);
++    message.Set("create",
++                model_->request_type == device::FidoRequestType::kMakeCredential);
++    message.Set("site", model_->relying_party_id);
++    message.Set("private", model_->is_off_the_record);
++    base::ListValue mechanisms;
++    for (const auto& mechanism : model_->mechanisms) {
++      base::DictValue value;
++      value.Set("name", mechanism.display_name.empty() ? mechanism.name
++                                                       : mechanism.display_name);
++      value.Set("description", mechanism.description);
++      value.Set("kind", MechanismKind(mechanism));
++      mechanisms.Append(std::move(value));
++    }
++    message.Set("mechanisms", std::move(mechanisms));
++    if (model_->priority_mechanism_index) {
++      message.Set("priority",
++                  static_cast<int>(*model_->priority_mechanism_index));
++    }
++    base::ListValue accounts;
++    for (const auto& cred : model_->creds) {
++      base::DictValue value;
++      value.Set("name", cred.user.name.value_or(""));
++      value.Set("display_name", cred.user.display_name.value_or(""));
++      if (cred.provider_name) {
++        value.Set("provider", *cred.provider_name);
++      }
++      accounts.Append(std::move(value));
++    }
++    message.Set("accounts", std::move(accounts));
++    if (model_->step() == Step::kClientPinEntry ||
++        model_->step() == Step::kClientPinSetup ||
++        model_->step() == Step::kClientPinChange) {
++      base::DictValue pin;
++      pin.Set("min", static_cast<int>(model_->min_pin_length));
++      if (model_->pin_attempts) {
++        pin.Set("attempts", *model_->pin_attempts);
++      }
++      using E = device::pin::PINEntryError;
++      const char* error = nullptr;
++      switch (model_->pin_error) {
++        case E::kNoError:
++          break;
++        case E::kInvalidCharacters:
++          error = "invalid";
++          break;
++        case E::kSameAsCurrentPIN:
++          error = "same";
++          break;
++        case E::kTooShort:
++          error = "short";
++          break;
++        case E::kWrongPIN:
++          error = "wrong";
++          break;
++        case E::kInternalUvLocked:
++          error = "locked";
++          break;
++      }
++      if (error) {
++        pin.Set("error", error);
++      }
++      message.Set("pin", std::move(pin));
++    }
++    if (model_->uv_attempts) {
++      message.Set("uv_attempts", *model_->uv_attempts);
++    }
++    if (model_->cable_qr_string) {
++      message.Set("qr", *model_->cable_qr_string);
++    }
++    message.Set("can_retry", model_->offer_try_again_in_ui);
++    Send(message);
++  }
++
++  const int browser_id_;
++  raw_ptr<AuthenticatorRequestDialogModel> model_;
++};
++
++bool WebAuthnAction(const base::DictValue& m) {
++  auto& prompts = WebAuthnUi::Prompts();
++  auto it = prompts.find(m.FindInt("browser").value_or(0));
++  return it != prompts.end() && it->second->Act(m);
++}
++
 +// {"type":"extension_options","extension"}: what the user can allow it, and
 +// what it is allowed.
 +base::DictValue ExtensionOptions(const base::DictValue& m) {
@@ -2554,6 +2793,16 @@
 +  return true;
 +}
 +
++std::unique_ptr<AuthenticatorRequestDialogViewController> WebAuthnPrompt(
++    content::WebContents* contents,
++    AuthenticatorRequestDialogModel* model) {
++  const int browser_id = BrowserIdOf(contents);
++  if (!g_handler || !browser_id) {
++    return nullptr;
++  }
++  return std::make_unique<WebAuthnUi>(browser_id, model);
++}
++
 +int BrowserIdOf(const content::WebContents* contents) {
 +  if (!contents) {
 +    return 0;
@@ -2674,6 +2923,8 @@
 +  } else if (*type == "cast_start" || *type == "cast_stop" ||
 +             *type == "cast_close") {
 +    return splash::Cast(*type, *m);
++  } else if (*type == "webauthn_action") {
++    return splash::WebAuthnAction(*m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
 +  } else if (*type == "set_shortcut") {

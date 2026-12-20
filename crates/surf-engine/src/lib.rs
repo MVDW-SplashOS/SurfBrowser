@@ -58,6 +58,7 @@ mod tor;
 mod translate;
 mod video_area;
 mod web_app;
+mod webauthn;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
@@ -98,4 +99,5 @@ pub use tor::{
 };
 pub use translate::{TranslationEvent, TranslationModel, set_translation_handler, unpack};
 pub use web_app::WebAppInfo;
+pub use webauthn::{WebAuthnAccount, WebAuthnChoice, WebAuthnPin, WebAuthnStep, set_webauthn_handler};
 pub use webview::{HoldOpen, PAGE_CRASHED, PAGE_OUT_OF_MEMORY, WebView, connect_gpu_frames_failed};
