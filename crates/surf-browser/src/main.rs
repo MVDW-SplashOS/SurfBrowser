@@ -27,6 +27,18 @@ use gtk::{gio, glib};
 use surf_ui::prefs::Prefs;
 use surf_ui::{APP_ID, BrowserWindow, Session, address};
 
+/// As whom Chromium shows extensions' notifications and playing media: the
+/// name, and the desktop file desktops take the icon from. From an AppImage
+/// that is the one something made for it (AppImageLauncher renames ours).
+fn name_app() {
+    let desktop = surf_ui::appimage::desktop_id_if_any().unwrap_or_else(|| format!("{APP_ID}.desktop"));
+    // SAFETY: no other thread runs yet (only the subprocess check came before)
+    unsafe {
+        std::env::set_var("CEF_APP_NAME", "Surf");
+        std::env::set_var("CHROME_DESKTOP", desktop);
+    }
+}
+
 /// Chromium's audio process gives PulseAudio (PipeWire) no name, so the
 /// system's volume mixer showed "Chromium". PULSE_PROP is read by every
 /// PulseAudio client: the audio process, a child of this one, inherits it.
@@ -37,11 +49,6 @@ fn name_audio_stream() {
     let props = "application.name=Surf application.id=com.splashos.Surf application.icon_name=com.splashos.Surf";
     // SAFETY: no other thread runs yet (only the subprocess check came before)
     unsafe { std::env::set_var("PULSE_PROP", props) };
-    // as whom Chromium shows extensions' notifications (SAFETY: as above)
-    unsafe {
-        std::env::set_var("CEF_APP_NAME", "Surf");
-        std::env::set_var("CHROME_DESKTOP", format!("{APP_ID}.desktop"));
-    }
 }
 
 fn main() -> ExitCode {
@@ -50,6 +57,7 @@ fn main() -> ExitCode {
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
     name_audio_stream();
+    name_app();
     // SplashBrowser's profile becomes Surf's (before anything opens it)
     if let Err(e) = migrate::from_splash() {
         eprintln!("surf-browser: {e}");
