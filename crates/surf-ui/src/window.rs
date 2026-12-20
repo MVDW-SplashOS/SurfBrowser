@@ -440,6 +440,8 @@ impl BrowserWindow {
         popup_title.bind_property("visible", &popup_handle, "visible").sync_create().build();
         strip.append(&popup_handle);
         let scroll_buttons = tab_scroll_buttons(&tab_bar);
+        // right above the back button (both centered 23 px from the edge)
+        scroll_buttons[0].set_margin_start(6);
         strip.append(&scroll_buttons[0]);
         strip.append(&tab_bar);
         strip.append(&scroll_buttons[1]);
