@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use adw::prelude::*;
@@ -27,7 +27,7 @@ const DOWNLOADS: &str = "https://github.com/MVDW-SplashOS/SurfBrowser/releases/d
 const NAME: &str = "Surf-x86_64.AppImage";
 /// The first check after a start, and the time between them.
 const FIRST: u32 = 30;
-const EVERY: u32 = 12 * 3600;
+const EVERY: u32 = 10 * 60;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Image {
@@ -58,6 +58,9 @@ enum State {
 
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State::Nothing) };
+    /// The checksum of one that could not be installed: not downloaded
+    /// again and again by itself.
+    static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -113,17 +116,41 @@ fn agent(whole: u64) -> ureq::Agent {
 
 /// A newer AppImage than `image`, if there is one.
 fn look(image: &Path) -> Result<Option<Image>, String> {
-    let text = agent(60).get(RELEASES).call().map_err(|e| e.to_string())?;
-    let mut body = Vec::new();
-    text.into_reader().take(32 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
-    let releases: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-    let Some(new) = newest(&releases) else { return Ok(None) };
+    let Some(new) = published()? else { return Ok(None) };
     let written = std::fs::metadata(image).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
     let written = written.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    if new.time <= written || sha256(image).map_err(|e| e.to_string())? == new.sha256 {
+    if new.time <= written {
         return Ok(None);
     }
-    Ok(Some(new))
+    // (read the 200 MB once, not at every check)
+    static OWN: Mutex<Option<(i64, String)>> = Mutex::new(None);
+    let mut own = OWN.lock().map_err(|e| e.to_string())?;
+    if own.as_ref().is_none_or(|(at, _)| *at != written) {
+        *own = Some((written, sha256(image).map_err(|e| e.to_string())?));
+    }
+    Ok(own.as_ref().is_some_and(|(_, sum)| *sum != new.sha256).then_some(new))
+}
+
+/// The AppImage GitHub has now. An unchanged list is not sent again, nor
+/// counted in the 60 questions an hour GitHub answers an address.
+fn published() -> Result<Option<Image>, String> {
+    static LAST: Mutex<Option<(String, Option<Image>)>> = Mutex::new(None);
+    let mut last = LAST.lock().map_err(|e| e.to_string())?;
+    let mut request = agent(60).get(RELEASES);
+    if let Some((tag, _)) = last.as_ref() {
+        request = request.set("If-None-Match", tag);
+    }
+    let response = request.call().map_err(|e| e.to_string())?;
+    if response.status() == 304 {
+        return Ok(last.as_ref().and_then(|(_, image)| image.clone()));
+    }
+    let tag = response.header("ETag").map(str::to_string);
+    let mut body = Vec::new();
+    response.into_reader().take(32 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    let releases: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let image = newest(&releases);
+    *last = tag.map(|tag| (tag, image.clone()));
+    Ok(image)
 }
 
 /// Downloads `new` over `image`; `done` counts the bytes. Every build
@@ -188,12 +215,19 @@ fn check(wanted: &Rc<impl Fn() -> Wanted + 'static>) {
     glib::spawn_future_local(async move {
         match gio::spawn_blocking(move || look(&image)).await {
             Ok(Ok(Some(new))) => {
+                let found = State::Found(new.clone());
+                if STATE.with_borrow(|s| *s == found) {
+                    return;
+                }
                 log::info!("update: a new AppImage, {}", new.sha256);
-                if wanted() == Wanted::Install { fetch(new) } else { set(State::Found(new)) }
+                let refused = REFUSED.with_borrow(|r| r.as_ref() == Some(&new.sha256));
+                if wanted() == Wanted::Install && !refused { fetch(new) } else { set(found) }
             }
             Ok(Ok(None)) => {
-                log::info!("update: this AppImage is the newest");
-                set(State::Nothing);
+                log::debug!("update: this AppImage is the newest");
+                if STATE.with_borrow(|s| *s != State::Nothing) {
+                    set(State::Nothing);
+                }
             }
             Ok(Err(e)) => log::warn!("update: cannot look for a new AppImage: {e}"),
             Err(_) => log::warn!("update: the check stopped"),
@@ -206,6 +240,7 @@ fn fetch(new: Image) {
     set(State::Downloading(0));
     let done = Arc::new(AtomicU64::new(0));
     let (count, size) = (done.clone(), new.size.max(1));
+    let sum = new.sha256.clone();
     glib::timeout_add_local(Duration::from_millis(500), move || {
         if !STATE.with_borrow(|s| matches!(s, State::Downloading(_))) {
             return glib::ControlFlow::Break;
@@ -225,6 +260,7 @@ fn fetch(new: Image) {
             }
             Err(e) => {
                 log::warn!("update: {e}");
+                REFUSED.set(Some(sum));
                 State::Failed(e)
             }
         });
@@ -269,6 +305,23 @@ pub fn banner() -> adw::Banner {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Asks GitHub.
+    #[test]
+    #[ignore]
+    fn an_unchanged_list_is_kept() {
+        let first = published().unwrap().unwrap();
+        assert!(first.url.ends_with(NAME));
+        assert_eq!(published().unwrap(), Some(first));
+        let tag = ureq::get(RELEASES).call().unwrap().header("ETag").unwrap().to_string();
+        assert_eq!(ureq::get(RELEASES).set("If-None-Match", &tag).call().unwrap().status(), 304);
+        // an old file that is not the newest
+        let old = std::env::temp_dir().join(format!("surf-old-{}", std::process::id()));
+        let file = std::fs::File::create(&old).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        assert!(look(&old).unwrap().is_some() && look(&old).unwrap().is_some());
+        std::fs::remove_file(&old).unwrap();
+    }
 
     fn asset(name: &str, tag: &str, at: &str) -> Value {
         json!({"name": name, "state": "uploaded", "size": 5, "updated_at": at, "digest": "sha256:AB",

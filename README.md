@@ -145,7 +145,7 @@ there, and Tor windows never cast.
 
 ### Updates of the AppImage
 
-The AppImage looks twice a day for a newer one in this repository's release and
+The AppImage looks every ten minutes for a newer one in this repository's release and
 says so in a bar; "Install" downloads it, checks its checksum, replaces the
 file in place and offers a restart (`surf-ui/src/update.rs`). Settings can
 make it install by itself or never look. Packages are left to the
