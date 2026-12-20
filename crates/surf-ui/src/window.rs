@@ -651,6 +651,74 @@ fn strip_button(icon: &str, tip: &str) -> gtk::Button {
     b
 }
 
+/// Scrolls the tabs smoothly.
+#[derive(Clone)]
+struct TabScroll {
+    scrolled: glib::WeakRef<gtk::ScrolledWindow>,
+    adjustment: gtk::Adjustment,
+    running: Rc<RefCell<Option<adw::TimedAnimation>>>,
+}
+
+impl TabScroll {
+    fn new(scrolled: &gtk::ScrolledWindow) -> Self {
+        Self { scrolled: scrolled.downgrade(), adjustment: scrolled.hadjustment(), running: Rc::default() }
+    }
+
+    fn clamped(&self, value: f64) -> f64 {
+        let a = &self.adjustment;
+        value.clamp(a.lower(), (a.upper() - a.page_size()).max(a.lower()))
+    }
+
+    /// Further by `distance`; what is asked while it still scrolls adds up.
+    fn by(&self, distance: f64) {
+        let Some(scrolled) = self.scrolled.upgrade() else { return };
+        let from = match self.running.take() {
+            Some(old) if old.state() == adw::AnimationState::Playing => {
+                let to = old.value_to();
+                old.pause();
+                to
+            }
+            _ => self.adjustment.value(),
+        };
+        let a = self.adjustment.clone();
+        let target = adw::CallbackAnimationTarget::new(move |v| a.set_value(v));
+        let to = self.clamped(from + distance);
+        let animation = adw::TimedAnimation::new(&scrolled, self.adjustment.value(), to, 250, target);
+        animation.set_easing(adw::Easing::EaseOutCubic);
+        animation.play();
+        self.running.replace(Some(animation));
+    }
+
+    /// The distance of one notch of a mouse wheel, as on the tabs themselves.
+    fn notch(&self) -> f64 {
+        let page = self.adjustment.page_size();
+        page.powf(2.0 / 3.0).min(page / 2.0)
+    }
+}
+
+/// Tells a tab that the pointer is on it, or gone: it shows its close button
+/// by its own motion controller, not by the PRELIGHT state.
+fn point_at(tab: &gtk::Widget, on: bool) {
+    if on {
+        tab.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+    } else {
+        tab.unset_state_flags(gtk::StateFlags::PRELIGHT);
+    }
+    if tab.type_().name() != "AdwTab" {
+        return;
+    }
+    let controllers = tab.observe_controllers();
+    for motion in
+        controllers.iter::<glib::Object>().flatten().filter_map(|c| c.downcast::<gtk::EventControllerMotion>().ok())
+    {
+        if on {
+            motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
+        } else {
+            motion.emit_by_name::<()>("leave", &[]);
+        }
+    }
+}
+
 /// `<` and `>` for a tab bar with more tabs than fit: each scrolls most of
 /// what is in view further, and is dimmed at its end. They are at either
 /// side of the tabs, and gone (the first tab gets the corner) when all fit.
@@ -687,29 +755,10 @@ fn tab_scroll_buttons(tab_bar: &adw::TabBar) -> [gtk::Button; 2] {
         glib::idle_add_local_once(move || update(&a));
     });
 
-    let running: Rc<RefCell<Option<adw::TimedAnimation>>> = Rc::default();
+    let scroll = TabScroll::new(&scrolled);
     for (button, direction) in buttons.iter().zip([-1.0, 1.0]) {
-        let (adjustment, scrolled, running) = (adjustment.clone(), scrolled.downgrade(), running.clone());
-        button.connect_clicked(move |_| {
-            let Some(scrolled) = scrolled.upgrade() else { return };
-            // clicks while it still scrolls add up
-            let from = match running.take() {
-                Some(old) if old.state() == adw::AnimationState::Playing => {
-                    let to = old.value_to();
-                    old.pause();
-                    to
-                }
-                _ => adjustment.value(),
-            };
-            let to = (from + direction * adjustment.page_size() * 0.75)
-                .clamp(adjustment.lower(), (adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
-            let a = adjustment.clone();
-            let target = adw::CallbackAnimationTarget::new(move |v| a.set_value(v));
-            let animation = adw::TimedAnimation::new(&scrolled, adjustment.value(), to, 250, target);
-            animation.set_easing(adw::Easing::EaseOutCubic);
-            animation.play();
-            running.replace(Some(animation));
-        });
+        let scroll = scroll.clone();
+        button.connect_clicked(move |_| scroll.by(direction * scroll.adjustment.page_size() * 0.75));
     }
     buttons
 }
@@ -2018,76 +2067,132 @@ impl Inner {
     /// screen's top edge or corner lands there. Hovering there lights the tab and shows its
     /// card; a click picks it. The tabs look as before.
     fn connect_edge_clicks(self: &Rc<Self>, card: HoverCard) {
-        let gesture = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let gesture = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
         gesture.connect_pressed(move |g, n, x, y| {
             let Some(this) = this.upgrade() else { return };
-            if n != 1 {
+            let button = g.current_button();
+            if n != 1 || !matches!(button, gtk::gdk::BUTTON_PRIMARY | gtk::gdk::BUTTON_MIDDLE) {
                 return;
             }
             match this.edge_target(x, y) {
                 Some(Edge::Tab(_, page)) => {
                     g.set_state(gtk::EventSequenceState::Claimed);
-                    this.tab_view.set_selected_page(&page);
+                    if button == gtk::gdk::BUTTON_MIDDLE {
+                        this.tab_view.close_page(&page);
+                    } else {
+                        this.tab_view.set_selected_page(&page);
+                    }
                 }
-                Some(Edge::Button(button)) => {
+                Some(Edge::Button(b)) if button == gtk::gdk::BUTTON_PRIMARY => {
                     g.set_state(gtk::EventSequenceState::Claimed);
-                    button.emit_clicked();
+                    b.emit_clicked();
                 }
-                None => {}
+                _ => {}
             }
         });
         self.window.add_controller(gesture);
 
-        // the widget lit from the free space above it
+        // where the pointer is, and the widget lit from the free space above it
+        let pointer: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
         let lit: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
-        let motion = gtk::EventControllerMotion::new();
-        let this = Rc::downgrade(self);
-        let (l, c) = (lit.clone(), card.clone());
-        motion.connect_motion(move |_, x, y| {
-            let Some(this) = this.upgrade() else { return };
-            let window = this.window.upcast_ref::<gtk::Widget>();
-            let edge = this.edge_target(x, y);
-            let target = match &edge {
-                Some(Edge::Tab(tab, _)) => Some(tab.clone()),
-                Some(Edge::Button(button)) => Some(button.clone().upcast()),
-                None => None,
-            };
-            if *l.borrow() != target {
-                if let Some(old) = l.take() {
-                    // unless the pointer went onto it: GTK lights it then
-                    let on_it =
-                        window.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| w == old || w.is_ancestor(&old));
-                    if !on_it {
-                        old.unset_state_flags(gtk::StateFlags::PRELIGHT);
+        let update = {
+            let (this, pointer) = (Rc::downgrade(self), pointer.clone());
+            move || {
+                let Some(this) = this.upgrade() else { return };
+                let window = this.window.upcast_ref::<gtk::Widget>();
+                let Some((x, y)) = pointer.get() else {
+                    if let Some(old) = lit.take() {
+                        point_at(&old, false);
                     }
+                    card.hide();
+                    return;
+                };
+                let edge = this.edge_target(x, y);
+                let target = match &edge {
+                    Some(Edge::Tab(tab, _)) => Some(tab.clone()),
+                    Some(Edge::Button(button)) => Some(button.clone().upcast()),
+                    None => None,
+                };
+                if *lit.borrow() != target {
+                    if let Some(old) = lit.take() {
+                        // unless the pointer went onto it: GTK lights it then
+                        let on_it =
+                            window.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| w == old || w.is_ancestor(&old));
+                        if !on_it {
+                            point_at(&old, false);
+                        }
+                    }
+                    if let Some(w) = &target {
+                        point_at(w, true);
+                    }
+                    lit.replace(target);
                 }
-                if let Some(w) = &target {
-                    w.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                // the card: for the tab under the pointer, or the one below it
+                let tab = match edge {
+                    Some(Edge::Tab(tab, page)) => Some((tab, page)),
+                    Some(Edge::Button(_)) => None,
+                    None => this
+                        .tab_bar
+                        .compute_point(window, &gtk::graphene::Point::new(0.0, 0.0))
+                        .and_then(|o| tab_at(&this.tab_bar, x - o.x() as f64, y - o.y() as f64)),
+                };
+                match tab {
+                    Some((tab, page)) => this.show_card(&card, &tab, &page),
+                    None => card.hide(),
                 }
-                l.replace(target);
             }
-            // the card: for the tab under the pointer, or the one below it
-            let tab = match edge {
-                Some(Edge::Tab(tab, page)) => Some((tab, page)),
-                Some(Edge::Button(_)) => None,
-                None => this
-                    .tab_bar
-                    .compute_point(window, &gtk::graphene::Point::new(0.0, 0.0))
-                    .and_then(|o| tab_at(&this.tab_bar, x - o.x() as f64, y - o.y() as f64)),
-            };
-            match tab {
-                Some((tab, page)) => this.show_card(&c, &tab, &page),
-                None => c.hide(),
-            }
+        };
+        let motion = gtk::EventControllerMotion::new();
+        let (p, u) = (pointer.clone(), update.clone());
+        motion.connect_motion(move |_, x, y| {
+            p.set(Some((x, y)));
+            u();
         });
+        let (p, u) = (pointer.clone(), update.clone());
         motion.connect_leave(move |_| {
-            if let Some(old) = lit.take() {
-                old.unset_state_flags(gtk::StateFlags::PRELIGHT);
-            }
-            card.hide();
+            p.set(None);
+            u();
         });
         self.window.add_controller(motion);
+
+        // the wheel there, and on the buttons beside the tabs, scrolls the
+        // tabs (on a tab, AdwTabBar does that and it does not get here)
+        let Some(scrolled) = tab_scroller(self.tab_bar.upcast_ref()) else { return };
+        let scroll = TabScroll::new(&scrolled);
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        let (this, p, s) = (Rc::downgrade(self), pointer.clone(), scroll.clone());
+        wheel.connect_scroll(move |wheel, dx, dy| {
+            let in_strip = this.upgrade().zip(p.get()).is_some_and(|(this, (_, y))| {
+                let bar = this.tab_bar.compute_bounds(&this.window).filter(|_| this.tab_bar.is_mapped());
+                bar.is_some_and(|b| y < (b.y() + b.height()) as f64)
+            });
+            if !in_strip {
+                return glib::Propagation::Proceed;
+            }
+            if wheel.unit() == gtk::gdk::ScrollUnit::Wheel {
+                s.by((dx + dy) * s.notch());
+            } else {
+                // a touchpad moves them along with the fingers
+                s.adjustment.set_value(s.clamped(s.adjustment.value() + dx));
+            }
+            glib::Propagation::Stop
+        });
+        self.window.add_controller(wheel);
+
+        // another tab comes under a pointer that stays where it is
+        let queued = Rc::new(Cell::new(false));
+        scroll.adjustment.connect_value_changed(move |_| {
+            if pointer.get().is_none() || queued.replace(true) {
+                return;
+            }
+            // (once the tabs are in their new place)
+            let (queued, update) = (queued.clone(), update.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
+                queued.set(false);
+                update();
+            });
+        });
     }
 
     fn connect_tab_drag(self: &Rc<Self>) {
