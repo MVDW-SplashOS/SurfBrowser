@@ -36,6 +36,18 @@ mod imp {
         /// The sizes last drawn: the view's and the frame's.
         pub(super) drawn: Cell<((f64, f64), (f64, f64))>,
         pub(super) on_resize: OnceCell<Box<dyn Fn()>>,
+        /// When the page last gave a frame, and when one was last drawn.
+        pub(super) came: Cell<Option<Instant>>,
+        pub(super) shown: Cell<Option<Instant>>,
+    }
+
+    /// For the log: how long it took since the last time.
+    pub(super) fn gap(last: &Cell<Option<Instant>>, what: &str) {
+        if let Some(before) = last.replace(Some(Instant::now())).map(|t| t.elapsed())
+            && before > Duration::from_millis(45)
+        {
+            log::debug!("{what} after {before:?}");
+        }
     }
 
     pub struct Switch {
@@ -72,6 +84,7 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let texture = self.texture.borrow();
             let Some(texture) = texture.as_ref() else { return };
+            gap(&self.shown, "a picture");
             let view = (self.obj().width() as f64, self.obj().height() as f64);
             let size = (texture.width() as f64, texture.height() as f64);
             let all = graphene::Rect::new(0.0, 0.0, view.0 as f32, view.1 as f32);
@@ -166,6 +179,7 @@ impl PageFrame {
 
     /// True when this is the first frame a switch waited for.
     pub fn set_texture(&self, texture: Option<&gdk::Texture>, scale: f64) -> bool {
+        imp::gap(&self.imp().came, "a frame");
         if let (Some(switch), Some(texture)) = (self.imp().switch.borrow_mut().as_mut(), texture) {
             let to = (switch.to.0 as f64, switch.to.1 as f64);
             if place(to, (texture.width() as f64, texture.height() as f64), scale, false).is_some() {

@@ -44,7 +44,9 @@ impl FullscreenPill {
         row.append(&button);
         let root = gtk::Revealer::builder()
             .child(&row)
-            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            // (a crossfade's shader is built when first used: that held up
+            // the video for 200 ms)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Start)
             .visible(false)
@@ -57,7 +59,7 @@ impl FullscreenPill {
             hovered: Cell::new(false),
             hide: RefCell::default(),
         });
-        // gone once it faded: nothing lies over a video then
+        // gone once it slid away: nothing lies over a video then
         pill.root.connect_child_revealed_notify(|r| {
             if !r.reveals_child() {
                 r.set_visible(false);
