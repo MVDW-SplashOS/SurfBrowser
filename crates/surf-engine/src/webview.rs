@@ -85,8 +85,77 @@ fn build_stamp() -> String {
     format!("{} {}", meta.map_or(0, |m| m.len()), secs)
 }
 
-fn marker_text(renderer: &str, build: &str) -> String {
-    format!("{}\n{}\n", renderer.trim(), build.trim())
+/// The marker: the renderer, the build, and the render nodes that failed
+/// (with two GPUs; see [`choose_render_node`]).
+fn marker_text(renderer: &str, build: &str, nodes: &[String]) -> String {
+    format!("{}\n{}\n{}\n", renderer.trim(), build.trim(), nodes.join(" "))
+}
+
+/// The render nodes that failed with this build, from the marker.
+fn failed_nodes(marker: &str, build: &str) -> Vec<String> {
+    let mut lines = marker.lines().skip(1);
+    if lines.next().map(str::trim) != Some(build.trim()) {
+        return Vec::new();
+    }
+    lines.next().unwrap_or_default().split_whitespace().map(String::from).collect()
+}
+
+/// The GPUs' render nodes (/dev/dri/renderD…).
+fn render_nodes() -> Vec<String> {
+    let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+                .map(|e| e.path().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    nodes.sort();
+    nodes
+}
+
+/// The render node the engine was given.
+static RENDER_NODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Where the last GPU frames worked: tried first at the next start.
+fn good_node_file() -> std::path::PathBuf {
+    glib::user_cache_dir().join("surf-browser").join("gpu-render-node")
+}
+
+/// With two GPUs or more, the render node for the engine's frame buffers
+/// (Chromium's `render-node-override`): the one frames worked on last,
+/// else `gtk`'s (the GPU GTK draws on), else one that did not fail with
+/// this build. Frames can work on one GPU and not on another (a Radeon 890M
+/// next to a Radeon RX 7600: no buffers on the 890M), so a failed one makes
+/// the next start try the next.
+pub fn choose_render_node(gtk: Option<String>) -> Option<String> {
+    let nodes = render_nodes();
+    if nodes.len() < 2 {
+        return None;
+    }
+    let failed = std::fs::read_to_string(marker()).map(|m| failed_nodes(&m, &build_stamp())).unwrap_or_default();
+    let usable = |n: &String| nodes.contains(n) && !failed.contains(n);
+    let good = std::fs::read_to_string(good_node_file()).ok().map(|n| n.trim().to_string());
+    let pick = good.filter(usable).or(gtk.filter(usable)).or_else(|| nodes.iter().find(|n| usable(n)).cloned());
+    RENDER_NODE.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&pick);
+    pick
+}
+
+/// GPU frames work: their render node goes first next time.
+fn gpu_frames_work() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(node) = RENDER_NODE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        let path = good_node_file();
+        if std::fs::read_to_string(&path).is_ok_and(|n| n.trim() == node) {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, &node);
+        log::info!("GPU frames work on {node}");
+    });
 }
 
 /// SURF_TEST_NO_FRAMES: frames are dropped while GPU frames are tried, as
@@ -95,8 +164,19 @@ fn no_frames_test() -> bool {
     std::env::var_os("SURF_TEST_NO_FRAMES").is_some() && !GPU_FRAMES_FAILED.load(Ordering::Relaxed)
 }
 
+/// GPU frames failed with this renderer and build, on every render node.
 fn failed_before(renderer: &str) -> bool {
-    std::fs::read_to_string(marker()).is_ok_and(|r| r == marker_text(renderer, &build_stamp()))
+    let Ok(marker) = std::fs::read_to_string(marker()) else { return false };
+    failed_everywhere(&marker, renderer, &build_stamp(), &render_nodes())
+}
+
+fn failed_everywhere(marker: &str, renderer: &str, build: &str, nodes: &[String]) -> bool {
+    if marker.lines().next().map(str::trim) != Some(renderer.trim()) {
+        return false;
+    }
+    let failed = failed_nodes(marker, build);
+    let same_build = marker.lines().nth(1).map(str::trim) == Some(build.trim());
+    same_build && (nodes.len() < 2 || nodes.iter().all(|n| failed.contains(n)))
 }
 
 fn gpu_frames_failed(reason: &str) {
@@ -104,12 +184,36 @@ fn gpu_frames_failed(reason: &str) {
         return;
     }
     let renderer = FAILED_RENDERER.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    log::warn!("GPU frames do not work with {renderer} ({reason}): CPU frames from now on");
     let path = marker();
+    let build = build_stamp();
+    // the nodes that failed before with this build and renderer, and this one
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut failed = if before.lines().next().map(str::trim) == Some(renderer.trim()) {
+        failed_nodes(&before, &build)
+    } else {
+        Vec::new()
+    };
+    let node = RENDER_NODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(node) = &node {
+        if !failed.contains(node) {
+            failed.push(node.clone());
+        }
+        // it worked there once; not any more
+        if std::fs::read_to_string(good_node_file()).is_ok_and(|n| n.trim() == node) {
+            let _ = std::fs::remove_file(good_node_file());
+        }
+    }
+    match render_nodes().into_iter().find(|n| node.is_some() && !failed.contains(n)) {
+        Some(next) => log::warn!(
+            "GPU frames do not work with {renderer} on {} ({reason}): CPU frames now, {next} at the next start",
+            node.as_deref().unwrap_or_default()
+        ),
+        None => log::warn!("GPU frames do not work with {renderer} ({reason}): CPU frames from now on"),
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&path, marker_text(&renderer, &build_stamp())) {
+    if let Err(e) = std::fs::write(&path, marker_text(&renderer, &build, &failed)) {
         log::warn!("cannot write {}: {e}", path.display());
     }
     let listeners: Vec<_> = FAILED_LISTENERS.with_borrow(|l| l.clone());
@@ -1633,8 +1737,12 @@ impl WebView {
                 if check {
                     imp.frame_checks.set(imp.frame_checks.get() + 1);
                     imp.empty_frames.set(imp.empty_frames.get() + u32::from(empty));
-                    if imp.frame_checks.get() == EMPTY_CHECKS && imp.empty_frames.get() == EMPTY_CHECKS {
-                        gpu_frames_failed(&format!("{EMPTY_CHECKS} empty frames ({frame:?})"));
+                    if imp.frame_checks.get() == EMPTY_CHECKS {
+                        if imp.empty_frames.get() == EMPTY_CHECKS {
+                            gpu_frames_failed(&format!("{EMPTY_CHECKS} empty frames ({frame:?})"));
+                        } else {
+                            gpu_frames_work();
+                        }
                     }
                 }
             }
@@ -2005,15 +2113,31 @@ mod tests {
 
     #[test]
     fn marker_needs_the_same_build() {
-        use super::{build_stamp, marker_text};
+        use super::{build_stamp, failed_everywhere, marker_text};
         let gpu = "AMD Radeon 890M Graphics (radeonsi, strix1)";
-        let now = marker_text(gpu, &build_stamp());
-        assert_eq!(now, marker_text(&format!(" {gpu}\n"), &build_stamp()));
-        // a marker from an older build, or from before builds were written
-        assert_ne!(now, marker_text(gpu, "1 2"));
-        assert_ne!(now, gpu);
-        assert_ne!(now, marker_text("Mesa Intel(R) UHD Graphics 620", &build_stamp()));
-        assert!(!build_stamp().starts_with("0 "));
+        let build = build_stamp();
+        let one = ["/dev/dri/renderD128".to_string()];
+        let now = marker_text(gpu, &build, &[]);
+        assert!(failed_everywhere(&now, gpu, &build, &one));
+        assert!(failed_everywhere(&now, &format!(" {gpu}"), &build, &one));
+        // an older build, a marker from before builds were written, another GPU
+        assert!(!failed_everywhere(&marker_text(gpu, "1 2", &[]), gpu, &build, &one));
+        assert!(!failed_everywhere(gpu, gpu, &build, &one));
+        assert!(!failed_everywhere(&now, "Mesa Intel(R) UHD Graphics 620", &build, &one));
+        assert!(!build.starts_with("0 "));
+    }
+
+    #[test]
+    fn two_gpus() {
+        use super::{failed_everywhere, failed_nodes, marker_text};
+        let gpu = "AMD Radeon 890M Graphics";
+        let nodes = ["/dev/dri/renderD128".to_string(), "/dev/dri/renderD129".to_string()];
+        let m = marker_text(gpu, "5 6", &nodes[1..]);
+        assert_eq!(failed_nodes(&m, "5 6"), ["/dev/dri/renderD129"]);
+        assert!(failed_nodes(&m, "7 8").is_empty());
+        // the other GPU is still to be tried
+        assert!(!failed_everywhere(&m, gpu, "5 6", &nodes));
+        assert!(failed_everywhere(&marker_text(gpu, "5 6", &nodes), gpu, "5 6", &nodes));
     }
 }
 

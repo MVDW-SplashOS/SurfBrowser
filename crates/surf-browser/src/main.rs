@@ -736,13 +736,13 @@ fn engine_config() -> surf_engine::Config {
     if let Ok(flags) = std::env::var("SURF_CEF_FLAGS") {
         config.switches = flags.split_whitespace().map(String::from).collect();
     }
-    // two GPUs: the engine makes its frame buffers on the one GTK draws on
-    // (see gtk_render_node)
+    // two GPUs: the one the engine makes its frame buffers on (see
+    // choose_render_node)
     let set = config.switches.iter().any(|s| s.trim_start_matches('-').starts_with("render-node-override"));
     if config.ozone == "wayland" && !set {
-        let node = gtk::gdk::Display::default().and_then(|d| surf_engine::gtk_render_node(&d));
-        if let Some(node) = node {
-            log::info!("GPU frames on {node}, the GPU GTK draws on");
+        let gtk = gtk::gdk::Display::default().and_then(|d| surf_engine::gtk_render_node(&d));
+        if let Some(node) = surf_engine::choose_render_node(gtk.clone()) {
+            log::info!("GPU frames on {node} (GTK draws on {})", gtk.as_deref().unwrap_or("?"));
             config.switches.push(format!("render-node-override={node}"));
         }
     }

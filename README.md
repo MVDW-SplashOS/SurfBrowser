@@ -682,14 +682,16 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 ## Known gaps
 
 - dmabuf (GPU) frames are tested on one real GPU, a Radeon 890M; elsewhere
-  only software GL was available (a VM: CPU frames from the start). With two
-  GPUs Surf makes the engine use the one GTK draws on (`render-node-override`
-  from GTK's EGL device; Chromium would take the compositor's main device,
-  and pages stayed black). On a GPU whose pages come out empty, no frames
-  arrive while the window is drawn, or frames fail to copy, Surf switches to
-  CPU frames for new pages, shows a banner to restart for the open ones, and
-  remembers that GPU for this build of Surf
-  (`$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; a new build tries again).
+  only software GL was available (a VM: CPU frames from the start). On a GPU
+  whose pages come out empty, no frames arrive while the window is drawn, or
+  frames fail to copy, Surf switches to CPU frames for new pages, shows a
+  banner to restart for the open ones, and remembers that for this build of
+  Surf (`$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; a new build tries
+  again). With two GPUs the engine's frame buffers go on one of them
+  (`render-node-override`): the one they worked on last
+  (`gpu-render-node`), else the one GTK draws on; when that fails, the next
+  start tries the other GPU before CPU frames. Buffers can fail on one GPU
+  and work on another: a Radeon 890M next to a Radeon RX 7600 makes none.
 - Importing brings bookmarks, history, site icons, cookies, extensions and
   (from Chromium browsers) passwords; not open tabs. Firefox's passwords
   come over as the CSV file it exports (Passwords, the folder button).

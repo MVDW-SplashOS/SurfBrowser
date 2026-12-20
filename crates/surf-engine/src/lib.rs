@@ -102,4 +102,5 @@ pub use tor::{
 pub use translate::{TranslationEvent, TranslationModel, set_translation_handler, unpack};
 pub use web_app::WebAppInfo;
 pub use webauthn::{WebAuthnAccount, WebAuthnChoice, WebAuthnPin, WebAuthnStep, set_webauthn_handler};
+pub use webview::choose_render_node;
 pub use webview::{HoldOpen, PAGE_CRASHED, PAGE_OUT_OF_MEMORY, WebView, connect_gpu_frames_failed};
