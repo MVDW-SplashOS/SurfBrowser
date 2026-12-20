@@ -207,8 +207,9 @@ pub(crate) struct Inner {
     /// The tabs that were in front, the last one used at the end: closing
     /// the tab in front goes back to the one before it.
     used_tabs: RefCell<Vec<adw::TabPage>>,
-    /// `<` and `>`, shown while the tabs do not fit.
-    scroll_buttons: [gtk::Button; 2],
+    /// `<` and `>` and the search, shown while the tabs do not fit, and the
+    /// new-tab button.
+    strip_buttons: Vec<gtk::Button>,
     /// Shows the page title in popup windows (in place of the tabs).
     popup_title: gtk::Label,
     /// An extension's popup window (no tab strip).
@@ -294,7 +295,7 @@ impl BrowserWindow {
         let back = ui::icon_button("go-previous-symbolic", "Back");
         let forward = ui::icon_button("go-next-symbolic", "Forward");
         let reload = ui::icon_button("view-refresh-symbolic", "Reload");
-        let new_tab = ui::icon_button("tab-new-symbolic", "New Tab");
+        let new_tab = strip_button("list-add-symbolic", "New Tab");
         new_tab.set_action_name(Some("win.new-tab"));
         let entry = gtk::Entry::builder()
             .hexpand(true)
@@ -443,16 +444,16 @@ impl BrowserWindow {
         for b in &scroll_buttons {
             strip.append(b);
         }
-        let search_tabs = ui::icon_button("edit-find-symbolic", "Search Tabs");
-        search_tabs.set_action_name(Some("win.search-tabs"));
-        search_tabs.set_valign(gtk::Align::Center);
-        search_tabs.set_focus_on_click(false);
-        scroll_buttons[0].bind_property("visible", &search_tabs, "visible").sync_create().build();
-        strip.append(&search_tabs);
-        new_tab.set_valign(gtk::Align::Center);
         strip.append(&new_tab);
+        // with more tabs than fit: beside the window buttons
+        let search_tabs = strip_button("edit-find-symbolic", "Search Tabs");
+        search_tabs.set_action_name(Some("win.search-tabs"));
+        search_tabs.set_margin_end(6);
+        scroll_buttons[0].bind_property("visible", &search_tabs, "visible").sync_create().build();
         let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        end.append(&gtk::Box::builder().hexpand(true).build());
+        // (some room to drag the window by, however many tabs)
+        end.append(&gtk::Box::builder().hexpand(true).width_request(24).build());
+        end.append(&search_tabs);
         let end_controls = gtk::WindowControls::new(gtk::PackType::End);
         end_controls.set_margin_end(6);
         end.append(&end_controls);
@@ -504,7 +505,7 @@ impl BrowserWindow {
             tab_bar: tab_bar.clone(),
             new_tab_button: new_tab.clone(),
             used_tabs: RefCell::default(),
-            scroll_buttons,
+            strip_buttons: scroll_buttons.into_iter().chain([new_tab.clone(), search_tabs]).collect(),
             popup_title: popup_title.clone(),
             popup: Cell::new(false),
             web_app: RefCell::new(None),
@@ -641,15 +642,24 @@ fn tab_scroller(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
     None
 }
 
+/// A button beside the tabs: round, and only an icon until it is pointed at,
+/// so the tabs stay what stands out.
+fn strip_button(icon: &str, tip: &str) -> gtk::Button {
+    let b = ui::icon_button(icon, tip);
+    b.add_css_class("strip-button");
+    b.set_valign(gtk::Align::Center);
+    b.set_focus_on_click(false);
+    b
+}
+
 /// `<` and `>` for a tab bar with more tabs than fit: each scrolls most of
 /// what is in view further, and is dimmed at its end. They sit together
 /// after the tabs, so the first tab keeps the window's corner.
 fn tab_scroll_buttons(tab_bar: &adw::TabBar) -> [gtk::Button; 2] {
     let buttons =
         [("go-previous-symbolic", "Scroll Tabs Left"), ("go-next-symbolic", "Scroll Tabs Right")].map(|(icon, tip)| {
-            let b = ui::icon_button(icon, tip);
-            b.set_valign(gtk::Align::Center);
-            b.set_focus_on_click(false);
+            let b = strip_button(icon, tip);
+            b.add_css_class("scroll");
             b.set_visible(false);
             b
         });
@@ -785,6 +795,13 @@ pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
          window.tor toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #3d3846, 0.25); background-image: linear-gradient(90deg, alpha(#7d4698, 0.55), alpha(#613583, 0.35)); }
+         .strip-button { min-width: 28px; min-height: 28px; padding: 0; margin: 0 3px; border-radius: 99px; \
+           background: none; box-shadow: none; } \
+         .strip-button image { opacity: 0.75; } \
+         .strip-button:hover { background: alpha(currentColor, 0.1); } \
+         .strip-button:active { background: alpha(currentColor, 0.18); } \
+         .strip-button:hover image { opacity: 1; } \
+         .strip-button.scroll { min-width: 24px; min-height: 28px; margin: 0; } \
          .window-badge > button { min-width: 34px; min-height: 34px; padding: 0; }
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
@@ -801,7 +818,7 @@ pub fn style_private_windows() {
 /// What the free space around the tabs stands for.
 enum Edge {
     Tab(gtk::Widget, adw::TabPage),
-    /// The new-tab or a scroll button.
+    /// The new-tab, a scroll or the search button.
     Button(gtk::Button),
 }
 
@@ -1955,10 +1972,8 @@ impl Inner {
             (from < to).then_some((from, to))
         };
         let tabs = tabs_in(&self.tab_bar).into_iter().filter_map(|(t, p)| Some((span(&t, true)?, Edge::Tab(t, p))));
-        let [left_button, right_button] = &self.scroll_buttons;
-        let buttons = [left_button, right_button, &self.new_tab_button]
-            .into_iter()
-            .filter_map(|b| Some((span(b.upcast_ref(), false)?, Edge::Button(b.clone()))));
+        let buttons =
+            self.strip_buttons.iter().filter_map(|b| Some((span(b.upcast_ref(), false)?, Edge::Button(b.clone()))));
         let targets: Vec<_> = tabs.chain(buttons).collect();
         let at = nearest_span(x, targets.iter().map(|(s, _)| *s))?;
         targets.into_iter().nth(at).map(|(_, edge)| edge)
