@@ -43,6 +43,7 @@ mod tor_page;
 #[rustfmt::skip]
 pub mod translate;
 pub mod devices;
+pub mod http;
 pub mod memory_saver;
 pub mod profiles;
 pub mod profiles_ui;

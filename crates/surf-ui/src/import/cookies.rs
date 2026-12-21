@@ -232,14 +232,13 @@ fn key(password: &[u8]) -> [u8; 16] {
 }
 
 fn aes_cbc(key: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
-    use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+    use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
     if data.is_empty() || !data.len().is_multiple_of(16) {
         return None;
     }
     let mut buf = data.to_vec();
-    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), &[b' '; 16].into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buf)
-        .ok()?;
+    let plain =
+        cbc::Decryptor::<aes::Aes128>::new(key.into(), &[b' '; 16].into()).decrypt_padded::<Pkcs7>(&mut buf).ok()?;
     Some(plain.to_vec())
 }
 
@@ -295,14 +294,14 @@ pub fn chromium_logins(dir: &Path, work: &Path) -> Result<Logins, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+    use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 
     fn encrypt(password: &[u8], plain: &[u8]) -> Vec<u8> {
         let k = key(password);
         let mut buf = plain.to_vec();
         buf.resize(plain.len() + 16, 0);
         let n = cbc::Encryptor::<aes::Aes128>::new(&k.into(), &[b' '; 16].into())
-            .encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len())
+            .encrypt_padded::<Pkcs7>(&mut buf, plain.len())
             .unwrap()
             .len();
         buf.truncate(n);

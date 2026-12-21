@@ -391,18 +391,19 @@ impl Blitter {
 
     fn wrap(&self, display: &gdk::Display, index: usize) -> Result<gdk::Texture, String> {
         let t = &self.targets[index];
-        let builder = gdk::DmabufTextureBuilder::new();
-        builder.set_display(display);
-        builder.set_width(t.width);
-        builder.set_height(t.height);
-        builder.set_fourcc(t.fourcc);
-        builder.set_modifier(t.modifier);
-        builder.set_premultiplied(true);
-        builder.set_n_planes(t.fds.len() as u32);
+        let mut builder = gdk::DmabufTextureBuilder::new()
+            .set_display(display)
+            .set_width(t.width)
+            .set_height(t.height)
+            .set_fourcc(t.fourcc)
+            .set_modifier(t.modifier)
+            .set_premultiplied(true)
+            .set_n_planes(t.fds.len() as u32);
         for (i, fd) in t.fds.iter().enumerate() {
-            builder.set_fd(i as u32, fd.as_raw_fd());
-            builder.set_stride(i as u32, t.strides[i]);
-            builder.set_offset(i as u32, t.offsets[i]);
+            // SAFETY: the fds stay open while the texture uses them (below).
+            builder = unsafe { builder.set_fd(i as u32, fd.as_raw_fd()) }
+                .set_stride(i as u32, t.strides[i])
+                .set_offset(i as u32, t.offsets[i]);
         }
         t.busy.store(true, Ordering::Release);
         let busy = t.busy.clone();

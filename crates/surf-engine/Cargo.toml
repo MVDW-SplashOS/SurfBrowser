@@ -18,5 +18,5 @@ surf-adblock.workspace = true
 surf-paywall.workspace = true
 surf-cookies.workspace = true
 # translating pages: a page's language, and unpacking the engine
-whatlang = "0.16"
-ruzstd = "0.8"
+whatlang = "0.18"
+ruzstd = "0.9"

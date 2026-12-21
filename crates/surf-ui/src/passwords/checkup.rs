@@ -89,16 +89,14 @@ fn check(entries: &[Entry], progress: impl Fn(usize, usize)) -> Result<Vec<Findi
     }
     let prefixes: Vec<String> =
         hashes.iter().flatten().map(|h| h[..5].to_string()).collect::<HashSet<_>>().into_iter().collect();
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).user_agent("Surf").build();
+    let agent = crate::http::agent(crate::http::Timeouts { whole: Some(15), ..Default::default() }, Some("Surf"));
     let mut answers = HashMap::new();
     for (i, prefix) in prefixes.iter().enumerate() {
         progress(i, prefixes.len());
-        let answer = agent
-            .get(&format!("{RANGE_API}{prefix}"))
-            .set("Add-Padding", "true")
-            .call()
+        let answer = crate::http::get(&agent, &format!("{RANGE_API}{prefix}"), &[("Add-Padding", "true")])
             .map_err(|e| format!("the leak service did not answer ({e})"))?
-            .into_string()
+            .into_body()
+            .read_to_string()
             .map_err(|e| e.to_string())?;
         answers.insert(prefix.clone(), answer);
     }

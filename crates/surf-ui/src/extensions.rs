@@ -209,11 +209,11 @@ fn registry() -> Registry {
 /// The Web Store's servers, through the same HTTP client as list updates.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let agent =
-        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(300)).build();
-    let response = agent.get(url).call().map_err(|e| e.to_string())?;
+        crate::http::agent(crate::http::Timeouts { connect: Some(20), whole: Some(300), ..Default::default() }, None);
+    let response = crate::http::get(&agent, url, &[])?;
     let mut body = Vec::new();
     use std::io::Read;
-    response.into_reader().take(256 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    crate::http::reader(response).take(256 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
     Ok(body)
 }
 

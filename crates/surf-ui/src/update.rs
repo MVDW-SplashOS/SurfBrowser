@@ -19,6 +19,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
 
+use crate::http;
+
 use crate::appimage;
 
 const RELEASES: &str = "https://api.github.com/repos/MVDW-SplashOS/SurfBrowser/releases?per_page=100";
@@ -105,13 +107,8 @@ fn sha256(path: &Path) -> std::io::Result<String> {
     }
 }
 
-fn agent(whole: u64) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(60))
-        .timeout(Duration::from_secs(whole))
-        .user_agent("Surf")
-        .build()
+fn agent(whole: u64) -> http::Agent {
+    http::agent(http::Timeouts { connect: Some(20), read: Some(60), whole: Some(whole) }, Some("Surf"))
 }
 
 /// A newer AppImage than `image`, if there is one.
@@ -136,17 +133,14 @@ fn look(image: &Path) -> Result<Option<Image>, String> {
 fn published() -> Result<Option<Image>, String> {
     static LAST: Mutex<Option<(String, Option<Image>)>> = Mutex::new(None);
     let mut last = LAST.lock().map_err(|e| e.to_string())?;
-    let mut request = agent(60).get(RELEASES);
-    if let Some((tag, _)) = last.as_ref() {
-        request = request.set("If-None-Match", tag);
-    }
-    let response = request.call().map_err(|e| e.to_string())?;
-    if response.status() == 304 {
+    let headers: Vec<_> = last.iter().map(|(tag, _)| ("If-None-Match", tag.as_str())).collect();
+    let response = http::get(&agent(60), RELEASES, &headers)?;
+    if response.status().as_u16() == 304 {
         return Ok(last.as_ref().and_then(|(_, image)| image.clone()));
     }
-    let tag = response.header("ETag").map(str::to_string);
+    let tag = response.headers().get("ETag").and_then(|v| v.to_str().ok()).map(str::to_string);
     let mut body = Vec::new();
-    response.into_reader().take(32 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    http::reader(response).take(32 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
     let releases: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let image = newest(&releases);
     *last = tag.map(|tag| (tag, image.clone()));
@@ -175,8 +169,8 @@ fn install(image: &Path, new: &Image, done: &AtomicU64) -> Result<(), String> {
 
 fn download(part: &Path, new: &Image, done: &AtomicU64) -> Result<(), String> {
     let mut file = std::fs::File::create(part).map_err(|e| format!("{}: {e}", part.display()))?;
-    let response = agent(6 * 3600).get(&new.url).call().map_err(|e| e.to_string())?;
-    let mut reader = response.into_reader().take(new.size + 1);
+    let response = http::get(&agent(6 * 3600), &new.url, &[])?;
+    let mut reader = http::reader(response).take(new.size + 1);
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0; 1 << 18];
     loop {
@@ -313,8 +307,9 @@ mod tests {
         let first = published().unwrap().unwrap();
         assert!(first.url.ends_with(NAME));
         assert_eq!(published().unwrap(), Some(first));
-        let tag = ureq::get(RELEASES).call().unwrap().header("ETag").unwrap().to_string();
-        assert_eq!(ureq::get(RELEASES).set("If-None-Match", &tag).call().unwrap().status(), 304);
+        let first = http::get(&agent(60), RELEASES, &[]).unwrap();
+        let tag = first.headers().get("ETag").unwrap().to_str().unwrap().to_string();
+        assert_eq!(http::get(&agent(60), RELEASES, &[("If-None-Match", &tag)]).unwrap().status().as_u16(), 304);
         // an old file that is not the newest
         let old = std::env::temp_dir().join(format!("surf-old-{}", std::process::id()));
         let file = std::fs::File::create(&old).unwrap();

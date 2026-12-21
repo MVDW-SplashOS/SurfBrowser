@@ -466,8 +466,8 @@ fn add_extensions(parent: gtk::Widget, mut list: Vec<sources::Extension>) {
     }
 }
 
-fn desktop_app() -> Option<gio::DesktopAppInfo> {
-    gio::DesktopAppInfo::new(&format!("{}.desktop", crate::APP_ID))
+fn desktop_app() -> Option<gio_unix::DesktopAppInfo> {
+    gio_unix::DesktopAppInfo::new(&format!("{}.desktop", crate::APP_ID))
 }
 
 /// Whether to offer to become the default browser: not on SplashOS (the

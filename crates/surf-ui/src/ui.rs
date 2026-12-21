@@ -9,7 +9,7 @@ use gtk::{gdk, gio, glib};
 pub fn application(id: &str, flags: gio::ApplicationFlags) -> adw::Application {
     let app = adw::Application::builder().application_id(id).flags(flags).build();
     let a = app.clone();
-    glib::unix_signal_add_local(15, move || {
+    glib_unix::unix_signal_add_local(15, move || {
         a.quit();
         glib::ControlFlow::Break
     });

@@ -513,9 +513,8 @@ fn row(s: &Suggestion, first: bool, engine: &str) -> gtk::ListBoxRow {
 
 /// The engine's suggestions for a query (OpenSearch: `["q", ["a", "b"]]`).
 fn fetch(url: &str) -> Vec<String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).user_agent("Mozilla/5.0").build();
-    let Ok(response) = agent.get(url).call() else { return Vec::new() };
-    let Ok(text) = response.into_string() else { return Vec::new() };
+    let agent = crate::http::agent(crate::http::Timeouts { whole: Some(3), ..Default::default() }, Some("Mozilla/5.0"));
+    let Ok(text) = crate::http::text(&agent, url, 1 << 20) else { return Vec::new() };
     serde_json::from_str(&text).map(|v| parse(&v)).unwrap_or_default()
 }
 

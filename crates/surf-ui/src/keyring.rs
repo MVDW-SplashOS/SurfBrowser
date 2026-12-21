@@ -186,16 +186,16 @@ impl Keyring {
         }
         let answer = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
         let a = answer.clone();
-        let id = self.bus.signal_subscribe(
+        let subscription = self.bus.subscribe_to_signal(
             Some(SECRETS),
             Some("org.freedesktop.Secret.Prompt"),
             Some("Completed"),
             Some(prompt),
             None,
             gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, _, params| {
+            move |signal| {
                 // (dismissed, result)
-                a.set(Some(!params.child_value(0).get::<bool>().unwrap_or(true)));
+                a.set(Some(!signal.parameters.child_value(0).get::<bool>().unwrap_or(true)));
             },
         );
         let shown = self.call(prompt, "org.freedesktop.Secret.Prompt", "Prompt", ("",).to_variant(), "()").is_ok();
@@ -205,8 +205,7 @@ impl Keyring {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
-        #[allow(deprecated)]
-        self.bus.signal_unsubscribe(id);
+        drop(subscription);
         Some(answer.get() == Some(true))
     }
 }

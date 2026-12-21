@@ -128,16 +128,12 @@ fn choose(records: &Value, from: &str, to: &str) -> Vec<File> {
     found.into_iter().filter(|(v, _)| Some(v) == newest.as_ref()).map(|(_, f)| f).collect()
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(60))
-        .user_agent("Surf")
-        .build()
+fn agent() -> crate::http::Agent {
+    crate::http::agent(crate::http::Timeouts { connect: Some(20), read: Some(60), whole: None }, Some("Surf"))
 }
 
 fn get(url: &str, most: u64, done: &AtomicU64) -> Result<Vec<u8>, String> {
-    let mut reader = agent().get(url).call().map_err(|e| e.to_string())?.into_reader().take(most);
+    let mut reader = crate::http::reader(crate::http::get(&agent(), url, &[])?).take(most);
     let (mut body, mut buffer) = (Vec::new(), vec![0; 1 << 16]);
     loop {
         let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;

@@ -14,8 +14,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gtk::glib;
 use gtk::prelude::*;
-use gtk::{gio, glib};
 
 /// In the desktop files written here, so ones the user wrote stay theirs.
 const MARK: &str = "X-Surf-AppImage=true";
@@ -83,7 +83,7 @@ pub fn desktop_id_if_any() -> Option<String> {
 
 /// WEB_TYPES and the like go to `id`.
 pub fn set_default(id: &str) {
-    let Some(app) = gio::DesktopAppInfo::new(id) else {
+    let Some(app) = gio_unix::DesktopAppInfo::new(id) else {
         log::warn!("no desktop file {id}");
         return;
     };
@@ -169,7 +169,7 @@ fn install(image: &Path) {
 /// so after an update the default named a file that no longer existed and
 /// links went to the next browser.
 fn is_default(mimeapps: &Path) -> bool {
-    is_default_with(mimeapps, |id| gio::DesktopAppInfo::new(id).is_some())
+    is_default_with(mimeapps, |id| gio_unix::DesktopAppInfo::new(id).is_some())
 }
 
 fn is_default_with(mimeapps: &Path, exists: impl Fn(&str) -> bool) -> bool {

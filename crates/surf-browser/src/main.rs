@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use surf_ui::prefs::Prefs;
-use surf_ui::{APP_ID, BrowserWindow, Session, address};
+use surf_ui::{APP_ID, BrowserWindow, Session, address, http};
 
 /// As whom Chromium shows extensions' notifications and playing media: the
 /// name, and the desktop file desktops take the icon from. From an AppImage
@@ -375,7 +375,7 @@ fn main() -> ExitCode {
     // The session ends apps with SIGTERM: close windows (and so browsers)
     // properly instead of quitting under CEF's feet.
     let a = app.clone();
-    glib::unix_signal_add_local(15, move || {
+    glib_unix::unix_signal_add_local(15, move || {
         log::info!("SIGTERM: closing the windows");
         surf_ui::session::freeze();
         for window in a.windows() {
@@ -404,7 +404,7 @@ fn main() -> ExitCode {
         let err = std::process::Command::new(exe).args(profile).arg(RESTARTED).exec();
         eprintln!("cannot restart: {err}");
     }
-    ExitCode::from(status.value().clamp(0, 255) as u8)
+    ExitCode::from(status.get())
 }
 
 /// The argument of a Surf that restarted itself.
@@ -510,13 +510,8 @@ fn check_lists() {
         return;
     }
     let spawned = std::thread::Builder::new().name("filter lists".into()).spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(120))
-            .build();
-        let fetch = |url: &str| -> Result<String, String> {
-            agent.get(url).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())
-        };
+        let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(120), ..Default::default() }, None);
+        let fetch = |url: &str| -> Result<String, String> { http::text(&agent, url, 64 << 20) };
         let report = surf_adblock::update::run_lists(&dir, &due, fetch);
         log::info!("adblock: updated {:?} in {}", report.updated, dir.display());
         for (name, why) in &report.failed {
@@ -601,13 +596,10 @@ fn load_safe_browsing_lists(check_only: bool) {
         return;
     }
     let spawned = std::thread::Builder::new().name("safe browsing".into()).spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(60))
-            .build();
+        let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(60), ..Default::default() }, None);
         for (name, urls) in &due {
             let fetched = urls.iter().find_map(|url| {
-                let text = agent.get(url).call().ok()?.into_string().ok()?;
+                let text = http::text(&agent, url, 64 << 20).ok()?;
                 // a list of hosts, not an error page
                 (text.lines().filter(|l| !l.starts_with('#') && l.contains('.')).count() > 100).then_some(text)
             });
@@ -667,15 +659,8 @@ fn check_paywall_rules() {
         return;
     }
     let spawned = std::thread::Builder::new().name("paywall rules".into()).spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(60))
-            .build();
-        let text = agent
-            .get(surf_paywall::UPDATES_URL)
-            .call()
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.into_string().map_err(|e| e.to_string()));
+        let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(60), ..Default::default() }, None);
+        let text = http::text(&agent, surf_paywall::UPDATES_URL, 16 << 20);
         // a JSON object of rules, or the copy in use stays
         let checked = text.and_then(|t| match serde_json::from_str::<serde_json::Value>(&t) {
             Ok(serde_json::Value::Object(_)) => Ok(t),

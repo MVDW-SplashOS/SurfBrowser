@@ -499,7 +499,7 @@ fn fraction(i: &Item) -> f64 {
 }
 
 fn icon(i: &Item) -> gtk::Image {
-    let (kind, _) = gio::content_type_guess(Some(&i.path), &[]);
+    let (kind, _) = gio::content_type_guess(Some(&i.path), None);
     let image = gtk::Image::from_gicon(&gio::content_type_get_symbolic_icon(&kind));
     image.set_pixel_size(24);
     image

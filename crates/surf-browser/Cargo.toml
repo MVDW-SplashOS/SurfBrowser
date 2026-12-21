@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+glib-unix = "0.22"
 gtk.workspace = true
 adw.workspace = true
 surf-engine.workspace = true
