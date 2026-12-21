@@ -1,7 +1,7 @@
 # Looks for newer crates once a day, and whether Surf still passes clippy
 # and its tests with them (tools/crate_update.py), as engine-update.yml does
 # for CEF. compatible: what Cargo.toml allows (Cargo.lock only); breaking:
-# new major versions too. Updates get one issue per channel, kept up to
+# new major versions of the crates the manifests name (crates.io's newest). Updates get one issue per channel, kept up to
 # date, and the updated files on the branch crate-update/<channel> to open
 # a pull request from; the issue closes when there are none. Crates pinned
 # with `=` (cef, adblock) stay: cef comes with the engine.
@@ -52,11 +52,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-
-      # `cargo update --breaking` is nightly cargo's only
-      - name: Set up nightly cargo
-        if: matrix.channel == 'breaking'
-        run: rustup toolchain install nightly --profile minimal
 
       - name: Cache CEF
         uses: actions/cache@v4

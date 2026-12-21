@@ -738,8 +738,8 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 ### Updates
 
 `crate-update.yml` looks for newer crates daily (`tools/crate_update.py`):
-the versions Cargo.toml allows, and new major versions (`cargo update
---breaking`, nightly cargo). It runs clippy and the tests with them, keeps
+the versions Cargo.toml allows, and new major versions of the crates the
+manifests name (their newest release on crates.io). It runs clippy and the tests with them, keeps
 an issue per kind with what changed and whether the checks pass, and puts
 the updated files on the branch `crate-update/compatible` or
 `crate-update/breaking` to open a pull request from. Crates pinned with
