@@ -2206,6 +2206,7 @@ dependencies = [
 name = "surf-engine"
 version = "0.3.0"
 dependencies = [
+ "base64",
  "cef",
  "glow",
  "gtk4",

@@ -26,6 +26,7 @@ mod cdp;
 mod clear;
 mod client;
 mod cookies;
+mod copy_image;
 mod devices;
 mod devtools;
 mod dnd;

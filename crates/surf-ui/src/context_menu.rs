@@ -90,6 +90,22 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         add(&s, &format!("Open {noun} in New Tab"), "media-tab", openable, cmd(Command::NewTab, src.clone()));
         let (v1, s1) = (v.clone(), src.clone());
         add(&s, &format!("Save {noun} As…"), "media-save", true, Box::new(move || v1.download_url(&s1)));
+        if media.kind == MediaKind::Image {
+            let (v4, s4) = (v.clone(), src.clone());
+            add(
+                &s,
+                "Copy Image",
+                "image-copy",
+                true,
+                Box::new(move || {
+                    v4.copy_image(&s4, |r| {
+                        if let Err(e) = r {
+                            log::warn!("copy image: {e}");
+                        }
+                    })
+                }),
+            );
+        }
         let (v2, s2) = (v.clone(), src.clone());
         add(&s, &format!("Copy {noun} Address"), "media-copy", openable, Box::new(move || v2.copy_text(&s2)));
         if media.kind == MediaKind::Video {

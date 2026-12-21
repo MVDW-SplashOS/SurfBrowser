@@ -21,7 +21,9 @@ the site and has an exit button; the pointer at the top edge brings it back), th
 fullscreen (`F11`, or beside the zoom in the menu; `Ctrl+L` shows its bars), the mouse's
 back/forward buttons, middle click for a background tab, private
 windows (`Ctrl+Shift+N`), Tor windows (`Alt+Shift+N`, below), copy and paste with the desktop clipboard, a
-right-click menu, tab groups (right-click a tab; click a group's chip to
+right-click menu (Copy Image puts the image itself on the clipboard: the
+page's own copy, from any site, as PNG for every app and in its own format,
+`surf-engine/src/copy_image.rs`), tab groups (right-click a tab; click a group's chip to
 collapse it), and Chrome extensions from the Chrome Web Store.
 
 ### Find, print, reopen

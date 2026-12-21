@@ -13,6 +13,7 @@ khronos-egl.workspace = true
 glow.workspace = true
 libc.workspace = true
 serde_json.workspace = true
+base64.workspace = true
 log.workspace = true
 surf-adblock.workspace = true
 surf-paywall.workspace = true
