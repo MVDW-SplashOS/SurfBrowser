@@ -26,6 +26,7 @@ mod cdp;
 mod clear;
 mod client;
 mod cookies;
+mod devices;
 mod devtools;
 mod dnd;
 mod downloads;
@@ -45,6 +46,7 @@ mod page_look;
 mod paywall;
 mod pip;
 mod print;
+mod processes;
 mod prompts;
 mod pump;
 mod query;
@@ -67,6 +69,7 @@ pub use cast::{CastDevice, CastState, set_cast_handler};
 pub use clear::{ClearData, can_clear_data, clear_data};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
 pub use cookies::{ImportedCookie, import_cookies};
+pub use devices::{Device, DeviceChooser, device_chooser_action, set_device_chooser_handler};
 pub use devtools::{DevTools, ListenerId};
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, continue_download, pause_download,
@@ -84,6 +87,7 @@ pub use menu::{ContextMenu, Media, MediaKind};
 pub use page_look::set_page_look;
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
 pub use print::Paper;
+pub use processes::{ChildProcess, ProcessPage, child_processes, set_restart_handler};
 pub use prompts::{
     HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, SignInRequest,
     reset_site_permissions, set_prompts, set_site_permission, site_permissions,

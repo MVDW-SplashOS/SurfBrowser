@@ -137,7 +137,7 @@ fn handle(m: Value) {
                 w.pin_tab(&page, bool_of(&m, "pinned").unwrap_or(true));
             }
         }
-        "tab_discarded" => log::info!("an extension put tab {} to sleep", int_of(&m, "browser").unwrap_or(0)),
+        "tab_discarded" => log::info!("tab {} is asleep", int_of(&m, "browser").unwrap_or(0)),
         "duplicate_tab" => {
             let new = int_of(&m, "browser")
                 .and_then(|id| find_browser(id as i32))

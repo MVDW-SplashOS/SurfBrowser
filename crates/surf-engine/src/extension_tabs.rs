@@ -94,6 +94,8 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
         Some("text_input") => return crate::ime::on_text_input(&message),
         Some("cast_devices" | "cast_gone") => return crate::cast::on_message(&message),
         Some("webauthn" | "webauthn_gone") => return crate::webauthn::on_message(&message),
+        Some("device_chooser" | "device_chooser_gone") => return crate::devices::on_message(&message),
+        Some("restart") => return crate::processes::on_restart(),
         Some("data_cleared") => return crate::clear::on_cleared(&message),
         _ => {}
     }

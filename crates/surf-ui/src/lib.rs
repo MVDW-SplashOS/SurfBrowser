@@ -42,6 +42,10 @@ mod tor_page;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]
 pub mod translate;
+pub mod devices;
+pub mod memory_saver;
+pub mod reader;
+pub mod task_manager;
 pub mod ui;
 pub mod update;
 pub mod web_apps;

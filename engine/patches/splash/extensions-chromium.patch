@@ -1409,6 +1409,28 @@
    base::Time dialog_creation_time = base::Time::Now();
    if (GetActionController()) {
      GetActionController()->OnDialogShown();
+--- a/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
++++ b/chrome/browser/ui/views/permissions/chooser_bubble_ui.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <string>
+ 
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -355,6 +356,11 @@
+ base::OnceClosure ShowDeviceChooserDialog(
+     content::RenderFrameHost* owner,
+     std::unique_ptr<permissions::ChooserController> controller) {
++  // (Surf shows the devices itself)
++  if (std::optional<base::OnceClosure> close =
++          splash::PickDevice(owner, controller)) {
++    return std::move(*close);
++  }
+   content::WeakDocumentPtr weak_document = owner->GetWeakDocumentPtr();
+   auto* contents = content::WebContents::FromRenderFrameHost(owner);
+ 
 --- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
 +++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view_controller_views.cc
 @@ -8,6 +8,7 @@
@@ -1431,6 +1453,27 @@
    auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(
        constrained_window::GetTopLevelWebContents(web_contents));
    if (!manager) {
+--- a/chrome/browser/ui/webui/flags/flags_ui_handler.cc
++++ b/chrome/browser/ui/webui/flags/flags_ui_handler.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/webui/flags/flags_ui_handler.h"
+ 
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/about_flags.h"
+@@ -228,6 +229,10 @@
+                                        Profile::FromWebUI(web_ui())->GetPrefs())
+       .UpdateSessionManager();
+ #endif
++  // (Surf restarts itself)
++  if (splash::RestartBrowser()) {
++    return;
++  }
+   chrome::AttemptRestart();
+ }
+ 
 --- a/components/system_media_controls/linux/system_media_controls_linux.cc
 +++ b/components/system_media_controls/linux/system_media_controls_linux.cc
 @@ -7,6 +7,7 @@

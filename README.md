@@ -98,6 +98,31 @@ work; with SplashOS's CEF it reports each step to Surf (`surf-engine/src/webauth
 `surf-ui/src/webauthn.rs`). Passkeys offered in a form field's suggestions
 (conditional mediation) are not shown: such sites also have a button.
 
+### Devices, task manager, memory saver, reader view
+
+Sites that ask for a USB, serial, HID or Bluetooth device (WebUSB, Web
+Serial, WebHID, Web Bluetooth: keyboard configurators, firmware flashers,
+microcontroller editors) get Surf's list of the devices Chromium finds, to
+pick one or cancel (`devices.rs`). Chromium keeps mice, keyboards and
+tablets from sites (HID), as in Chrome.
+
+The task manager (Shift+Esc, or More Tools) lists the browser's processes:
+each tab, extension and other site's frame, the GPU and the services, with
+their memory (private, from `/proc`) and CPU; End Process stops one (a tab
+shows that it crashed, with Reload). Memory saver (Settings → Performance)
+puts tabs not shown for a while (1 hour by default) to sleep: Chromium
+unloads the page and keeps its history, and showing the tab loads it again.
+Tabs playing sound stay awake.
+
+Reader view (the book button in the address bar on articles, or
+Ctrl+Alt+R) shows the article alone, with its text size and light, sepia
+or dark colours to choose; again shows the page. It finds the article with
+Mozilla's Readability, as Firefox does (`reader/`, Apache-2.0).
+
+The media keys and the desktop's media controls (MPRIS) play and pause
+what plays, under Surf's name. chrome://flags turns on Chromium's
+experiments; its Relaunch restarts Surf.
+
 ### Translating pages
 
 A page in a language you do not read gets a translate button in the address
@@ -115,6 +140,13 @@ hidden browser that stops after three idle minutes. A translated page gets
 text as numbered tags; only text changes, so the page keeps working, and what
 it adds later is translated too. Frames inside a page are not translated.
 `surf-ui/src/translate/` has the button and the downloads.
+
+Password Checkup (the shield in Passwords) finds saved passwords that
+leaked in a data breach, that are used on more than one site, or that are
+easy to guess, with a button to open each site and change it. Leaks are
+looked up in Have I Been Pwned's Pwned Passwords, and only when asked: only
+the first 5 characters of each password's SHA-1 go out (k-anonymity), and
+the answers are padded.
 
 ### Addresses and payment cards
 
@@ -667,6 +699,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_ADBLOCK_DIR` | filter data (see above) |
 | `SURF_PAYWALL_DIR` | BPC's updated rules (see Paywalls) |
 | `SURF_SAFE_BROWSING_DIR` | the dangerous site lists (default `$XDG_CACHE_HOME/surf-browser/safe-browsing`) |
+| `SURF_MEMORY_SAVER_SECONDS` | Puts hidden tabs to sleep after this many seconds, in place of the setting (0: never) |
 | `SURF_EXTENSIONS_DIR` | installed extensions |
 | `SURF_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/surf-browser/favicons`) |
 | `SURF_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/surf-browser/bookmarks.json`) |
@@ -722,7 +755,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.15`, arguments in its notes). The
+  build with them (release `cef-158.0.7.16`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools (Surf's own) has Elements, Console and Network, not Chrome's

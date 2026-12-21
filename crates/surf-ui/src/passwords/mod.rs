@@ -7,6 +7,7 @@
 //! of the same site, which the list then names. Private windows use saved
 //! passwords but save none; Tor windows have nothing to do with them.
 
+mod checkup;
 mod csv;
 mod manager;
 pub mod store;
@@ -337,7 +338,10 @@ fn show_list(view: &WebView, entries: &[Entry], origin: &str, at: Option<(i32, i
             }),
         }
     });
-    show_choices(view, at, rows.collect(), "Manage Passwords…", show);
+    // (the window's action: its passwords dialog opens sites in it)
+    show_choices(view, at, rows.collect(), "Manage Passwords…", |view| {
+        let _ = WidgetExt::activate_action(view, "win.passwords", None);
+    });
 }
 
 /// Something to fill in a page's form with.

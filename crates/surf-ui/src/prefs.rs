@@ -316,6 +316,12 @@ impl Prefs {
     }
 
     /// Try https:// first for http:// addresses.
+    /// Memory saver: how long a tab stays hidden before it sleeps (None: never).
+    pub fn memory_saver(&self) -> Option<std::time::Duration> {
+        let minutes: u64 = self.get("memory-saver").as_str().unwrap_or("60").parse().ok()?;
+        (minutes > 0).then(|| std::time::Duration::from_secs(minutes * 60))
+    }
+
     pub fn safe_browsing(&self) -> bool {
         self.get("safe-browsing").as_bool().unwrap_or(true)
     }

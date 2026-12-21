@@ -150,6 +150,13 @@ fn main() -> ExitCode {
     surf_ui::translate::install();
     surf_ui::cast::install();
     surf_ui::webauthn::install();
+    surf_ui::devices::install();
+    // chrome://flags' Relaunch
+    surf_engine::set_restart_handler(|| {
+        if let Some(app) = gtk::gio::Application::default() {
+            app.activate_action(surf_ui::extensions::RESTART_ACTION.trim_start_matches("app."), None);
+        }
+    });
     // the Web Store's "Add to Chrome" goes through our installer
     surf_engine::set_store_handler(surf_ui::extensions::store_request);
     surf_ui::extensions::check_updates();

@@ -271,6 +271,7 @@ pub(crate) struct Inner {
     shield: gtk::MenuButton,
     /// Before it, on pages in another language (translate).
     translate: RefCell<Option<gtk::MenuButton>>,
+    reader: RefCell<Option<gtk::Button>>,
     /// The main menu's zoom percentage (also resets the zoom).
     zoom_label: gtk::Button,
     /// The window waits for every page to close before it goes away.
@@ -345,6 +346,7 @@ impl BrowserWindow {
         menu.append_section(None, &marks);
         let page = gio::Menu::new();
         page.append(Some("Find in Page…"), Some("win.find"));
+        page.append(Some("Reader View"), Some("win.reader"));
         page.append(Some("Print…"), Some("win.print"));
         page.append(Some("History"), Some("win.history"));
         page.append(Some("Downloads"), Some("win.downloads"));
@@ -356,6 +358,7 @@ impl BrowserWindow {
         if !private {
             more.append(Some("Install as App…"), Some("win.install-app"));
         }
+        more.append(Some("Task Manager"), Some("win.task-manager"));
         more.append(Some("Developer Tools"), Some("win.devtools"));
         page.append_submenu(Some("More Tools"), &more);
         menu.append_section(None, &page);
@@ -544,6 +547,7 @@ impl BrowserWindow {
             circuit,
             shield,
             translate: RefCell::new(None),
+            reader: RefCell::new(None),
             zoom_label,
             closing: Cell::new(false),
         });
@@ -1149,6 +1153,8 @@ impl Inner {
                 }
             }),
         );
+        // as Chrome's: Shift+Esc
+        ui::action(app, w, "win", "task-manager", &["<Shift>Escape"], with(|s| crate::task_manager::show(&s.window)));
         // the page, or the video on it (SplashOS Downloads)
         ui::action(
             app,
@@ -1419,10 +1425,16 @@ impl Inner {
                     });
                 }),
             );
-            let window = self.window.downgrade();
+            let (window, this) = (self.window.downgrade(), Rc::downgrade(self));
             ui::action(app, w, "win", "passwords", &[], move || {
                 if let Some(window) = window.upgrade() {
-                    crate::passwords::show(&window);
+                    let this = this.clone();
+                    let open: Rc<dyn Fn(&str)> = Rc::new(move |url| {
+                        if let Some(this) = this.upgrade() {
+                            this.add_tab(url, true);
+                        }
+                    });
+                    crate::passwords::show(&window, open);
                 }
             });
             let window = self.window.downgrade();
@@ -1530,6 +1542,20 @@ impl Inner {
             }
         });
         self.translate.replace(Some(translate));
+        let this = Rc::downgrade(self);
+        let reader = crate::reader::button(move || this.upgrade().and_then(|t| t.current()));
+        if let Some(address) = self.shield.parent().and_downcast::<gtk::Box>() {
+            reader.insert_before(&address, Some(&self.shield));
+        }
+        ui::action(app, w, "win", "reader", &["<Control><Alt>r"], {
+            let this = Rc::downgrade(self);
+            move || {
+                if let Some(view) = this.upgrade().and_then(|t| t.current()) {
+                    crate::reader::toggle(&view);
+                }
+            }
+        });
+        self.reader.replace(Some(reader));
         crate::shields::attach(
             &self.shield,
             &self.prefs,
@@ -2465,6 +2491,8 @@ impl Inner {
     fn add_view_at(self: &Rc<Self>, view: WebView, uri: Option<&str>, select: bool, pinned: bool) -> TabId {
         let id = TabId::next();
         view.set_vexpand(true);
+        crate::memory_saver::watch(&view);
+        crate::reader::watch(&view);
         let (prefs, v) = (self.prefs.clone(), view.downgrade());
         let search: Rc<dyn Fn(&str)> = Rc::new(move |words| {
             if let Some(v) = v.upgrade() {
@@ -4275,6 +4303,9 @@ impl Inner {
         self.sync_padlock(&view);
         if let Some(b) = self.translate.borrow().as_ref() {
             crate::translate::sync(b, &view);
+        }
+        if let Some(b) = self.reader.borrow().as_ref() {
+            crate::reader::sync(b, &view);
         }
         let (icon, tip) = crate::shields::icon(&view.uri());
         self.shield.set_icon_name(icon);

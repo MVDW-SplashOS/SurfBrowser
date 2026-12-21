@@ -10,6 +10,17 @@
      "libcef/browser/alloy/alloy_tab_interface.h",
      "libcef/browser/alloy/browser_platform_delegate_alloy.cc",
      "libcef/browser/alloy/browser_platform_delegate_alloy.h",
+--- a/libcef/browser/alloy/alloy_browser_host_impl.cc
++++ b/libcef/browser/alloy/alloy_browser_host_impl.cc
+@@ -68,6 +68,8 @@
+     content::kChromeUIBlobInternalsHost,
+     chrome::kChromeUIChromeURLsHost,
+     chrome::kChromeUICreditsHost,
++    // (Surf: chrome://flags)
++    chrome::kChromeUIFlagsHost,
+     content::kChromeUIGpuHost,
+     content::kChromeUIHistogramHost,
+     content::kChromeUIIndexedDBInternalsHost,
 --- a/libcef/browser/alloy/alloy_tab_interface.cc
 +++ b/libcef/browser/alloy/alloy_tab_interface.cc
 @@ -4,7 +4,15 @@
@@ -750,7 +761,7 @@
  
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,173 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -765,6 +776,7 @@
 +#define CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 +
 +#include <map>
++#include <optional>
 +#include <set>
 +#include <memory>
 +#include <string>
@@ -777,6 +789,7 @@
 +#include "ui/gfx/geometry/rect.h"
 +
 +namespace content {
++class RenderFrameHost;
 +class WebContents;
 +}
 +
@@ -794,6 +807,9 @@
 +
 +class AuthenticatorRequestDialogViewController;
 +struct AuthenticatorRequestDialogModel;
++namespace permissions {
++class ChooserController;
++}
 +
 +namespace splash {
 +
@@ -873,6 +889,18 @@
 +const Window* WindowOfTabId(int tab_id, int* browser_id);
 +int BrowserIdOf(const content::WebContents* contents);
 +
++// A site's request for a USB, serial, HID or Bluetooth device, shown by Surf:
++// a closure that closes the chooser, or nothing (`controller` untouched)
++// when no embedder listens.
++std::optional<base::OnceClosure> PickDevice(
++    content::RenderFrameHost* frame,
++    std::unique_ptr<permissions::ChooserController>& controller);
++// chrome://flags' Relaunch: false when no embedder listens.
++bool RestartBrowser();
++// Memory saver: puts a hidden, silent tab to sleep (its page is unloaded
++// and loads again when shown); false when it cannot.
++bool DiscardTab(int browser_id);
++
 +// The focused element of a windowless browser, for the embedder's input
 +// method (on only in editable fields, off in password ones, its window at
 +// the caret): sent as a "text_input" message when it changes.
@@ -909,7 +937,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,2088 @@
+@@ -0,0 +1,2351 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -972,7 +1000,15 @@
 +#include "content/public/browser/browsing_data_filter_builder.h"
 +#include "content/public/browser/browsing_data_remover.h"
 +#include "content/public/browser/host_zoom_map.h"
++#include "components/permissions/chooser_controller.h"
++#include "content/public/browser/browser_child_process_host.h"
++#include "content/public/browser/browser_child_process_host_iterator.h"
++#include "content/public/browser/child_process_data.h"
 +#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/common/process_type.h"
++#include "extensions/common/constants.h"
++#include "url/origin.h"
 +#include "extensions/browser/permissions/active_tab_permission_granter.h"
 +#include "extensions/common/api/extension_action/action_info.h"
 +#include "ui/base/accelerators/command.h"
@@ -2200,6 +2236,232 @@
 +  raw_ptr<AuthenticatorRequestDialogModel> model_;
 +};
 +
++// Chrome's device chooser (WebUSB, Web Serial, WebHID, Web Bluetooth) in
++// Surf: {"type":"device_chooser","chooser","browser","title","options",...}
++// to Surf, {"type":"device_chooser_action","chooser","action",...} back.
++class DeviceChooser : public permissions::ChooserController::View {
++ public:
++  DeviceChooser(int browser_id,
++                std::unique_ptr<permissions::ChooserController> controller)
++      : id_(NextId()),
++        browser_id_(browser_id),
++        controller_(std::move(controller)) {
++    Choosers()[id_] = this;
++    controller_->set_view(this);
++    Post();
++  }
++  ~DeviceChooser() override {
++    controller_->set_view(nullptr);
++    Choosers().erase(id_);
++    base::DictValue message;
++    message.Set("type", "device_chooser_gone");
++    message.Set("chooser", id_);
++    message.Set("browser", browser_id_);
++    Send(message);
++  }
++
++  static std::map<int, DeviceChooser*>& Choosers() {
++    static base::NoDestructor<std::map<int, DeviceChooser*>> choosers;
++    return *choosers;
++  }
++
++  // Closes it soon (the controller may be in a call), as Chrome's bubble
++  // does; without an answer the controller hears Close().
++  void CloseSoon() {
++    if (closing_) {
++      return;
++    }
++    closing_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&DeviceChooser::Destroy,
++                                  weak_factory_.GetWeakPtr()));
++  }
++  base::OnceClosure CloseClosure() {
++    return base::BindOnce(&DeviceChooser::CloseSoon,
++                          weak_factory_.GetWeakPtr());
++  }
++
++  // "select" (indices), "cancel", "rescan"
++  bool Act(const base::DictValue& m) {
++    const std::string* action = m.FindString("action");
++    if (!action || closing_) {
++      return false;
++    }
++    if (*action == "select") {
++      std::vector<size_t> indices;
++      if (const base::ListValue* list = m.FindList("indices")) {
++        for (const auto& v : *list) {
++          if (v.is_int() && v.GetInt() >= 0 &&
++              static_cast<size_t>(v.GetInt()) < controller_->NumOptions()) {
++            indices.push_back(static_cast<size_t>(v.GetInt()));
++          }
++        }
++      }
++      if (indices.empty()) {
++        return false;
++      }
++      answered_ = true;
++      controller_->Select(indices);
++      CloseSoon();
++    } else if (*action == "cancel") {
++      answered_ = true;
++      controller_->Cancel();
++      CloseSoon();
++    } else if (*action == "rescan") {
++      controller_->RefreshOptions();
++    } else {
++      return false;
++    }
++    return true;
++  }
++
++  // permissions::ChooserController::View:
++  void OnOptionsInitialized() override { Post(); }
++  void OnOptionAdded(size_t index) override { Post(); }
++  void OnOptionRemoved(size_t index) override { Post(); }
++  void OnOptionUpdated(size_t index) override { Post(); }
++  void OnAdapterEnabledChanged(bool enabled) override {
++    adapter_off_ = !enabled;
++    Post();
++  }
++  void OnAdapterAuthorizationChanged(bool authorized) override {
++    unauthorized_ = !authorized;
++    Post();
++  }
++  void OnRefreshStateChanged(bool refreshing) override {
++    refreshing_ = refreshing;
++    Post();
++  }
++
++ private:
++  static int NextId() {
++    static int next = 0;
++    return ++next;
++  }
++
++  void Destroy() {
++    if (!answered_) {
++      controller_->Close();
++    }
++    delete this;
++  }
++
++  void Post() {
++    if (closing_) {
++      return;
++    }
++    base::DictValue message;
++    message.Set("type", "device_chooser");
++    message.Set("chooser", id_);
++    message.Set("browser", browser_id_);
++    message.Set("title", controller_->GetTitle());
++    message.Set("ok", controller_->GetOkButtonLabel());
++    message.Set("none", controller_->GetNoOptionsText());
++    message.Set("multiple", controller_->AllowMultipleSelection());
++    message.Set("rescan", controller_->ShouldShowReScanButton());
++    message.Set("signal", controller_->ShouldShowIconBeforeText());
++    message.Set("refreshing", refreshing_);
++    message.Set("adapter_off",
++                adapter_off_ || controller_->ShouldShowAdapterOffView());
++    message.Set("unauthorized",
++                unauthorized_ || controller_->ShouldShowAdapterUnauthorizedView());
++    base::ListValue options;
++    for (size_t i = 0; i < controller_->NumOptions(); ++i) {
++      base::DictValue option;
++      option.Set("name", controller_->GetOption(i));
++      option.Set("paired", controller_->IsPaired(i));
++      option.Set("connected", controller_->IsConnected(i));
++      if (controller_->ShouldShowIconBeforeText()) {
++        option.Set("signal", controller_->GetSignalStrengthLevel(i));
++      }
++      options.Append(std::move(option));
++    }
++    message.Set("options", std::move(options));
++    Send(message);
++  }
++
++  const int id_;
++  const int browser_id_;
++  std::unique_ptr<permissions::ChooserController> controller_;
++  bool closing_ = false;
++  bool answered_ = false;
++  bool adapter_off_ = false;
++  bool unauthorized_ = false;
++  bool refreshing_ = false;
++  base::WeakPtrFactory<DeviceChooser> weak_factory_{this};
++};
++
++bool DeviceChooserAction(const base::DictValue& m) {
++  auto& choosers = DeviceChooser::Choosers();
++  auto it = choosers.find(m.FindInt("chooser").value_or(0));
++  return it != choosers.end() && it->second->Act(m);
++}
++
++// {"type":"processes"}: the browser's child processes, for Surf's task
++// manager: [{"pid","kind","name","tabs":[{"browser","title","url"}]}].
++base::DictValue Processes() {
++  base::ListValue list;
++  for (auto it = content::RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
++       it.Advance()) {
++    content::RenderProcessHost* host = it.GetCurrentValue();
++    if (!host->IsInitializedAndNotDead() || !host->GetProcess().IsValid()) {
++      continue;
++    }
++    base::DictValue process;
++    process.Set("pid", static_cast<int>(host->GetProcess().Pid()));
++    process.Set("kind", "renderer");
++    base::ListValue tabs;
++    std::set<std::pair<int, std::string>> seen;
++    host->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
++      auto* contents = content::WebContents::FromRenderFrameHost(frame);
++      if (!contents || !frame->IsActive()) {
++        return;
++      }
++      const int browser = BrowserIdOf(contents);
++      const GURL& url = frame->GetLastCommittedURL();
++      const bool main = frame->IsInPrimaryMainFrame();
++      // (one entry per page; a frame of another site in a page is listed
++      // as that site)
++      std::string key = main ? std::string() : url::Origin::Create(url).Serialize();
++      if (!seen.insert({browser, key}).second) {
++        return;
++      }
++      base::DictValue tab;
++      tab.Set("browser", browser);
++      tab.Set("title", contents->GetTitle());
++      tab.Set("url", main ? url.spec() : key);
++      tab.Set("subframe", !main);
++      if (url.SchemeIs(extensions::kExtensionScheme)) {
++        if (const extensions::Extension* extension =
++                extensions::ExtensionRegistry::Get(host->GetBrowserContext())
++                    ->enabled_extensions()
++                    .GetByID(std::string(url.host()))) {
++          tab.Set("extension", extension->name());
++        }
++      }
++      tabs.Append(std::move(tab));
++    });
++    process.Set("tabs", std::move(tabs));
++    list.Append(std::move(process));
++  }
++  for (content::BrowserChildProcessHostIterator it; !it.Done(); ++it) {
++    const base::Process& p = it.GetProcess();
++    if (!p.IsValid()) {
++      continue;
++    }
++    const content::ChildProcessData& data = it.GetData();
++    base::DictValue process;
++    process.Set("pid", static_cast<int>(p.Pid()));
++    process.Set("kind", content::GetProcessTypeNameInEnglish(data.process_type));
++    process.Set("name", data.name.empty() ? base::UTF8ToUTF16(data.metrics_name)
++                                          : data.name);
++    list.Append(std::move(process));
++  }
++  base::DictValue result;
++  result.Set("processes", std::move(list));
++  return result;
++}
++
 +bool WebAuthnAction(const base::DictValue& m) {
 +  auto& prompts = WebAuthnUi::Prompts();
 +  auto it = prompts.find(m.FindInt("browser").value_or(0));
@@ -2803,6 +3065,28 @@
 +  return std::make_unique<WebAuthnUi>(browser_id, model);
 +}
 +
++std::optional<base::OnceClosure> PickDevice(
++    content::RenderFrameHost* frame,
++    std::unique_ptr<permissions::ChooserController>& controller) {
++  const int browser_id =
++      BrowserIdOf(content::WebContents::FromRenderFrameHost(frame));
++  if (!g_handler || !browser_id || !controller) {
++    return std::nullopt;
++  }
++  auto* chooser = new DeviceChooser(browser_id, std::move(controller));
++  return chooser->CloseClosure();
++}
++
++bool RestartBrowser() {
++  if (!g_handler) {
++    return false;
++  }
++  base::DictValue message;
++  message.Set("type", "restart");
++  Send(message);
++  return true;
++}
++
 +int BrowserIdOf(const content::WebContents* contents) {
 +  if (!contents) {
 +    return 0;
@@ -2925,6 +3209,10 @@
 +    return splash::Cast(*type, *m);
 +  } else if (*type == "webauthn_action") {
 +    return splash::WebAuthnAction(*m);
++  } else if (*type == "discard") {
++    return splash::DiscardTab(m->FindInt("browser").value_or(0));
++  } else if (*type == "device_chooser_action") {
++    return splash::DeviceChooserAction(*m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
 +  } else if (*type == "set_shortcut") {
@@ -2977,12 +3265,15 @@
 +    result = splash::ExtensionOptions(*m);
 +  } else if (type == "omnibox_default") {
 +    result = splash::OmniboxDefault(*m);
++  } else if (type == "processes") {
++    result = splash::Processes();
 +  } else if (type == "extension_runtime") {
 +    // "extension_load" and "extension_unload" work
 +    result.Set("load", true);
 +    // 2: "pinned", "groups", bookmarks, options, shortcuts, omnibox;
-+    // 3: "clear_data"; 4: "default_zoom"; 5: "cast_devices"
-+    result.Set("features", 5);
++    // 3: "clear_data"; 4: "default_zoom"; 5: "cast_devices";
++    // 6: "processes", device choosers, chrome://flags
++    result.Set("features", 6);
 +  } else {
 +    return nullptr;
 +  }
@@ -3000,7 +3291,7 @@
 +}
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_functions.cc
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,713 @@
 +// SplashBrowser: extension functions that need Chromium's tab strip, done by
 +// the embedder instead (see splash_extension_host.h). They take the place of
 +// Chromium's in the function registry.
@@ -3677,6 +3968,24 @@
 +};
 +
 +}  // namespace
++
++bool DiscardTab(int browser_id) {
++  content::WebContents* contents = ContentsOfBrowser(browser_id);
++  if (!contents || contents->WasDiscarded() ||
++      contents->GetVisibility() == content::Visibility::VISIBLE ||
++      contents->IsCurrentlyAudible() ||
++      !contents->GetController().GetLastCommittedEntry()) {
++    return false;
++  }
++  contents->Discard(base::DoNothing());
++  base::DictValue message;
++  message.Set("type", "tab_discarded");
++  message.Set("browser", browser_id);
++  Notify(std::move(message));
++  extensions::DispatchTabUpdatedEventForContents(contents,
++                                                 {"discarded", "status"});
++  return true;
++}
 +
 +void RegisterFunctions() {
 +  auto& registry = ExtensionFunctionRegistry::GetInstance();

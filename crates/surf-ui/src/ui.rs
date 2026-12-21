@@ -30,11 +30,13 @@ pub fn style(css: &str) {
 pub fn install_icon() {
     const SVG: &[u8] = include_bytes!("../../../data/com.splashos.Surf.svg");
     const TRANSLATE: &[u8] = include_bytes!("../../../data/surf-translate-symbolic.svg");
+    const READER: &[u8] = include_bytes!("../../../data/surf-reader-symbolic.svg");
     let dir = glib::user_cache_dir().join("surf-browser/icons");
     let icons = dir.join("hicolor/scalable");
     for (file, svg) in [
         (icons.join("apps").join(format!("{}.svg", crate::APP_ID)), SVG),
         (icons.join("actions/surf-translate-symbolic.svg"), TRANSLATE),
+        (icons.join("actions/surf-reader-symbolic.svg"), READER),
     ] {
         if std::fs::read(&file).ok().as_deref() != Some(svg) {
             let written =

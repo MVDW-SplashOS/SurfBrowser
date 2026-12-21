@@ -175,6 +175,36 @@
       ]
     },
     {
+      "title": "Performance",
+      "settings": [
+        {
+          "key": "memory-saver",
+          "type": "choice",
+          "title": "Memory Saver",
+          "subtitle": "Puts tabs you have not looked at for a while to sleep, to free memory for other tabs and apps. A sleeping tab loads again when you go back to it. Tabs playing sound are kept awake.",
+          "default": "60",
+          "choices": [
+            {
+              "value": "0",
+              "title": "Off"
+            },
+            {
+              "value": "15",
+              "title": "After 15 Minutes"
+            },
+            {
+              "value": "60",
+              "title": "After 1 Hour"
+            },
+            {
+              "value": "240",
+              "title": "After 4 Hours"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "title": "Translation",
       "settings": [
         {

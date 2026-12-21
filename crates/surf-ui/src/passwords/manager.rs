@@ -16,7 +16,8 @@ fn copy_secret(widget: &impl IsA<gtk::Widget>, text: &str) {
     let _ = widget.clipboard().set_content(Some(&gdk::ContentProvider::new_union(&[plain, hint])));
 }
 
-pub fn show(parent: &impl IsA<gtk::Widget>) {
+/// `open` opens a site (from the checkup).
+pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let search = gtk::SearchEntry::builder().placeholder_text("Search passwords").hexpand(true).build();
     let banner = adw::Banner::builder().button_label("Unlock").build();
     let list = gtk::ListBox::builder()
@@ -46,6 +47,8 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&search));
     header.pack_start(&import);
+    let checkup = ui::icon_button("security-high-symbolic", "Password Checkup…");
+    header.pack_end(&checkup);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.add_top_bar(&banner);
@@ -108,6 +111,12 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
     let r = refresh.clone();
     search.connect_search_changed(move |_| r());
     state().listeners.borrow_mut().push(Rc::downgrade(&refresh));
+    let d = dialog.downgrade();
+    checkup.connect_clicked(move |_| {
+        if let Some(d) = d.upgrade() {
+            super::checkup::show(&d, open.clone());
+        }
+    });
     let d = dialog.downgrade();
     import.connect_clicked(move |_| {
         if let Some(d) = d.upgrade() {
