@@ -54,7 +54,7 @@ pub fn store() -> Bookmarks {
         s.get_or_init(|| {
             let path = std::env::var_os("SURF_BOOKMARKS")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| glib::user_data_dir().join("surf-browser").join("bookmarks.json"));
+                .unwrap_or_else(|| crate::profiles::data_dir().join("bookmarks.json"));
             Bookmarks::at(&path)
         })
         .clone()

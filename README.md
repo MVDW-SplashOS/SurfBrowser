@@ -232,6 +232,27 @@ before it starts again; then it welcomes you as new. Downloaded files, the
 filter lists and the logs stay. (On SplashOS, Surf's settings are a page
 of SplashOS Settings, which has no such button yet.)
 
+### Profiles
+
+Profiles keep people (or work and home) apart, as in Chrome: each has its
+own bookmarks, history, passwords, addresses and cards, cookies and
+sign-ins, extensions and settings. Main menu → Profiles opens a window of a
+profile, adds one, or opens a Guest window: a profile that starts empty,
+saves no passwords or cards, and is deleted when its windows close. Once
+there is more than one, the toolbar shows the window's profile by name,
+with the same menu. Manage Profiles renames and deletes them (its
+passwords and cards in the keyring go too; close its windows first).
+
+Each profile runs as a Surf process of its own (`--profile=ID`,
+`--guest`; application id `com.splashos.Surf.Profile_ID`), as Chromium
+opens one profile folder per process. The first profile keeps Surf's
+folders as they were; the others live in `profiles/ID` inside them
+(`$XDG_DATA_HOME/surf-browser`, `$XDG_CACHE_HOME/surf-browser`), with
+their settings in `settings.json` there (Surf's own Settings dialog, also
+on SplashOS) and their keyring items marked `surf-profile`. Filter lists,
+dangerous site lists, translation models and the GPU's state are shared.
+Websites are installed as apps from the first profile only.
+
 ### Extensions
 
 The Chrome Web Store works as in Chrome: "Add to Chrome" downloads the
@@ -741,6 +762,9 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   With a stock CEF (Spotify's, the development tree's) CEF pages are not
   Chrome tabs: extensions see no windows, their tabs have no index, and
   context menus, shortcuts, permission requests and side panels don't work.
+- Profiles: Tor windows of two profiles at once share one Tor (its folder
+  is the user's): the second profile's cannot start theirs while the first
+  runs. Websites install as apps from the first profile only.
 - Casting sends what a page's cast button offers (YouTube, a video); not a
   whole tab or the screen. Tested with emulated TVs only.
 - Passkeys are not offered in a form field's suggestions (conditional

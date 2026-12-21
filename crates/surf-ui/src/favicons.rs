@@ -18,7 +18,7 @@ thread_local! {
 fn dir() -> PathBuf {
     std::env::var_os("SURF_FAVICONS_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| glib::user_cache_dir().join("surf-browser").join("favicons"))
+        .unwrap_or_else(|| crate::profiles::cache_dir().join("favicons"))
 }
 
 /// The site part of an address (`example.com:8080`), if it has one.

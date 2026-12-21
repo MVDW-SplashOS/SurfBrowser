@@ -13,7 +13,6 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gtk::glib;
 use rusqlite::Connection;
 
 /// The schema, by version (`PRAGMA user_version`): each step once.
@@ -61,7 +60,7 @@ const MIGRATIONS: &[&str] = &[
 pub fn path() -> PathBuf {
     std::env::var_os("SURF_DATABASE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| glib::user_data_dir().join("surf-browser").join("browser.sqlite"))
+        .unwrap_or_else(|| crate::profiles::data_dir().join("browser.sqlite"))
 }
 
 /// Open (and create or bring up to date) the database at `path`.

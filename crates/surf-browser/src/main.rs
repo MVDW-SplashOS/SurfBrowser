@@ -57,6 +57,8 @@ fn main() -> ExitCode {
     if let Some(code) = surf_engine::run_subprocess() {
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
+    // which profile: before anything opens its files
+    surf_ui::profiles::init(&std::env::args().collect::<Vec<_>>());
     name_audio_stream();
     name_app();
     // SplashBrowser's profile becomes Surf's (before anything opens it)
@@ -92,9 +94,11 @@ fn main() -> ExitCode {
         eprintln!("cannot start GTK: {e}");
         return ExitCode::FAILURE;
     }
-    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
+    // one running Surf per profile
+    let app_id = surf_ui::profiles::app_id();
+    let app = adw::Application::builder().application_id(&app_id).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
     if let Err(e) = app.register(None::<&gio::Cancellable>) {
-        eprintln!("cannot register {APP_ID}: {e}");
+        eprintln!("cannot register {app_id}: {e}");
         return ExitCode::FAILURE;
     }
     if app.is_remote() {
@@ -151,6 +155,7 @@ fn main() -> ExitCode {
     surf_ui::cast::install();
     surf_ui::webauthn::install();
     surf_ui::devices::install();
+    surf_ui::profiles_ui::install(&app);
     // chrome://flags' Relaunch
     surf_engine::set_restart_handler(|| {
         if let Some(app) = gtk::gio::Application::default() {
@@ -383,6 +388,10 @@ fn main() -> ExitCode {
     drop(BROWSER_WINDOWS.with_borrow_mut(std::mem::take));
     runtime.shutdown();
     surf_ui::session::finish();
+    // (a guest's profile goes with its windows; not when it restarts)
+    if !RESTART.get() {
+        surf_ui::profiles::end_guest();
+    }
     let update = surf_ui::update::installed();
     if RESTART.get() {
         // the same process image again: the app's D-Bus name goes with exec
@@ -390,7 +399,9 @@ fn main() -> ExitCode {
         // (an updated AppImage: the new one)
         let exe = update.or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| PathBuf::from(&args[0]));
         restore_stderr();
-        let err = std::process::Command::new(exe).arg(RESTARTED).exec();
+        // (the same profile)
+        let profile = args.iter().filter(|a| a.starts_with("--profile=") || *a == "--guest");
+        let err = std::process::Command::new(exe).args(profile).arg(RESTARTED).exec();
         eprintln!("cannot restart: {err}");
     }
     ExitCode::from(status.value().clamp(0, 255) as u8)
@@ -455,13 +466,19 @@ fn open_web_app(app: &adw::Application, prefs: &Prefs, web_app: &surf_ui::web_ap
     BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));
 }
 
+/// The profile's (profiles.rs).
 fn data_dir(env: &str, name: &str) -> PathBuf {
-    std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| glib::user_data_dir().join("surf-browser").join(name))
+    std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| surf_ui::profiles::data_dir().join(name))
+}
+
+/// Not a person's: the same for every profile.
+fn shared_data_dir(env: &str, name: &str) -> PathBuf {
+    std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| surf_ui::profiles::shared_data_dir().join(name))
 }
 
 /// The user's filter data, then the package's (/usr/share/...).
 fn adblock_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![data_dir("SURF_ADBLOCK_DIR", "adblock")];
+    let mut dirs = vec![shared_data_dir("SURF_ADBLOCK_DIR", "adblock")];
     dirs.extend(glib::system_data_dirs().into_iter().map(|d| d.join("surf-browser").join("adblock")));
     dirs
 }
@@ -485,7 +502,7 @@ thread_local! {
 }
 
 fn check_lists() {
-    let dir = data_dir("SURF_ADBLOCK_DIR", "adblock");
+    let dir = shared_data_dir("SURF_ADBLOCK_DIR", "adblock");
     let now = std::time::SystemTime::now();
     let due = surf_adblock::update::due_lists(&dir, now);
     let resources_due = surf_adblock::update::resources_due(&dir, now);
@@ -617,7 +634,7 @@ fn load_safe_browsing_lists(check_only: bool) {
 /// Bypass Paywalls Clean's updated rules, as last fetched
 /// ($XDG_DATA_HOME/surf-browser/paywall/sites_updated.json).
 fn paywall_updates_file() -> PathBuf {
-    data_dir("SURF_PAYWALL_DIR", "paywall").join("sites_updated.json")
+    shared_data_dir("SURF_PAYWALL_DIR", "paywall").join("sites_updated.json")
 }
 
 fn load_paywall_updates() {
@@ -793,8 +810,10 @@ fn log_file() -> Option<std::fs::File> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?
         .join("surf-browser");
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("surf-browser.log");
-    let _ = std::fs::rename(&path, dir.join("surf-browser.log.old"));
+    // (each profile's Surf its own)
+    let name = surf_ui::profiles::current().map_or("surf-browser".to_string(), |id| format!("surf-browser-{id}"));
+    let path = dir.join(format!("{name}.log"));
+    let _ = std::fs::rename(&path, dir.join(format!("{name}.log.old")));
     std::fs::File::create(path).ok()
 }
 

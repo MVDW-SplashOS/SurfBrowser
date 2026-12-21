@@ -44,6 +44,8 @@ mod tor_page;
 pub mod translate;
 pub mod devices;
 pub mod memory_saver;
+pub mod profiles;
+pub mod profiles_ui;
 pub mod reader;
 pub mod task_manager;
 pub mod ui;

@@ -21,6 +21,7 @@ surf-engine.workspace = true
 surf-extensions.workspace = true
 ureq.workspace = true
 sha1_smol = "1"
+gdk4-wayland = { version = "0.9", features = ["v4_10"] }
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 log.workspace = true

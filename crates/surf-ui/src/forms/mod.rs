@@ -113,7 +113,7 @@ pub(crate) fn delete_cards(done: impl FnOnce() + 'static) {
 }
 
 fn on_event(view: &WebView, event: FormEvent) {
-    let on = Prefs::load().get(SETTING).as_bool() != Some(false);
+    let on = Prefs::load().get(SETTING).as_bool() != Some(false) && !crate::profiles::is_guest();
     let field = FIELD.get().wrapping_add(1);
     match event {
         FormEvent::Field { origin, kind, at } if on => {

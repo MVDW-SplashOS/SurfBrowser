@@ -86,7 +86,7 @@ thread_local! {
 }
 
 fn path() -> PathBuf {
-    glib::user_data_dir().join("surf-browser").join("session.json")
+    crate::profiles::data_dir().join("session.json")
 }
 
 fn read(path: &Path) -> File {

@@ -6,17 +6,17 @@
 use std::path::{Path, PathBuf};
 
 use adw::prelude::*;
-use gtk::glib;
 
 const MARK: &str = "delete-profile";
 
 /// Not personal: downloaded filter lists, how this computer's GPU draws,
-/// Surf's own icon.
-const KEEP_DATA: &[&str] = &["adblock"];
-const KEEP_CACHE: &[&str] = &["adblock", "gpu-frames-failed", "icons", "safe-browsing"];
+/// Surf's own icon; and the other profiles (profiles.rs).
+const KEEP_DATA: &[&str] = &["adblock", "profiles", "profiles.json"];
+const KEEP_CACHE: &[&str] =
+    &["adblock", "gpu-frames-failed", "gpu-render-node", "icons", "safe-browsing", "profiles", "guest"];
 
 fn data_dir() -> PathBuf {
-    glib::user_data_dir().join("surf-browser")
+    crate::profiles::data_dir()
 }
 
 fn mark() -> PathBuf {
@@ -76,10 +76,10 @@ pub fn delete_if_requested() -> bool {
     if !delete_requested() {
         return false;
     }
-    let settings = glib::user_config_dir().join("splashos/settings").join(format!("{}.json", crate::APP_ID));
+    let settings = crate::prefs::Prefs::path();
     let mut failed = false;
     failed |= !empty_dir(&data_dir(), KEEP_DATA);
-    failed |= !empty_dir(&glib::user_cache_dir().join("surf-browser"), KEEP_CACHE);
+    failed |= !empty_dir(&crate::profiles::cache_dir(), KEEP_CACHE);
     if let Err(e) = std::fs::remove_file(&settings)
         && e.kind() != std::io::ErrorKind::NotFound
     {

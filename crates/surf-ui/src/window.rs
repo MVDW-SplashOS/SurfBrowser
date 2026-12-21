@@ -333,6 +333,9 @@ impl BrowserWindow {
         windows.append(Some("New Private Window"), Some("app.new-private-window"));
         windows.append(Some("New Tor Window"), Some("app.new-tor-window"));
         menu.append_section(None, &windows);
+        let people = gio::Menu::new();
+        people.append_submenu(Some("Profiles"), &crate::profiles_ui::menu());
+        menu.append_section(None, &people);
         if session == Session::Tor {
             let tor = gio::Menu::new();
             tor.append(Some("New Tor Circuit for This Site"), Some("win.new-site-circuit"));
@@ -355,7 +358,8 @@ impl BrowserWindow {
         }
         let more = gio::Menu::new();
         more.append(Some("Save Page…"), Some("win.save-page"));
-        if !private {
+        // (an app's launcher opens the first profile)
+        if !private && crate::profiles::current().is_none() {
             more.append(Some("Install as App…"), Some("win.install-app"));
         }
         more.append(Some("Task Manager"), Some("win.task-manager"));
@@ -393,11 +397,16 @@ impl BrowserWindow {
             if button.is_active() && stale.replace(false) {
                 bookmarks::fill_menu(&list);
             }
+            // (another profile's Surf may have added one)
+            if button.is_active() {
+                crate::profiles_ui::refresh();
+            }
         });
         // not on SplashOS: the browser's own downloads, once there are any
         if !crate::on_splashos() {
             nav.append(&crate::download_list::toolbar_button());
         }
+        nav.append(&crate::profiles_ui::button());
         nav.append(&menu_button);
 
         let tab_view = adw::TabView::new();
@@ -1251,7 +1260,8 @@ impl Inner {
             "win",
             "settings",
             &["<Control>comma"],
-            with(|s| match crate::on_splashos() {
+            // (another profile's settings are in its own file: Surf's dialog)
+            with(|s| match crate::on_splashos() && crate::profiles::current().is_none() {
                 true => prefs::open_in_settings(),
                 false => crate::settings_dialog::show(&s.window, &s.prefs),
             }),
@@ -1809,6 +1819,7 @@ impl Inner {
                 );
             }
         });
+        crate::profiles_ui::name_window(self.window.upcast_ref());
         // what the compositor does with the window (minimized, hidden...)
         let this = Rc::downgrade(self);
         self.window.connect_realize(move |w| {

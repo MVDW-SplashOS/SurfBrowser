@@ -22,7 +22,7 @@ const WELCOMED: &str = "welcomed";
 /// Shows the welcome, once: on the first start of a new profile (someone
 /// coming from an older version has bookmarks or history already).
 pub fn first_start(window: &gtk::Window) {
-    let mark = glib::user_data_dir().join("surf-browser").join(WELCOMED);
+    let mark = crate::profiles::data_dir().join(WELCOMED);
     if mark.exists() || std::env::var_os("SURF_NO_WELCOME").is_some() {
         return;
     }

@@ -111,7 +111,10 @@ pub struct Prefs(Rc<Inner>);
 impl Prefs {
     /// The user's settings file.
     pub fn path() -> PathBuf {
-        glib::user_config_dir().join("splashos/settings").join(format!("{}.json", crate::APP_ID))
+        // (another profile's: in its folder)
+        crate::profiles::settings_file().unwrap_or_else(|| {
+            glib::user_config_dir().join("splashos/settings").join(format!("{}.json", crate::APP_ID))
+        })
     }
 
     /// The user's settings: one for the whole browser.

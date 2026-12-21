@@ -145,7 +145,7 @@ impl Address {
 }
 
 fn address_file() -> PathBuf {
-    gtk::glib::user_data_dir().join("surf-browser").join("addresses.json")
+    crate::profiles::data_dir().join("addresses.json")
 }
 
 pub fn addresses() -> Vec<Address> {
@@ -299,24 +299,22 @@ impl Card {
 }
 
 fn card_file() -> PathBuf {
-    gtk::glib::user_data_dir().join("surf-browser").join("cards.json")
+    crate::profiles::data_dir().join("cards.json")
 }
 
 fn store_in(k: &keyring::Keyring, card: &NewCard) -> Result<(), String> {
     let c = card.public(None);
     // the same card saved again replaces the old one
     let (expires, label) = (format!("{}/{}", c.month, c.year), format!("{} (Surf)", c.title()));
-    k.store(
-        &label,
-        &[
-            ("xdg:schema", SCHEMA),
-            ("last4", &c.last4),
-            ("brand", c.brand),
-            ("holder", &c.holder),
-            ("expires", &expires),
-        ],
-        &card.number,
-    )
+    let mut attributes = vec![
+        ("xdg:schema", SCHEMA),
+        ("last4", c.last4.as_str()),
+        ("brand", c.brand),
+        ("holder", c.holder.as_str()),
+        ("expires", expires.as_str()),
+    ];
+    attributes.extend(crate::profiles::keyring_attribute());
+    k.store(&label, &attributes, &card.number)
 }
 
 const BRANDS: [&str; 9] =
@@ -332,7 +330,7 @@ pub fn cards(unlock: bool) -> Result<Cards, String> {
             moved.iter().try_for_each(|c| store_in(k, c))?;
             write::<NewCard>(&path, &[])?;
         }
-        let found = k.search(&[("xdg:schema", SCHEMA)])?;
+        let found = k.search(&crate::profiles::keyring_search(SCHEMA))?;
         let (mut items, mut locked) = (found.open, found.locked);
         if unlock && !locked.is_empty() {
             let opened = k.unlock(locked.clone())?;
@@ -340,7 +338,7 @@ pub fn cards(unlock: bool) -> Result<Cards, String> {
             items.extend(opened);
         }
         let cards = items.iter().filter_map(|item| {
-            let mut a = k.attributes(item).ok()?;
+            let mut a = k.attributes(item).ok().filter(crate::profiles::owns)?;
             let mut take = |key: &str| a.remove(key).unwrap_or_default();
             let (month, year) = expiry(&take("expires"))?;
             let name = take("brand");

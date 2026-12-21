@@ -1,0 +1,299 @@
+//! Profiles, as Chrome's: people (or uses) with their own bookmarks,
+//! history, passwords, cookies, extensions and settings. Each profile is a
+//! Surf process of its own (`--profile=ID`), as Chromium can open one
+//! profile folder per process; a window of another profile opens that
+//! process, or a window in it when it runs. Guest windows (`--guest`) are a
+//! profile that is deleted when they close.
+//!
+//! The first profile keeps Surf's folders as they were; the others live in
+//! `profiles/ID` inside them. What belongs to the computer and not to a
+//! person stays shared: filter lists, dangerous site lists, translation
+//! models, the GPU's state, Tor.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use serde::{Deserialize, Serialize};
+
+/// This process's profile: None for the first one.
+static CURRENT: OnceLock<Option<String>> = OnceLock::new();
+
+const GUEST: &str = "guest";
+
+/// Reads `--profile=ID` or `--guest` from the arguments; before anything
+/// opens a profile's files.
+pub fn init(args: &[String]) {
+    let id = if args.iter().any(|a| a == "--guest") {
+        Some(GUEST.to_string())
+    } else {
+        args.iter().find_map(|a| a.strip_prefix("--profile=")).filter(|id| valid_id(id)).map(str::to_string)
+    };
+    let _ = CURRENT.set(id);
+    if is_guest() {
+        // a guest starts empty
+        remove_guest();
+    }
+}
+
+/// An id is a folder name and a part of the application id.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric()) && id != "default"
+}
+
+/// This process's profile id (None: the first profile).
+pub fn current() -> Option<&'static str> {
+    CURRENT.get().and_then(Option::as_deref)
+}
+
+pub fn is_guest() -> bool {
+    current() == Some(GUEST)
+}
+
+/// Surf's folder in `base` (data, cache): shared by all profiles.
+fn shared(base: PathBuf) -> PathBuf {
+    base.join("surf-browser")
+}
+
+/// Where the profile keeps its data.
+pub fn data_dir() -> PathBuf {
+    match current() {
+        None => shared_data_dir(),
+        Some(GUEST) => shared_cache_dir().join("guest/data"),
+        Some(id) => shared_data_dir().join("profiles").join(id),
+    }
+}
+
+/// Where the profile keeps its cache.
+pub fn cache_dir() -> PathBuf {
+    match current() {
+        None => shared_cache_dir(),
+        Some(GUEST) => shared_cache_dir().join("guest/cache"),
+        Some(id) => shared_cache_dir().join("profiles").join(id),
+    }
+}
+
+/// `$XDG_DATA_HOME/surf-browser`: the first profile's, and the shared data.
+pub fn shared_data_dir() -> PathBuf {
+    shared(glib::user_data_dir())
+}
+
+/// `$XDG_CACHE_HOME/surf-browser`.
+pub fn shared_cache_dir() -> PathBuf {
+    shared(glib::user_cache_dir())
+}
+
+/// The settings file of a profile other than the first (whose settings are
+/// SplashOS's, in Settings → Apps).
+pub fn settings_file() -> Option<PathBuf> {
+    current().map(|_| data_dir().join("settings.json"))
+}
+
+/// The application id: one running Surf per profile.
+pub fn app_id() -> String {
+    match current() {
+        None => crate::APP_ID.to_string(),
+        Some(id) => format!("{}.Profile_{id}", crate::APP_ID),
+    }
+}
+
+/// The keyring attribute that keeps profiles' passwords apart (none for the
+/// first profile, whose passwords are those saved before profiles).
+pub fn keyring_attribute() -> Option<(&'static str, &'static str)> {
+    current().map(|id| ("surf-profile", id))
+}
+
+/// Whether a keyring item with `attributes` is this profile's.
+pub fn owns(attributes: &std::collections::HashMap<String, String>) -> bool {
+    attributes.get("surf-profile").map(String::as_str) == current()
+}
+
+/// The attributes to look for this profile's items with.
+pub fn keyring_search(schema: &str) -> Vec<(&str, &str)> {
+    let mut a = vec![("xdg:schema", schema)];
+    a.extend(keyring_attribute());
+    a
+}
+
+fn remove_guest() {
+    let dir = shared_cache_dir().join(GUEST);
+    if let Err(e) = std::fs::remove_dir_all(&dir)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("surf-browser: {}: {e}", dir.display());
+    }
+}
+
+/// A guest window closed for good: its profile goes.
+pub fn end_guest() {
+    if is_guest() {
+        remove_guest();
+    }
+}
+
+// ---- the list --------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    /// None: the first profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+}
+
+fn list_file() -> PathBuf {
+    shared_data_dir().join("profiles.json")
+}
+
+/// The profiles, the first one first (named "Personal" until renamed).
+pub fn list() -> Vec<Profile> {
+    let mut list: Vec<Profile> =
+        std::fs::read(list_file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    list.retain(|p| p.id.as_deref().is_none_or(valid_id));
+    if !list.iter().any(|p| p.id.is_none()) {
+        list.insert(0, Profile { id: None, name: "Personal".into() });
+    }
+    list
+}
+
+fn save(list: &[Profile]) -> Result<(), String> {
+    let path = list_file();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let data = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    let new = path.with_extension("json.new");
+    std::fs::write(&new, data)
+        .and_then(|()| std::fs::rename(&new, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// This process's profile's name.
+pub fn current_name() -> String {
+    if is_guest() {
+        return "Guest".into();
+    }
+    list().into_iter().find(|p| p.id.as_deref() == current()).map(|p| p.name).unwrap_or_else(|| "Profile".into())
+}
+
+/// A new id: the lowest "pN" not taken.
+fn new_id(list: &[Profile]) -> String {
+    (2..).map(|n| format!("p{n}")).find(|id| !list.iter().any(|p| p.id.as_deref() == Some(id))).expect("an id")
+}
+
+/// Adds a profile; its id.
+pub fn add(name: &str) -> Result<String, String> {
+    let mut list = list();
+    let id = new_id(&list);
+    list.push(Profile { id: Some(id.clone()), name: name.trim().to_string() });
+    save(&list)?;
+    Ok(id)
+}
+
+pub fn rename(id: Option<&str>, name: &str) -> Result<(), String> {
+    let mut list = list();
+    let p = list.iter_mut().find(|p| p.id.as_deref() == id).ok_or("no such profile")?;
+    p.name = name.trim().to_string();
+    save(&list)
+}
+
+/// Whether a profile's Surf runs now (it owns its application id).
+pub fn running(id: Option<&str>) -> bool {
+    let name = match id {
+        None => crate::APP_ID.to_string(),
+        Some(id) => format!("{}.Profile_{id}", crate::APP_ID),
+    };
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>) else { return false };
+    bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&(name,).to_variant()),
+        Some(glib::VariantTy::new("(b)").expect("type")),
+        gio::DBusCallFlags::NONE,
+        1000,
+        None::<&gio::Cancellable>,
+    )
+    .ok()
+    .and_then(|v| v.get::<(bool,)>())
+    .is_some_and(|(b,)| b)
+}
+
+/// Deletes a profile other than the first, with all it keeps (its
+/// passwords in the keyring go by `done`'s caller). Not while it runs.
+pub fn remove(id: &str) -> Result<(), String> {
+    if !valid_id(id) || id == GUEST {
+        return Err("not a profile that can be deleted".into());
+    }
+    if running(Some(id)) {
+        return Err("Close its windows first".into());
+    }
+    let mut list = list();
+    list.retain(|p| p.id.as_deref() != Some(id));
+    save(&list)?;
+    for dir in [shared_data_dir().join("profiles").join(id), shared_cache_dir().join("profiles").join(id)] {
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{}: {e}", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Opens a window of a profile (None: the first; Some("guest"): a guest
+/// window): in this process for its own, else by starting Surf for it (a
+/// running one opens a window).
+pub fn open(id: Option<&str>) {
+    if id == current() && !is_guest() {
+        if let Some(app) = gio::Application::default() {
+            app.activate();
+        }
+        return;
+    }
+    // an AppImage runs from a mount that goes when it ends: the image itself
+    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok());
+    let Some(exe) = exe else { return };
+    let mut command = std::process::Command::new(exe);
+    match id {
+        None => {}
+        Some(GUEST) => {
+            command.arg("--guest");
+        }
+        Some(id) => {
+            command.arg(format!("--profile={id}"));
+        }
+    }
+    // (not this one's log)
+    command.env_remove("SURF_PROFILE_DIR");
+    match command.spawn() {
+        Ok(child) => {
+            log::info!("profiles: opened {} (process {})", id.unwrap_or("the first profile"), child.id());
+            // reaped when it ends
+            std::thread::spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log::warn!("profiles: cannot start Surf for {id:?}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids() {
+        assert!(valid_id("p2") && valid_id("guest"));
+        assert!(!valid_id("") && !valid_id("../x") && !valid_id("a.b") && !valid_id("default"));
+        let list =
+            vec![Profile { id: None, name: "Personal".into() }, Profile { id: Some("p2".into()), name: "Work".into() }];
+        assert_eq!(new_id(&list), "p3");
+        assert_eq!(new_id(&list[..1]), "p2");
+        let json = serde_json::to_string(&list).unwrap();
+        assert_eq!(json, r#"[{"name":"Personal"},{"id":"p2","name":"Work"}]"#);
+    }
+}

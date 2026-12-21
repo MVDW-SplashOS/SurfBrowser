@@ -251,7 +251,8 @@ fn take_sent(view: &WebView) -> Option<Login> {
 // ---- sign-in dialogs (HTTP authentication, prompts.rs) ---------------------
 
 fn enabled() -> bool {
-    Prefs::load().get(SETTING).as_bool() != Some(false)
+    // (a guest's would outlive it, in the keyring)
+    Prefs::load().get(SETTING).as_bool() != Some(false) && !crate::profiles::is_guest()
 }
 
 /// The sign-in saved for exactly `origin`, if there is one.

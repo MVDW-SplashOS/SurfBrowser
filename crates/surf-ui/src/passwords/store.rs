@@ -46,7 +46,7 @@ pub struct Loaded {
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn file() -> PathBuf {
-    gtk::glib::user_data_dir().join("surf-browser").join("passwords.json")
+    crate::profiles::data_dir().join("passwords.json")
 }
 
 use crate::keyring::missing as no_keyring;
@@ -93,8 +93,11 @@ fn put(list: &mut Vec<Login>, login: Login) {
     list.push(login);
 }
 
-fn attributes(login: &Login) -> [(&str, &str); 3] {
-    [("xdg:schema", SCHEMA), ("origin", &login.origin), ("username", &login.username)]
+fn attributes(login: &Login) -> Vec<(&str, &str)> {
+    let mut a = vec![("xdg:schema", SCHEMA), ("origin", login.origin.as_str()), ("username", login.username.as_str())];
+    // (another profile's are kept apart)
+    a.extend(crate::profiles::keyring_attribute());
+    a
 }
 
 fn store_in(k: &keyring::Keyring, login: &Login) -> Result<(), String> {
@@ -116,7 +119,7 @@ pub fn load(unlock: bool) -> Result<Loaded, String> {
             write_file(&path, &[])?;
             log::info!("passwords: {} moved into the keyring", moved.len());
         }
-        let found = k.search(&[("xdg:schema", SCHEMA)])?;
+        let found = k.search(&crate::profiles::keyring_search(SCHEMA))?;
         let (mut items, mut locked) = (found.open, found.locked);
         if unlock && !locked.is_empty() {
             let opened = k.unlock(locked.clone())?;
@@ -126,6 +129,9 @@ pub fn load(unlock: bool) -> Result<Loaded, String> {
         let mut entries = Vec::new();
         for item in items {
             let Ok(mut a) = k.attributes(&item) else { continue };
+            if !crate::profiles::owns(&a) {
+                continue;
+            }
             if let Some(origin) = a.remove("origin") {
                 let username = a.remove("username").unwrap_or_default();
                 entries.push(Entry { origin, username, place: Place::Keyring(item.as_str().to_string()) });
