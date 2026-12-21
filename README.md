@@ -424,10 +424,12 @@ cache (with the page's cookies) and opened there the same way.
 
 Not on SplashOS the browser handles downloads itself
 (`download_list.rs`): files go to the folder of its Settings (the Downloads
-folder by default), its Downloads dialog lists them (`Ctrl+Shift+Y`, and a
-toolbar button once something downloads) with progress, Pause/Resume,
-Cancel, Try Again, Open and Show in Folder, kept in the browser's database
-(below).
+folder by default), its Downloads dialog lists them (`Ctrl+Shift+Y`) with
+progress, Pause/Resume, Cancel, Try Again, Open and Show in Folder, kept in
+the browser's database (below). Once something downloads, a toolbar button
+shows: a ring around it fills as the running downloads go on, and it drops
+down the five newest (by itself when a download starts in that window),
+with Show All Downloads and the folder, as in Chrome.
 Magnet links go to the system's torrent app, and `.torrent` files download
 like any other file.
 

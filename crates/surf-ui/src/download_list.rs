@@ -529,9 +529,109 @@ struct Running {
     bar: gtk::ProgressBar,
 }
 
+/// A list of downloads that follows the store (the newest `limit`, or
+/// all), and the closure that keeps it current: keep it alive as long as
+/// the list. `parent` is for opening files.
+fn download_rows(parent: Option<gtk::Window>, limit: Option<usize>) -> (gtk::ListBox, Rc<dyn Fn()>) {
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let running: Rc<RefCell<HashMap<u32, Running>>> = Rc::default();
+    let fill: Rc<dyn Fn()> = {
+        let (list, running) = (list.clone(), running.clone());
+        Rc::new(move || {
+            while let Some(c) = list.first_child() {
+                list.remove(&c);
+            }
+            running.borrow_mut().clear();
+            let items = store().items();
+            for (index, i) in items.iter().enumerate().take(limit.unwrap_or(usize::MAX)) {
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&i.name()).as_str())
+                    .subtitle(glib::markup_escape_text(&status(i)).as_str())
+                    .title_lines(1)
+                    .subtitle_lines(1)
+                    .build();
+                row.add_prefix(&icon(i));
+                match i.state {
+                    State::Running | State::Paused => {
+                        let bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(120).build();
+                        if limit.is_some() {
+                            // (narrow: under the name)
+                            bar.set_width_request(60);
+                        }
+                        bar.set_fraction(fraction(i));
+                        if i.total <= 0 && i.state == State::Running {
+                            bar.pulse();
+                        }
+                        row.add_suffix(&bar);
+                        let toggle = if i.state == State::Running {
+                            let b = ui_button("media-playback-pause-symbolic", "Pause");
+                            b.connect_clicked(move |_| store().pause(index));
+                            b
+                        } else {
+                            let b = ui_button("media-playback-start-symbolic", "Resume");
+                            b.connect_clicked(move |_| store().resume(index));
+                            b
+                        };
+                        row.add_suffix(&toggle);
+                        let cancel = ui_button("process-stop-symbolic", "Cancel");
+                        cancel.connect_clicked(move |_| store().cancel(index));
+                        row.add_suffix(&cancel);
+                        if let Some(id) = i.id.filter(|_| i.state == State::Running) {
+                            running.borrow_mut().insert(id, Running { row: row.clone(), bar });
+                        }
+                    }
+                    State::Failed => {
+                        row.add_css_class("dim-label");
+                        let again = ui_button("view-refresh-symbolic", "Try Again");
+                        again.set_tooltip_text(Some(if i.received > 0 { "Go On" } else { "Try Again" }));
+                        again.connect_clicked(move |_| store().resume(index));
+                        row.add_suffix(&again);
+                    }
+                    State::Done if i.path.exists() => {
+                        let show = ui_button("folder-open-symbolic", "Show in Folder");
+                        let (path, w) = (i.path.clone(), parent.clone());
+                        show.connect_clicked(move |_| launch(&path, true, w.clone()));
+                        row.add_suffix(&show);
+                        row.set_activatable(true);
+                        row.set_tooltip_text(Some("Open"));
+                        let (path, w) = (i.path.clone(), parent.clone());
+                        row.connect_activated(move |_| launch(&path, false, w.clone()));
+                    }
+                    _ => row.add_css_class("dim-label"),
+                }
+                if !i.unfinished() && limit.is_none() {
+                    let remove = ui_button("window-close-symbolic", "Remove from List");
+                    remove.connect_clicked(move |_| store().remove(index));
+                    row.add_suffix(&remove);
+                }
+                list.append(&row);
+            }
+        })
+    };
+    fill();
+    let weak = Rc::downgrade(&fill);
+    store().connect_changed(move |change| {
+        let Some(fill) = weak.upgrade() else { return };
+        if let Change::Progress(id) = change
+            && let (Some(shown), Some(i)) = (running.borrow().get(&id), store().item(id))
+        {
+            shown.row.set_subtitle(&glib::markup_escape_text(&status(&i)));
+            if i.total > 0 {
+                shown.bar.set_fraction(fraction(&i));
+            } else {
+                shown.bar.pulse();
+            }
+            return;
+        }
+        fill();
+    });
+    (list, fill)
+}
+
 /// The Downloads dialog.
 pub fn show(parent: &impl IsA<gtk::Widget>) {
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let parent_window = parent.as_ref().root().and_downcast::<gtk::Window>();
+    let (list, fill) = download_rows(parent_window.clone(), None);
     let empty = adw::StatusPage::builder()
         .icon_name("folder-download-symbolic")
         .title("No Downloads")
@@ -567,131 +667,122 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
     view.set_content(Some(&stack));
     let dialog = adw::Dialog::builder().title("Downloads").content_width(640).content_height(560).child(&view).build();
 
-    let running: Rc<RefCell<HashMap<u32, Running>>> = Rc::default();
-    let window = || parent.as_ref().root().and_downcast::<gtk::Window>();
-    let parent_window = window();
-
-    let fill: Rc<dyn Fn()> = {
-        let (list, stack, clear, running) = (list.clone(), stack.clone(), clear.clone(), running.clone());
-        let parent_window = parent_window.clone();
-        Rc::new(move || {
-            while let Some(c) = list.first_child() {
-                list.remove(&c);
-            }
-            running.borrow_mut().clear();
+    let sync = {
+        let (stack, clear) = (stack.clone(), clear.clone());
+        move || {
             let items = store().items();
             stack.set_visible_child_name(if items.is_empty() { "empty" } else { "list" });
             clear.set_sensitive(items.iter().any(|i| !i.unfinished()));
-            for (index, i) in items.iter().enumerate() {
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&i.name()).as_str())
-                    .subtitle(glib::markup_escape_text(&status(i)).as_str())
-                    .title_lines(1)
-                    .subtitle_lines(1)
-                    .build();
-                row.add_prefix(&icon(i));
-                match i.state {
-                    State::Running | State::Paused => {
-                        let bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(120).build();
-                        bar.set_fraction(fraction(i));
-                        if i.total <= 0 && i.state == State::Running {
-                            bar.pulse();
-                        }
-                        row.add_suffix(&bar);
-                        let toggle = if i.state == State::Running {
-                            let b = ui_button("media-playback-pause-symbolic", "Pause");
-                            b.connect_clicked(move |_| store().pause(index));
-                            b
-                        } else {
-                            let b = ui_button("media-playback-start-symbolic", "Resume");
-                            b.connect_clicked(move |_| store().resume(index));
-                            b
-                        };
-                        row.add_suffix(&toggle);
-                        let cancel = ui_button("process-stop-symbolic", "Cancel");
-                        cancel.connect_clicked(move |_| store().cancel(index));
-                        row.add_suffix(&cancel);
-                        if let Some(id) = i.id.filter(|_| i.state == State::Running) {
-                            running.borrow_mut().insert(id, Running { row: row.clone(), bar });
-                        }
-                    }
-                    State::Failed => {
-                        row.add_css_class("dim-label");
-                        let again = ui_button("view-refresh-symbolic", "Try Again");
-                        again.set_tooltip_text(Some(if i.received > 0 { "Go On" } else { "Try Again" }));
-                        again.connect_clicked(move |_| store().resume(index));
-                        row.add_suffix(&again);
-                    }
-                    State::Done if i.path.exists() => {
-                        let show = ui_button("folder-open-symbolic", "Show in Folder");
-                        let (path, w) = (i.path.clone(), parent_window.clone());
-                        show.connect_clicked(move |_| launch(&path, true, w.clone()));
-                        row.add_suffix(&show);
-                        row.set_activatable(true);
-                        row.set_tooltip_text(Some("Open"));
-                        let (path, w) = (i.path.clone(), parent_window.clone());
-                        row.connect_activated(move |_| launch(&path, false, w.clone()));
-                    }
-                    _ => row.add_css_class("dim-label"),
-                }
-                if !i.unfinished() {
-                    let remove = ui_button("window-close-symbolic", "Remove from List");
-                    remove.connect_clicked(move |_| store().remove(index));
-                    row.add_suffix(&remove);
-                }
-                list.append(&row);
-            }
-        })
-    };
-    fill();
-    let weak = Rc::downgrade(&fill);
-    let r = running.clone();
-    store().connect_changed(move |change| {
-        let Some(fill) = weak.upgrade() else { return };
-        if let Change::Progress(id) = change
-            && let (Some(shown), Some(i)) = (r.borrow().get(&id), store().item(id))
-        {
-            shown.row.set_subtitle(&glib::markup_escape_text(&status(&i)));
-            if i.total > 0 {
-                shown.bar.set_fraction(fraction(&i));
-            } else {
-                shown.bar.pulse();
-            }
-            return;
         }
-        fill();
+    };
+    sync();
+    let alive = Rc::downgrade(&fill);
+    store().connect_changed(move |change| {
+        if change == Change::List && alive.upgrade().is_some() {
+            sync();
+        }
     });
-    // the closure lives as long as the dialog
+    // the list lives as long as the dialog
     dialog.connect_closed(move |_| {
         let _ = &fill;
     });
     clear.connect_clicked(|_| store().clear());
     let w = parent_window.clone();
-    folder.connect_clicked(move |_| {
-        let dir = crate::prefs::Prefs::load().download_folder();
-        let _ = std::fs::create_dir_all(&dir);
-        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&dir)));
-        launcher.launch(w.as_ref(), None::<&gio::Cancellable>, |r| {
-            if let Err(e) = r {
-                log::warn!("cannot open the downloads folder: {e}");
-            }
-        });
-    });
+    folder.connect_clicked(move |_| open_folder(w.as_ref()));
     dialog.present(Some(parent));
+}
+
+fn open_folder(window: Option<&gtk::Window>) {
+    let dir = crate::prefs::Prefs::load().download_folder();
+    let _ = std::fs::create_dir_all(&dir);
+    let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&dir)));
+    launcher.launch(window, None::<&gio::Cancellable>, |r| {
+        if let Err(e) = r {
+            log::warn!("cannot open the downloads folder: {e}");
+        }
+    });
 }
 
 fn ui_button(icon: &str, tip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["flat"]).build()
 }
 
+/// Downloads shown in the toolbar's dropdown.
+const RECENT: usize = 5;
+
 /// The toolbar's Downloads button: shown once something downloads, and
-/// highlighted while something does.
-pub fn toolbar_button() -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name("folder-download-symbolic")
-        .tooltip_text("Downloads")
-        .action_name("win.downloads")
+/// highlighted while something does. It drops down the newest downloads,
+/// as Chrome's does, and drops down by itself when a download starts.
+pub fn toolbar_button() -> gtk::MenuButton {
+    let button = gtk::MenuButton::builder().tooltip_text("Downloads").build();
+    // the icon, and around it a ring that fills as the downloads go on
+    let ring = gtk::DrawingArea::builder().content_width(24).content_height(24).can_target(false).build();
+    ring.set_draw_func(|area, cr, width, height| {
+        let Some(progress) = overall_progress(&store().items()) else { return };
+        let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let radius = cx.min(cy) - 1.5;
+        let fg = area.color();
+        cr.set_line_width(2.0);
+        cr.set_source_rgba(f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue()), 0.2);
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        if let Some(fraction) = progress {
+            let accent = adw::StyleManager::default().accent_color_rgba();
+            cr.set_source_rgba(f64::from(accent.red()), f64::from(accent.green()), f64::from(accent.blue()), 1.0);
+            let start = -std::f64::consts::FRAC_PI_2;
+            cr.arc(cx, cy, radius, start, start + std::f64::consts::TAU * fraction.clamp(0.02, 1.0));
+            let _ = cr.stroke();
+        }
+    });
+    let image = gtk::Image::from_icon_name("folder-download-symbolic");
+    // (centred in the ring's square)
+    image.set_size_request(24, 24);
+    let overlay = gtk::Overlay::builder().child(&image).build();
+    overlay.add_overlay(&ring);
+    button.set_child(Some(&overlay));
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .width_request(380)
         .build();
+    let heading = gtk::Label::builder().label("Recent Downloads").xalign(0.0).css_classes(["heading"]).build();
+    content.append(&heading);
+    let (list, fill) = download_rows(None, Some(RECENT));
+    content.append(&list);
+    let footer = gtk::Box::builder().spacing(6).build();
+    let all = gtk::Button::builder()
+        .label("Show All Downloads")
+        .action_name("win.downloads")
+        .hexpand(true)
+        .halign(gtk::Align::Start)
+        .css_classes(["flat"])
+        .build();
+    let folder = ui_button("folder-open-symbolic", "Open Downloads Folder");
+    footer.append(&all);
+    footer.append(&folder);
+    content.append(&footer);
+    let popover = gtk::Popover::builder().child(&content).build();
+    button.set_popover(Some(&popover));
+    let p = popover.downgrade();
+    all.connect_clicked(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+    });
+    let (p, b) = (popover.downgrade(), button.downgrade());
+    folder.connect_clicked(move |_| {
+        let window = b.upgrade().and_then(|b| b.root()).and_downcast::<gtk::Window>();
+        open_folder(window.as_ref());
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+    });
+
+    let newest: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(store().items().first().map(|i| i.row)));
     let sync = {
         let button = button.downgrade();
         move || {
@@ -709,15 +800,60 @@ pub fn toolbar_button() -> gtk::Button {
                 button.remove_css_class("accent");
                 button.set_tooltip_text(Some("Downloads"));
             }
+            // a new download: show it, in the window it started from
+            let first = s.items().first().map(|i| (i.row, i.state));
+            let key = first.map(|(k, _)| k);
+            if key != newest.get() {
+                newest.set(key);
+                let window = button.root().and_downcast::<gtk::Window>();
+                if first.is_some_and(|(_, state)| state == State::Running)
+                    && window.is_some_and(|w| w.is_active())
+                    && button.is_mapped()
+                {
+                    button.popup();
+                }
+            }
         }
     };
     sync();
+    let alive = Rc::downgrade(&fill);
+    let ring = ring.downgrade();
     store().connect_changed(move |change| {
+        if alive.upgrade().is_none() {
+            return;
+        }
+        if let Some(ring) = ring.upgrade() {
+            ring.queue_draw();
+        }
         if change == Change::List {
             sync();
         }
     });
+    keep_alive(&button, fill);
     button
+}
+
+/// How far the running downloads are, together: None when none runs,
+/// Some(None) when their sizes are unknown.
+fn overall_progress(items: &[Item]) -> Option<Option<f64>> {
+    let running: Vec<_> = items.iter().filter(|i| i.state == State::Running).collect();
+    if running.is_empty() {
+        return None;
+    }
+    let known: Vec<_> = running.iter().filter(|i| i.total > 0).collect();
+    if known.is_empty() {
+        return Some(None);
+    }
+    let total: i64 = known.iter().map(|i| i.total).sum();
+    let received: i64 = known.iter().map(|i| i.received.min(i.total)).sum();
+    Some(Some(received as f64 / total as f64))
+}
+
+/// Keeps the list's `fill` alive as long as `button`.
+fn keep_alive(button: &gtk::MenuButton, fill: Rc<dyn Fn()>) {
+    button.connect_destroy(move |_| {
+        let _ = &fill;
+    });
 }
 
 #[cfg(test)]
@@ -734,6 +870,26 @@ mod tests {
             speed: 1000,
             state,
         }
+    }
+
+    #[test]
+    fn overall() {
+        let item = |received, total, state| Item {
+            row: 0,
+            url: String::new(),
+            path: PathBuf::new(),
+            received,
+            total,
+            state,
+            started: 0,
+            id: None,
+            speed: 0,
+            error: String::new(),
+        };
+        assert_eq!(overall_progress(&[item(5, 10, State::Done)]), None);
+        assert_eq!(overall_progress(&[item(5, -1, State::Running)]), Some(None));
+        let both = [item(1, 4, State::Running), item(3, 4, State::Running), item(0, -1, State::Running)];
+        assert_eq!(overall_progress(&both), Some(Some(0.5)));
     }
 
     #[test]
