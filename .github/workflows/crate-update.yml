@@ -93,7 +93,7 @@ jobs:
           CODE: ${{ steps.check.outputs.code }}
         run: |
           number="$(gh issue list --state open --limit 200 --json number,title \
-              --jq "[.[] | select(.title | startswith(\"Crate updates: \") and endswith(\", $CHANNEL)\"))][0].number // empty")"
+              --jq "[.[] | select((.title | startswith(\"Crate updates: \")) and (.title | endswith(\", $CHANNEL\")))][0].number // empty")"
           if [ "$CODE" = 0 ]; then
               # nothing to update (merged, or updated by hand)
               [ -z "$number" ] || gh issue close "$number" --comment "The crates are up to date ($CHANNEL)."
