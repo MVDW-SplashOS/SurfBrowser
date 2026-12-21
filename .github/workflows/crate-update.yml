@@ -1,0 +1,123 @@
+# Looks for newer crates once a day, and whether Surf still passes clippy
+# and its tests with them (tools/crate_update.py), as engine-update.yml does
+# for CEF. compatible: what Cargo.toml allows (Cargo.lock only); breaking:
+# new major versions too. Updates get one issue per channel, kept up to
+# date, and the updated files on the branch crate-update/<channel> to open
+# a pull request from; the issue closes when there are none. Crates pinned
+# with `=` (cef, adblock) stay: cef comes with the engine.
+name: crate update
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "53 6 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "tools/crate_update.py"
+      - ".github/workflows/crate-update.yml"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: crate-update
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    # GTK 4.16 / libadwaita 1.6 or newer, as ci.yml
+    container: debian:trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [compatible, breaking]
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git gh build-essential cmake pkg-config \
+            libgtk-4-dev libadwaita-1-dev python3
+
+      - name: Checkout the sources
+        uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # `cargo update --breaking` is nightly cargo's only
+      - name: Set up nightly cargo
+        if: matrix.channel == 'breaking'
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Cache CEF
+        uses: actions/cache@v4
+        with:
+          path: .cef
+          key: cef-${{ hashFiles('.cargo/config.toml') }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: crate-update-${{ matrix.channel }}
+
+      - name: Check
+        id: check
+        run: |
+          set +e
+          python3 tools/crate_update.py --channel ${{ matrix.channel }} --report report.md
+          code=$?
+          [ -f report.md ] && cat report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 10 ] || [ "$code" = 11 ]
+
+      - name: Push the updates
+        if: steps.check.outputs.code != '0'
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "crate-update/$CHANNEL"
+          git commit -qam "Crate updates ($CHANNEL)" -m "$(tail -n +3 report.md | grep '^| [A-Z]' | sed 's/^| //; s/ |$//; s/ | / /g')"
+          git push -f origin "crate-update/$CHANNEL"
+
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ matrix.channel }}
+          CODE: ${{ steps.check.outputs.code }}
+        run: |
+          number="$(gh issue list --state open --limit 200 --json number,title \
+              --jq "[.[] | select(.title | startswith(\"Crate updates: \") and endswith(\", $CHANNEL)\"))][0].number // empty")"
+          if [ "$CODE" = 0 ]; then
+              # nothing to update (merged, or updated by hand)
+              [ -z "$number" ] || gh issue close "$number" --comment "The crates are up to date ($CHANNEL)."
+              git config --global --add safe.directory "$GITHUB_WORKSPACE"
+              git push origin --delete "crate-update/$CHANNEL" 2>/dev/null || true
+              exit 0
+          fi
+          title="$(head -1 report.md)"
+          {
+              tail -n +2 report.md
+              echo
+              echo "## Taking them"
+              echo
+              echo "The updated files are on the branch \`crate-update/$CHANNEL\`:"
+              echo "[open a pull request](https://github.com/$GH_REPO/compare/main...crate-update/$CHANNEL?expand=1)."
+              echo "This issue closes once the crates are up to date on main."
+          } > body.md
+          if [ -n "$number" ]; then
+              gh issue edit "$number" --title "$title" --body-file body.md
+          else
+              gh issue create --title "$title" --body-file body.md
+          fi

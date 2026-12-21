@@ -53,4 +53,4 @@ jobs:
         run: engine/tools/test_redirect_cc.sh
 
       - name: Python tools compile
-        run: python3 -m py_compile engine/tools/*.py crates/surf-adblock/tools/*.py
+        run: python3 -m py_compile engine/tools/*.py crates/surf-adblock/tools/*.py tools/*.py
