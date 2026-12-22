@@ -555,6 +555,8 @@ class Surf:
         known = code == -signal.SIGSEGV and "g_variant_new_object_path" in self.output()[-600:]
         if code and not known:
             raise AssertionError(f"Surf ended with {code}:\n{self.output()[-3000:]}")
+        if known:
+            print("--- GTK's known crash at the end")
 
     def restart(self, *args):
         self.end()
@@ -652,9 +654,10 @@ class Surf:
         time.sleep(0.2)
         self.type(text)
 
-    def menu(self, action):
+    def menu(self, action, close=True):
         """Picks the item with that action of the menu that is open (GTK
-        gives menu items no accessible names)."""
+        gives menu items no accessible names). `close`: Escape closes the
+        menu then (and would close a dialog that the action opens)."""
 
         def holder():
             for top in self.windows():
@@ -663,7 +666,8 @@ class Surf:
                         return w
 
         until(f"a menu with {action}", holder).act(action)
-        self.keys("Esc")
+        if close:
+            self.keys("Esc")
 
     def dialog(self, name):
         return self.find(name, "dialog")

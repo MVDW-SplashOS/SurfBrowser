@@ -75,6 +75,17 @@ class VideoTest(SurfTest):
         until("its window", lambda: len(surf.windows()) > count)
         surf.do("win.picture-in-picture")
         until("it to close", lambda: len(surf.windows()) == count)
+        # Alt+P in it, and its Close button
+        for end in ("Alt+p", "Close"):
+            surf.press(page, "#pip")
+            until("its window", lambda: len(surf.windows()) > count)
+            time.sleep(1)
+            if end == "Close":
+                pip = next(w for w in surf.windows() if "Picture-in-Picture" in w.name)
+                pip.act("window.close")
+            else:
+                surf.keys(end)
+            until("it to close", lambda: len(surf.windows()) == count)
 
 
 class ReaderTest(SurfTest):

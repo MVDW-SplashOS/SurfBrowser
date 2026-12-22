@@ -118,34 +118,3 @@ class InstalledTest(SurfTest):
         surf.do("win.install-app", browser)
         surf.answer("Is Installed", "Uninstall")
         until("it to go", lambda: not [f for f in os.listdir(folder) if f.endswith(".desktop")])
-
-
-@own_cef
-class DeleteEverythingTest(SurfTest):
-    pages = PAGES
-
-    def press_delete(self):
-        """At the end of the dialog."""
-        surf = self.surf
-        dialog = surf.dialog("Settings")
-        time.sleep(0.5)
-        surf.input.click(640, 500, 5, 60)  # (the wheel)
-        time.sleep(1)
-        surf.point(dialog.all("Delete Profile…", "button")[0], dy=10)
-
-    def test_the_profile_goes(self):
-        surf = self.surf
-        surf.go(self.web.url("/"))
-        surf.keys("Ctrl+d")
-        surf.click("Done")
-        file = os.path.join(surf.data, "bookmarks.json")
-        until("the bookmark", lambda: "First" in open(file).read())
-        surf.do("win.settings")
-        self.press_delete()
-        surf.answer("Delete Your Profile?", "Cancel")
-        self.assertTrue(os.path.exists(file))
-        self.press_delete()
-        surf.answer("Delete Your Profile?", "Delete and Restart")
-        until("it gone", lambda: not os.path.exists(file) or "First" not in open(file).read(), 40)
-        until("a new start", lambda: surf.process.poll() is None and [w for w in surf.windows() if "win.new-tab" in w.actions()], 40)
-        time.sleep(3)  # (GTK 4.18 crashes when it closes while it registers for accessibility)

@@ -70,6 +70,39 @@ const RUN = {
     const t = await tab('/new'); await chrome.tabs.move(t.id, {windowId: w.id, index: -1});
     await chrome.windows.remove(w.id); return 'ok';
   },
+  shut: async () => {
+    const a = await tab('/new');
+    const id = await chrome.tabs.group({tabIds: [a.id]});
+    const shut = async () => { await chrome.tabGroups.update(id, {collapsed: true}); return (await chrome.tabGroups.get(id)).collapsed };
+    const was = [await shut()];
+    await chrome.tabs.update(a.id, {active: true});  // (each of these opens it)
+    was.push(await shut()); await chrome.tabs.update(a.id, {pinned: true});
+    await chrome.tabs.update(a.id, {pinned: false});
+    const again = await chrome.tabs.group({tabIds: [a.id]});
+    await chrome.tabGroups.update(again, {collapsed: true}); await chrome.tabs.move(a.id, {index: 0});
+    return was.join();
+  },
+  apart: async () => {
+    const a = await tab('/new'), w = await chrome.windows.create({url: 'about:blank'});
+    const id = await chrome.tabs.group({tabIds: [a.id]});
+    await chrome.tabGroups.update(id, {title: 'Moved', color: 'red'});
+    await chrome.tabGroups.move(id, {windowId: w.id, index: -1});
+    const [g] = await chrome.tabGroups.query({title: 'Moved'});
+    const [t] = await chrome.tabs.query({groupId: g.id});
+    await chrome.windows.remove(w.id); await new Promise(r => setTimeout(r, 2000));
+    const [last] = await chrome.sessions.getRecentlyClosed({maxResults: 1});
+    const back = await chrome.sessions.restore(last.window?.sessionId);
+    await chrome.windows.remove(back.window.id);
+    return [g.color, t.url.endsWith('/new'), last.window.tabs.length].join();
+  },
+  first: async () => { const t = await chrome.tabs.create({url: 'about:blank', index: 0, active: false}); await chrome.tabs.remove(t.id); return t.index },
+  here: async () => {
+    const t = await chrome.tabs.create({url: 'about:blank'});
+    const before = (await chrome.windows.getAll()).map(w => w.id);
+    await chrome.search.query({text: 'words', disposition: 'NEW_WINDOW'}); await new Promise(r => setTimeout(r, 1000));
+    for (const w of await chrome.windows.getAll()) if (!before.includes(w.id)) await chrome.windows.remove(w.id);
+    await chrome.search.query({text: 'words', tabId: t.id}); return 'ok';
+  },
   bookmarks: async () => {
     const f = await chrome.bookmarks.create({title: 'Folder'});
     const b = await chrome.bookmarks.create({parentId: f.id, title: 'Theirs', url: 'https://theirs.example/'});
@@ -165,10 +198,14 @@ class ExtensionsTest(SurfTest):
         surf.keys("Ctrl+w")
         until("it gone", lambda: "Closed" not in surf.tabs())
         for name, wanted in (
-            ("group", "green"), ("move", 0), ("duplicate", "ok"), ("sessions", True), ("windows", "ok"),
+            ("group", "green"), ("move", 0), ("duplicate", "ok"), ("shut", "true,true"), ("first", 0),
+            ("sessions", True), ("windows", "ok"), ("here", "ok"), ("new", 1), ("apart", "red,true,1"),
             ("bookmarks", 1), ("search", "ok"), ("permission", False), ("panel", "ok"),
         ):  # fmt: skip
             with self.subTest(name):
+                if name == "new":  # (the one of before went with its window)
+                    self.ask(page, do="create", url=self.web.url("/new"))
+                    continue
                 self.assertEqual(self.ask(page, do="run", name=name), wanted)
 
     def test_button_menu_and_side_panel(self):

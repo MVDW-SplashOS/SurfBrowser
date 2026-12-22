@@ -21,7 +21,7 @@ WORDS = "some words to look for that are much longer than what fits in the item 
 PAGES = {
     "/": f"<title>One</title><p id=p>{WORDS}</p><a id=link href=/two>two</a>"
     "<video id=v src=/none.mp4 controls width=300 height=100></video><br><audio id=a src=/sound.wav controls></audio>"
-    "<p><textarea id=t spellcheck=true>helllo</textarea>",
+    "<p><textarea id=t >hello</textarea>",
     "/two": "<title>Two</title>two",
     "/sound.wav": ("audio/wav", sound()),  # (the disabled buttons of one that cannot play give no menu)
 }
@@ -58,6 +58,8 @@ class ContextMenusTest(SurfTest):
         self.pick("#p", "ctx.copy")
         self.pick("#p", "ctx.search")
         until("the search", lambda: any("some" in t["url"] for t in surf.targets("page")))
+        surf.keys("Ctrl+w")
+        until("one tab", lambda: len(surf.tabs()) == 1)
 
     def test_the_page(self):
         surf = self.surf
@@ -71,6 +73,34 @@ class ContextMenusTest(SurfTest):
         until("the print dialog", lambda: len(surf.windows()) > 1 or surf.all("Print", "dialog"))
         surf.keys("Esc")
         until("it closed", lambda: len(surf.windows()) == 1)
+
+    def test_saving(self):
+        surf = self.surf
+        surf.set(download_folder=surf.path("Downloads"), download_ask=False)
+        self.pick("#link", "ctx.link-save")
+        self.pick("#a", "ctx.media-save")
+        until("both", lambda: {"/two", "/sound.wav"} <= {p for _, p in self.web.requests})
+        surf.keys("Esc")
+        surf.press(self.page, "html", 3)
+        surf.menu("ctx.save-page", close=False)
+        surf.fields("Name:")
+        surf.keys("Esc")
+        until("it closed", lambda: len(surf.windows()) == 1)
+
+    def test_undo(self):
+        surf = self.surf
+        value = lambda: self.page.js("t.value")  # noqa: E731
+        surf.press(self.page, "#t")
+        surf.keys("End")
+        surf.type("X")
+        until("it typed", lambda: value() == "helloX")
+        self.pick("#t", "ctx.undo")
+        until("it undone", lambda: value() == "hello")
+        self.pick("#t", "ctx.redo")
+        until("it done again", lambda: value() == "helloX")
+        self.pick("#t", "ctx.select-all")
+        self.pick("#t", "ctx.delete")
+        until("nothing", lambda: value() == "")
 
     def test_media(self):
         self.pick("#a", "ctx.media-copy")
