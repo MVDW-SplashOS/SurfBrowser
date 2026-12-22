@@ -16,6 +16,27 @@ use surf_engine::DevTools;
 const MAX_REQUESTS: usize = 2000;
 /// Largest response body shown as text.
 const MAX_BODY: usize = 2 << 20;
+/// The longest line shown in one piece: Pango takes minutes to wrap a line
+/// of megabytes without a space, and the browser waits for it.
+const MAX_LINE: usize = 2000;
+
+/// `text` with its longer lines broken up.
+fn broken_up(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / MAX_LINE);
+    let mut length = 0;
+    for c in text.chars() {
+        if c == '\n' {
+            length = 0;
+        } else if length == MAX_LINE {
+            out.push('\n');
+            length = 1;
+        } else {
+            length += 1;
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// The type menu: label and the protocol's resource types it shows.
 const TYPES: [(&str, &[&str]); 10] = [
@@ -717,7 +738,7 @@ impl Network {
                 .top_margin(6)
                 .bottom_margin(6)
                 .build();
-            view.buffer().set_text(&text);
+            view.buffer().set_text(&broken_up(&text));
             body.append(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).build());
         });
     }
@@ -725,6 +746,15 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_lines_are_broken_up() {
+        use super::{MAX_LINE, broken_up};
+        assert_eq!(broken_up("one\ntwo\n"), "one\ntwo\n");
+        let line = "é".repeat(MAX_LINE);
+        assert_eq!(broken_up(&line), line);
+        assert_eq!(broken_up(&format!("a\n{line}{line}bc\nd")), format!("a\n{line}\n{line}\nbc\nd"));
+    }
+
     #[test]
     fn names() {
         assert_eq!(super::name_of("https://a.example/js/app.js?v=2"), "app.js?v=2");

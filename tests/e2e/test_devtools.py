@@ -190,3 +190,77 @@ class LivePageTest(SurfTest):
         time.sleep(0.5)
         surf.go(self.web.url("/"))
         surf.keys("F12")
+
+
+class RequestsTest(SurfTest):
+    """Every kind of request the Network page lists, and what it shows of
+    their answers."""
+
+    pages = {
+        "/": "<title>Requests</title><p>here",
+        "/json": ("application/json", '{"answer":{"a":[1,2]}}'),
+        "/moved": (302, {"location": "/json"}, ""),
+        "/empty": ("text/plain", ""),
+        "/long": ("text/plain", "x" * 3_000_000),
+        "/a.svg": ("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='3'/>"),
+        "/broken.png": ("image/png", b"no picture"),
+        "/cached": (200, {"cache-control": "max-age=1000"}, ("text/plain", "kept")),
+        "/slow": lambda request: time.sleep(20) or "late",
+    }
+
+    def setUp(self):
+        self.page = self.surf.go(self.web.url("/"))
+        self.surf.keys("F12")
+        self.surf.point(self.surf.find("Network", "page tab"))
+
+    def tearDown(self):
+        self.surf.keys("F12")
+        self.surf.gone("Close DevTools (F12)")
+
+    def ask(self, code):
+        self.page.js(f"{code}; 0")
+
+    def row(self, path, *texts):
+        """The request's row, once it says all of that."""
+
+        def there():
+            for r in self.surf.all(lambda n: n.endswith(path), "list item"):
+                said = [w.name for w in r.tree()]
+                if all(t in said for t in texts):
+                    return r
+
+        return until(f"{path}: {texts}", there)
+
+    def response(self, path, *texts):
+        surf = self.surf
+        self.ask(f"fetch('{path}').then(r => r.arrayBuffer())")
+        surf.point(self.row(path, "200"))
+        surf.point(surf.find("Response", "page tab"))
+        for text in texts:
+            surf.containing(text)
+
+    def test_a_redirect(self):
+        self.ask("fetch('/moved')")
+        self.row("/moved", "302")
+        self.row("/json", "200")
+
+    def test_failures(self):
+        self.ask("fetch('http://127.0.0.1:1/refused').catch(() => 0)")
+        self.row("/refused", "failed")
+        self.ask("c = new AbortController(); fetch('/slow', {signal: c.signal}).catch(() => 0); setTimeout(() => c.abort(), 500)")
+        self.row("/slow", "failed")
+
+    def test_from_the_cache(self):
+        self.ask("fetch('/cached').then(r => r.text()).then(() => fetch('/cached'))")
+        self.row("/cached", "cache")
+
+    def test_a_web_socket(self):
+        self.ask(f"new WebSocket('ws://localhost:{self.web.port}/socket')")
+        self.row("/socket")
+
+    def test_responses(self):
+        self.response("/empty", "This request has no response body")
+        self.response("/broken.png", "This image cannot be shown")
+        self.response("/a.svg")
+        self.response("/json")
+        self.response("/long")
