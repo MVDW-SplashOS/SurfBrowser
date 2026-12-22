@@ -344,13 +344,13 @@ wrap_render_process_handler! {
     impl RenderProcessHandler {
         fn on_process_message_received(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             if let Some(message) = message.as_deref()
-                && (crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message))
+                && (crate::quiet::on_renderer_message(browser.as_deref(), message) || crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message))
             {
                 return 1;
             }
@@ -369,10 +369,11 @@ wrap_render_process_handler! {
 
         fn on_browser_created(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             extra_info: Option<&mut DictionaryValue>,
         ) {
             let Some(info) = extra_info else { return };
+            crate::quiet::on_browser_created(browser.as_deref(), info);
             crate::paywall::on_browser_created(info);
             crate::shields::on_browser_created(info);
             let version = info.int(Some(&KEY_VERSION.into()));
@@ -399,6 +400,7 @@ wrap_render_process_handler! {
         ) {
             let (Some(frame), Some(context)) = (frame, context) else { return };
             crate::store::on_context_created(frame, context);
+            crate::quiet::on_context_created(browser.as_deref(), context);
             crate::media::on_context_created(frame, context);
             crate::pip::on_context_created(frame, context);
             crate::print::on_context_created(frame, context);

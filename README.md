@@ -43,7 +43,8 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   windows' tabs, pins and groups are kept in `session.json`. After a crash a
   bar offers to restore them; Settings → On Startup → Continue Where You Left
   Off opens them every time (after two crashes in a row it asks first).
-  Restored tabs load when you go to them.
+  Restored tabs load when you go to them, and what plays by itself in them
+  (or in a reopened tab) waits until you click or type in the page.
 - **Reload** (Ctrl+R, F5): right-click the button for Hard Reload
   (Ctrl+Shift+R, Shift+F5: nothing from the cache) and Empty Cache and Hard
   Reload (the cache of all sites; cookies and site data stay).

@@ -152,6 +152,9 @@ impl WebView {
     #[doc(hidden)]
     pub fn touch(&self, id: i32, phase: Phase, x: f64, y: f64, state: gdk::ModifierType) {
         let Some(host) = self.host() else { return };
+        if phase == Phase::End {
+            self.end_quiet();
+        }
         let type_ = match phase {
             Phase::Begin => TouchEventType::PRESSED,
             Phase::Update => TouchEventType::MOVED,

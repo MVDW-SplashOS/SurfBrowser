@@ -380,6 +380,9 @@ mod imp {
         /// for the runtime or for Tor).
         pub(super) requested: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
+        /// A tab that came back: nothing plays before the user clicks or
+        /// types in it (quiet.rs).
+        pub(super) quiet: Cell<bool>,
         /// Loaded once the page is shown (a restored tab).
         pub(super) deferred: RefCell<Option<String>>,
         /// A small picture of the page as it was last shown (tab previews).
@@ -1365,6 +1368,25 @@ impl WebView {
         self.set_load_error(if out_of_memory { PAGE_OUT_OF_MEMORY } else { PAGE_CRASHED }, &uri, "");
     }
 
+    /// This page comes back (a restored or reopened tab): what plays by
+    /// itself waits for the user. Set before it loads.
+    pub fn start_quiet(&self) {
+        self.imp().quiet.set(true);
+    }
+
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.imp().quiet.get()
+    }
+
+    /// The user clicked, touched or typed in the page.
+    pub(crate) fn end_quiet(&self) {
+        if self.imp().quiet.replace(false)
+            && let Some(browser) = self.cef_browser()
+        {
+            crate::quiet::end(&browser);
+        }
+    }
+
     /// Shows `uri` and `title` as this page's, but loads it only once it is
     /// shown: the tabs that come back with a session.
     pub fn load_when_shown(&self, uri: &str, title: &str) {
@@ -1992,6 +2014,11 @@ impl WebView {
             focus_on_editable_field: 0,
             ..Default::default()
         };
+        // (not for Shift, Ctrl and Alt by themselves, nor for shortcuts)
+        let shortcut = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK);
+        if kind == cef::sys::cef_key_event_type_t::KEYEVENT_RAWKEYDOWN && !matches!(vk, 0x10..=0x12) && !shortcut {
+            self.end_quiet();
+        }
         host.send_key_event(Some(&event));
     }
 
@@ -2096,6 +2123,7 @@ impl WebView {
                 _ => return,
             };
             if let Some(host) = view.host() {
+                view.end_quiet();
                 let ev = view.mouse_event(x, y, g.current_event_state());
                 host.send_mouse_click_event(Some(&ev), cef::MouseButtonType::from(button), up as i32, n.clamp(1, 3));
             }

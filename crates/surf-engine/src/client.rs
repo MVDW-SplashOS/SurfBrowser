@@ -267,6 +267,7 @@ fn create_browser_in(view: &WebView, uri: &str, mut context: Option<RequestConte
     let mut extra_info = crate::adblock::browser_extra_info();
     crate::paywall::add_extra_info(&mut extra_info);
     crate::shields::add_extra_info(&mut extra_info);
+    crate::quiet::add_extra_info(&mut extra_info, view.is_quiet());
     if view.is_private() && context.is_none() {
         // never fall back to the user's profile (or a page without Tor)
         log::error!("cannot create the {} session", if view.is_tor() { "Tor" } else { "private" });

@@ -56,6 +56,7 @@ mod processes;
 mod prompts;
 mod pump;
 mod query;
+mod quiet;
 mod runtime;
 mod safe_browsing;
 mod security;

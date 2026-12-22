@@ -2610,12 +2610,15 @@ impl Inner {
     }
 
     fn add_tab(self: &Rc<Self>, uri: &str, select: bool) -> TabId {
-        let view = match self.session {
+        self.add_view(self.new_view(), Some(uri), select)
+    }
+
+    fn new_view(&self) -> WebView {
+        match self.session {
             Session::Normal => WebView::new(),
             Session::Private => WebView::new_private(),
             Session::Tor => WebView::new_tor(),
-        };
-        self.add_view(view, Some(uri), select)
+        }
     }
 
     /// A tab for `view`; `uri` None: its page loads by itself (one another
@@ -3200,11 +3203,8 @@ impl Inner {
     fn fill(self: &Rc<Self>, saved: &SavedWindow) {
         let mut pages = Vec::new();
         for tab in &saved.tabs {
-            let view = match self.session {
-                Session::Normal => WebView::new(),
-                Session::Private => WebView::new_private(),
-                Session::Tor => WebView::new_tor(),
-            };
+            let view = self.new_view();
+            view.start_quiet();
             let page = self.page_of(self.add_view_at(view.clone(), None, false, tab.pinned));
             pages.push((page, view, tab));
         }
@@ -3312,7 +3312,9 @@ impl Inner {
     }
 
     fn reopen(self: &Rc<Self>, tab: &ClosedTab, select: bool) -> TabId {
-        let id = self.add_tab(&tab.uri, select);
+        let view = self.new_view();
+        view.start_quiet();
+        let id = self.add_view(view, Some(&tab.uri), select);
         let page = self.page_of(id);
         if tab.pinned {
             self.tab_view.set_page_pinned(&page, true);
