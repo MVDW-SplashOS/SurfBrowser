@@ -120,7 +120,7 @@ const WATCH_JS: &str = r#"(function (report) {
     if (marked) return marked;
     return all.find((i, n) => all.some((o, m) => m !== n && o.value === i.value)) || all[Math.min(1, all.length - 1)];
   };
-  let last = '', watching = 0;
+  let last = '', watching = 0, answered = false;
   const sent = scope => {
     const all = passwords(scope).filter(i => i.value);
     if (!all.length) {
@@ -129,6 +129,7 @@ const WATCH_JS: &str = r#"(function (report) {
       return;
     }
     const password = chosen(all), username = (userFor(scope, all[0]) || {}).value || '';
+    answered = true;
     const now = username + '\n' + password.value;
     if (now !== last) { last = now; send('sent', { username, password: password.value }); }
     // gone twice in a row: not just a spinner in its place
@@ -151,7 +152,9 @@ const WATCH_JS: &str = r#"(function (report) {
       && n.matches('button, input[type=submit], input[type=button], input[type=image], [role=button], a'));
     if (b) sent(b.form || b.closest('form') || b.getRootNode());
   }, true);
-  const page = () => setTimeout(() => send('page', {
+  // (not one that took long to load and was answered before: that would say
+  // that it asks again, and the sign-in was not offered for saving)
+  const page = () => setTimeout(() => answered || send('page', {
     main: window === window.top,
     password: passwords(document).some(i => !/new-password/.test(auto(i))),
   }), 1000);
