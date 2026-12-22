@@ -152,8 +152,8 @@ const WATCH_JS: &str = r#"(function (report) {
       && n.matches('button, input[type=submit], input[type=button], input[type=image], [role=button], a'));
     if (b) sent(b.form || b.closest('form') || b.getRootNode());
   }, true);
-  // (not one that took long to load and was answered before: that would say
-  // that it asks again, and the sign-in was not offered for saving)
+  // (not one that was answered within that second: it would say that it asks
+  // again, and the sign-in was not offered for saving)
   const page = () => setTimeout(() => answered || send('page', {
     main: window === window.top,
     password: passwords(document).some(i => !/new-password/.test(auto(i))),

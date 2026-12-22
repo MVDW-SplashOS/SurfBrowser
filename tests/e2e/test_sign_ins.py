@@ -12,12 +12,11 @@ ADDRESS = """<title>Address</title><form action=/in method=post>
 <input id=city autocomplete=address-level2><input id=zip autocomplete=postal-code><button id=go>go</button></form>"""
 CARD = """<title>Card</title><form action=/in method=post><input id=ccname autocomplete=cc-name>
 <input id=number autocomplete=cc-number><input id=exp autocomplete=cc-exp><button id=go>go</button></form>"""
-# (it has loaded after 5 s, and is answered before; where that goes comes
-# after 8, so it is still there when it says what it asks for)
+# (time to fill it in before it has loaded; and it stays a while when sent)
 SLOW = LOGIN.replace("Login", "Slow").replace("/in ", "/later ").replace("id=user", "id=user autofocus")
 SLOW += "<img src=/late.png>"
 PAGES = {"/login": LOGIN, "/slow": SLOW, "/address": ADDRESS, "/card": CARD, "/in": "<title>In</title>",
-         "/late.png": lambda r: time.sleep(5) or "", "/later": lambda r: time.sleep(8) or "<title>In</title>"}  # fmt: skip
+         "/late.png": lambda r: time.sleep(4) or "", "/later": lambda r: time.sleep(3) or "<title>In</title>"}  # fmt: skip
 
 
 def value(page, field):
@@ -57,15 +56,18 @@ class PasswordsTest(SurfTest):
         surf.gone(lambda n: n.startswith("localhost"), "list item")
         surf.close("Passwords")
 
-    def test_a_page_that_is_still_loading(self):
-        """It asks for a password once it has loaded: not again."""
+    def test_right_after_the_page_loaded(self):
+        """It says that it asks for a password a second after it loaded: not
+        that it asks again."""
         surf = self.surf
         surf.enter(self.web.url("/slow"))
         until("the form", lambda: "Slow" in surf.tabs())
         time.sleep(1.5)
-        for text, key in (("eve", "Tab"), ("secret3", "Enter")):
-            surf.type(text)
-            surf.keys(key)
+        surf.type("eve")
+        surf.keys("Tab")
+        surf.type("secret3")
+        surf.page(self.web.url("/slow"))  # (once it has loaded)
+        surf.keys("Enter")
         surf.answer("Password for", "Not Now")
 
     def test_import(self):
