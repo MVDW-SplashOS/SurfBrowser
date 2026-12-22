@@ -139,14 +139,14 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
         let status = adw::StatusPage::builder()
             .icon_name("system-search-symbolic")
             .title("No Other Browsers Found")
-            .description("Firefox, Chrome, Chromium, Brave, Edge, Vivaldi and Opera profiles can be imported.")
+            .description("Firefox, Chrome, Chromium, Brave, Edge, Vivaldi and Opera profiles can be imported")
             .build();
         return page("Import", "import", &status);
     }
     let prefs = adw::PreferencesPage::new();
     let from = adw::PreferencesGroup::builder()
         .title("Import From")
-        .description("Bookmarks and history are added to Surf's; nothing changes in the other browser.")
+        .description("Bookmarks and history are added to Surf’s; nothing changes in the other browser.")
         .build();
     let labels: Vec<String> = flow.sources.iter().map(Source::label).collect();
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();

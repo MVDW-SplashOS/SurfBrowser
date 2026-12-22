@@ -103,7 +103,14 @@ const CSS: &str = "
 
 /// Adds suggestions to `entry`, shown in `layer` (an overlay over the
 /// window's content). `go` opens an address.
-pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: bool, go: Rc<dyn Fn(&str)>) {
+pub fn attach(
+    entry: &gtk::Entry,
+    layer: &gtk::Overlay,
+    prefs: Prefs,
+    private: bool,
+    go: Rc<dyn Fn(&str)>,
+    page: impl Fn() -> Option<String> + 'static,
+) {
     thread_local!(static STYLED: Cell<bool> = const { Cell::new(false) });
     if !STYLED.replace(true) {
         let provider = gtk::CssProvider::new();
@@ -186,6 +193,15 @@ pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: b
     let weak = Rc::downgrade(&inner);
     keys.connect_key_pressed(move |_, key, _, state| {
         let Some(inner) = weak.upgrade() else { return glib::Propagation::Proceed };
+        // the second Escape takes back what was typed, as in Chrome
+        if key == gtk::gdk::Key::Escape
+            && !inner.panel.is_visible()
+            && let Some(address) = page().filter(|a| *a != inner.entry.text())
+        {
+            inner.set_text(&address);
+            inner.entry.select_region(0, -1);
+            return glib::Propagation::Stop;
+        }
         if !inner.panel.is_visible()
             || state.intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK)
         {

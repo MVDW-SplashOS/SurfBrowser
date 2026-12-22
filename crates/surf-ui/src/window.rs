@@ -326,33 +326,41 @@ impl BrowserWindow {
         zoom_item.set_attribute_value("custom", Some(&"zoom".to_variant()));
         zoom.append_item(&zoom_item);
         menu.append_section(None, &zoom);
-        let windows = gio::Menu::new();
-        windows.append(Some("Reopen Closed Tab"), Some("win.reopen-tab"));
-        windows.append(Some("Search Tabs…"), Some("win.search-tabs"));
-        windows.append(Some("New Window"), Some("app.new-window"));
-        windows.append(Some("New Private Window"), Some("app.new-private-window"));
-        windows.append(Some("New Tor Window"), Some("app.new-tor-window"));
-        menu.append_section(None, &windows);
-        let people = gio::Menu::new();
-        people.append_submenu(Some("Profiles"), &crate::profiles_ui::menu());
-        menu.append_section(None, &people);
+        // in groups: open, this Tor window, what is kept, this page, the browser
+        let section = |entries: &[(&str, &str)]| {
+            let section = gio::Menu::new();
+            for (name, action) in entries {
+                section.append(Some(name), Some(action));
+            }
+            menu.append_section(None, &section);
+            section
+        };
+        section(&[
+            ("New Window", "app.new-window"),
+            ("New Private Window", "app.new-private-window"),
+            ("New Tor Window", "app.new-tor-window"),
+            ("Reopen Closed Tab", "win.reopen-tab"),
+            ("Search Tabs…", "win.search-tabs"),
+        ]);
         if session == Session::Tor {
-            let tor = gio::Menu::new();
-            tor.append(Some("New Tor Circuit for This Site"), Some("win.new-site-circuit"));
-            tor.append(Some("New Tor Circuits"), Some("win.new-tor-circuits"));
-            menu.append_section(None, &tor);
+            section(&[
+                ("New Tor Circuit for This Site", "win.new-site-circuit"),
+                ("New Tor Circuits", "win.new-tor-circuits"),
+            ]);
         }
         // filled when the main menu opens (below)
         let bookmarks_menu = gio::Menu::new();
-        let marks = gio::Menu::new();
-        marks.append_submenu(Some("Bookmarks"), &bookmarks_menu);
-        menu.append_section(None, &marks);
-        let page = gio::Menu::new();
-        page.append(Some("Find in Page…"), Some("win.find"));
-        page.append(Some("Reader View"), Some("win.reader"));
-        page.append(Some("Print…"), Some("win.print"));
-        page.append(Some("History"), Some("win.history"));
-        page.append(Some("Downloads"), Some("win.downloads"));
+        let kept = section(&[("History", "win.history"), ("Downloads", "win.downloads")]);
+        kept.append_submenu(Some("Bookmarks"), &bookmarks_menu);
+        if !private {
+            // (Chrome's name for the two)
+            let filled = gio::Menu::new();
+            filled.append(Some("Passwords"), Some("win.passwords"));
+            filled.append(Some("Addresses and Cards"), Some("win.forms"));
+            kept.append_submenu(Some("Passwords and Autofill"), &filled);
+            kept.append(Some("Extensions"), Some("win.extensions"));
+        }
+        let page = section(&[("Find in Page…", "win.find"), ("Print…", "win.print"), ("Reader View", "win.reader")]);
         if session != Session::Tor {
             page.append(Some("Translate Page…"), Some("win.translate"));
         }
@@ -366,21 +374,18 @@ impl BrowserWindow {
         if session != Session::Tor {
             more.append(Some("Cast…"), Some("win.cast"));
         }
+        if !private {
+            more.append(Some("Import Browser Data…"), Some("win.import"));
+        }
         more.append(Some("Task Manager"), Some("win.task-manager"));
         more.append(Some("Developer Tools"), Some("win.devtools"));
         page.append_submenu(Some("More Tools"), &more);
-        menu.append_section(None, &page);
-        let rest = gio::Menu::new();
+        let browser = section(&[]);
+        browser.append_submenu(Some("Profiles"), &crate::profiles_ui::menu());
         if !private {
-            rest.append(Some("Passwords"), Some("win.passwords"));
-            rest.append(Some("Addresses and Cards"), Some("win.forms"));
-            rest.append(Some("Extensions"), Some("win.extensions"));
-            rest.append(Some("Import Browser Data…"), Some("win.import"));
-            rest.append(Some("Clear Browsing Data…"), Some("win.clear-data"));
+            browser.append(Some("Clear Browsing Data…"), Some("win.clear-data"));
         }
-        rest.append(Some("Settings"), Some("win.settings"));
-        rest.append(Some("About Surf"), Some("app.about"));
-        menu.append_section(None, &rest);
+        section(&[("Settings", "win.settings"), ("Keyboard Shortcuts", "win.shortcuts"), ("About Surf", "app.about")]);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .tooltip_text("Main Menu")
@@ -1276,7 +1281,7 @@ impl Inner {
             w,
             "win",
             "downloads",
-            &["<Control><Shift>y"],
+            &["<Control>j", "<Control><Shift>y"],
             with(|s| downloads::show_manager(s.window.upcast_ref())),
         );
         ui::action(
@@ -1343,6 +1348,7 @@ impl Inner {
                 false => crate::settings_dialog::show(&s.window, &s.prefs),
             }),
         );
+        ui::action(app, w, "win", "shortcuts", &["<Control>question"], with(|s| crate::shortcuts::show(&s.window)));
         ui::action(app, w, "win", "focus-address", &["<Control>l", "F6"], with(|s| s.focus_address()));
         // the page's video in a small window of its own (Alt+P, as the
         // Google Picture-in-Picture extension in Chrome)
@@ -1693,7 +1699,9 @@ impl Inner {
                 this.open_here(url);
             }
         });
-        omnibox::attach(&self.entry, &self.layer, self.prefs.clone(), self.private, go);
+        let this = Rc::downgrade(self);
+        let page = move || this.upgrade().and_then(|t| t.current()).map(|v| address_of(&v));
+        omnibox::attach(&self.entry, &self.layer, self.prefs.clone(), self.private, go, page);
         let this = Rc::downgrade(self);
         self.entry.connect_activate(move |entry| {
             let Some(this) = this.upgrade() else { return };
@@ -2703,7 +2711,7 @@ impl Inner {
             page,
             move |view| {
                 let title = view.title();
-                page.set_title(if title.is_empty() { NEW_TAB_TITLE } else { &title });
+                page.set_title(if title.is_empty() || title == "about:blank" { NEW_TAB_TITLE } else { &title });
                 if let Some(this) = this.borrow().upgrade() {
                     this.sync_header_if(view);
                 }
@@ -4423,9 +4431,7 @@ impl Inner {
         self.window.set_title(Some(if title.is_empty() { "Surf" } else { &title }));
         // Don't overwrite what the user is typing.
         if !self.entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
-            let uri = view.uri();
-            let blank = uri == "about:blank" || extensions::new_tab_page().is_some_and(|page| page == uri);
-            self.entry.set_text(if blank { "" } else { &uri });
+            self.entry.set_text(&address_of(&view));
         }
         self.sync_star();
         self.sync_zoom();
@@ -4446,6 +4452,13 @@ impl Inner {
         self.reload.set_icon_name(icon);
         self.reload.set_tooltip_text(Some(tip));
     }
+}
+
+/// What the address bar says of a page: nothing for a new tab.
+fn address_of(view: &WebView) -> String {
+    let uri = view.uri();
+    let blank = uri == "about:blank" || extensions::new_tab_page().is_some_and(|page| page == uri);
+    if blank { String::new() } else { uri.to_string() }
 }
 
 /// A Picture-in-Picture window's size for a `width`×`height` video: about

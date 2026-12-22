@@ -266,13 +266,13 @@ pub fn show_circuit(anchor: &impl IsA<gtk::Widget>, view: &WebView, new_circuit:
             route.append(&hop(&country(relay.country.as_deref()), Some(&detail), false, false));
         }
         if circuit.onion {
-            route.append(&hop("Onion site relays", Some("Hidden: the site's side of the route"), false, false));
+            route.append(&hop("Onion site relays", Some("Hidden: the site’s side of the route"), false, false));
         }
         route.append(&hop(&shown, None, false, true));
         if circuit.other_legs > 0 {
             route.append(
                 &gtk::Label::builder()
-                    .label("Tor also sends this site's traffic over a second route to the same exit, to keep it fast.")
+                    .label("Tor also sends this site’s traffic over a second route to the same exit, to keep it fast.")
                     .wrap(true)
                     .max_width_chars(36)
                     .xalign(0.0)

@@ -576,8 +576,8 @@ class Surf:
     @property
     def window(self):
         """The browser window (the newest one)."""
-        frames = [w for w in self.windows() if "win.new-tab" in w.actions()]
-        return frames[-1]
+        # (its actions come a moment after the window)
+        return until("a window", lambda: [w for w in self.windows() if "win.new-tab" in w.actions()])[-1]
 
     def all(self, name=None, role=None, showing=True):
         return [w for top in self.windows() for w in top.all(name, role, showing)]

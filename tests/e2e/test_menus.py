@@ -196,7 +196,7 @@ class RepeatedSignInTest(SurfTest):
         self.web.pages["/"] = self.guarded
         surf.enter(self.web.url("/"))
         for word in ("wrong", "right"):
-            surf.fields("User Name")
+            surf.fields("Username")
             time.sleep(0.5)
             surf.type("ann")  # (it has the keyboard)
             surf.keys("Tab")

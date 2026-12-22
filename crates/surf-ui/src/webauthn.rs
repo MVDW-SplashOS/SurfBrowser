@@ -95,7 +95,7 @@ fn words(step: &WebAuthnStep) -> (String, String) {
         "CableV2Error" => ("Your phone could not be reached", "Check that Bluetooth is on, and try again.".into()),
         "BlePowerOnAutomatic" => ("Turn on Bluetooth", "A phone or tablet is reached over Bluetooth.".into()),
         "BlePowerOnManual" => ("Turn on Bluetooth", "Turn on Bluetooth in Settings to use a phone or tablet.".into()),
-        "ClientPinEntry" => ("Enter your security key's PIN", String::new()),
+        "ClientPinEntry" => ("Enter your security key’s PIN", String::new()),
         "ClientPinSetup" => ("Choose a PIN for your security key", "You will need it to use the key.".into()),
         "ClientPinChange" => ("Choose a new PIN", "Your security key needs a new PIN.".into()),
         "ClientPinTapAgain" => ("Touch your security key again", String::new()),
@@ -107,9 +107,9 @@ fn words(step: &WebAuthnStep) -> (String, String) {
             "It took too many wrong PINs. Reset the key to use it again; its passkeys are lost then.".into(),
         ),
         "ClientPinErrorAuthenticatorRemoved" => ("Your security key was removed", String::new()),
-        "InlineBioEnrollment" => ("Add a fingerprint", "Touch your security key's fingerprint sensor.".into()),
+        "InlineBioEnrollment" => ("Add a fingerprint", "Touch your security key’s fingerprint sensor.".into()),
         "RetryInternalUserVerification" => {
-            ("Fingerprint not recognized", "Touch your security key's fingerprint sensor again.".into())
+            ("Fingerprint not recognized", "Touch your security key’s fingerprint sensor again.".into())
         }
         "ResidentCredentialConfirmation" => {
             ("Save a passkey on your security key?", format!("{site} will keep a record of your account on the key."))
@@ -124,7 +124,7 @@ fn words(step: &WebAuthnStep) -> (String, String) {
         "KeyAlreadyRegistered" => {
             ("Security key in use already", format!("This security key has a passkey for {site} already."))
         }
-        "MissingCapability" => ("This key can't be used", format!("{site} needs a feature this key lacks.")),
+        "MissingCapability" => ("This key can’t be used", format!("{site} needs a feature this key lacks.")),
         "StorageFull" => ("Your security key is full", "Remove a passkey from it to save another.".into()),
         "ErrorNoAvailableTransports" => {
             ("No way to use a passkey", "Insert a security key, or use a phone or tablet with Bluetooth on.".into())

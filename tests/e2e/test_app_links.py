@@ -135,7 +135,7 @@ class AppLinksTest(SurfTest):
         # and it is in Site Settings, to take back
         self.page = surf.go(self.web.url("/"))
         surf.click("Site Settings", "toggle button")
-        surf.containing("Open Game Client without asking")
+        surf.containing("Open Game Client Without Asking")
         surf.click("Reset Permissions", "button")
         time.sleep(1)
         surf.press(self.page, "#link")

@@ -52,7 +52,7 @@ pub(crate) fn unavailable(view: &WebView) {
         Some("Cannot Cast from Here"),
         Some("Casting needs an open page, and SplashOS’s build of the web engine."),
     );
-    alert.add_response("ok", "OK");
+    alert.add_response("close", "Close");
     alert.present(Some(view));
 }
 

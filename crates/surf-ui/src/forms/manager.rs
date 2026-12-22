@@ -76,7 +76,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
                 );
             }
             if addresses.is_empty() {
-                put(&places, none("No addresses"));
+                put(&places, none("No Addresses"));
             }
             for c in &cards.cards {
                 let (d, card) = (d.downgrade(), c.clone());
@@ -91,7 +91,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
                 );
             }
             if cards.cards.is_empty() {
-                put(&wallet, none("No cards"));
+                put(&wallet, none("No Cards"));
             }
             banner.set_title(if cards.locked {
                 "Your keyring is locked"

@@ -375,15 +375,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
     let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
     buttons.append(&remove);
     buttons.append(&done);
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .width_request(300)
-        .build();
+    let content = crate::ui::popover_content(300);
     content.append(&heading);
     content.append(&name);
     content.append(&folder.widget);

@@ -34,11 +34,11 @@ class CheckupTest(SurfTest):
         with open(file, "w") as f:
             f.write("name,url,username,password\na,https://a.example/,ann,password1\nb,https://b.example/,bob,password1\n")
         surf.do("win.passwords")
-        surf.click("Import from a CSV File…")
+        surf.do("passwords.import", surf.dialog("Passwords"))
         surf.choose_file(file)
         surf.containing("2")
         surf.click("Close", "button") if surf.all(role="alert") else None
-        surf.click("Password Checkup…")
+        surf.do("passwords.checkup", surf.dialog("Passwords"))
         surf.click("Check Passwords", "button")
         until(
             "the request", lambda: any("pwnedpasswords.com/range/" + self.leaked[:5] in u for _, u in self.web.requests)

@@ -164,7 +164,7 @@ fn signal_icon(level: u32) -> &'static str {
 /// What the dialog says when the list is empty: (title, description).
 fn empty_words(chooser: &DeviceChooser) -> (String, String) {
     if chooser.adapter_off {
-        ("Bluetooth Is Off".into(), "Turn Bluetooth on in the system's settings to find devices".into())
+        ("Bluetooth Is Off".into(), "Turn Bluetooth on in the system’s settings to find devices".into())
     } else if chooser.unauthorized {
         ("Bluetooth Not Allowed".into(), "The system does not let Surf use Bluetooth".into())
     } else if chooser.scanning {

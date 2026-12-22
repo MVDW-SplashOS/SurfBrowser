@@ -44,7 +44,7 @@ type Rows = Vec<(gtk::ListBoxRow, Rc<Item>)>;
 /// The dialog. `items` gives the open tabs and the closed ones; it is asked
 /// again after a tab was closed here.
 pub fn show(parent: &impl IsA<gtk::Widget>, items: impl Fn() -> (Vec<Item>, Vec<Item>) + 'static) {
-    let search = gtk::SearchEntry::builder().placeholder_text("Search Tabs").hexpand(true).build();
+    let search = crate::ui::search_entry("Search Tabs");
     let list =
         gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["navigation-sidebar"]).build();
     let scroller =
@@ -89,8 +89,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, items: impl Fn() -> (Vec<Item>, Vec<
                 }
                 let row = row(item);
                 if item.close.is_some() {
-                    let close = crate::ui::icon_button("window-close-symbolic", "Close Tab");
-                    close.set_valign(gtk::Align::Center);
+                    let close = crate::ui::row_button("window-close-symbolic", "Close Tab");
                     let (item, load, again) = (item.clone(), load.clone(), again.clone());
                     close.connect_clicked(move |_| {
                         if let Some(close) = &item.close {

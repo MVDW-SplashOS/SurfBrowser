@@ -109,15 +109,7 @@ fn popover(
     let url = view.uri();
     let site = surf_engine::site_of(&url);
     // compact: the site and Report, the tweaks, the permissions, one footer line
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .width_request(280)
-        .build();
+    let content = crate::ui::popover_content(280);
     let popover = gtk::Popover::builder().child(&content).build();
     let Some(site) = site else {
         content.append(
@@ -142,13 +134,8 @@ fn popover(
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build(),
     );
-    let report = gtk::Button::builder()
-        .icon_name("dialog-warning-symbolic")
-        .tooltip_text("Report a Broken Site…")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat", "circular"])
-        .build();
-    header.append(&report);
+    let report =
+        gtk::Button::builder().label("Report a Broken Site…").halign(gtk::Align::Start).css_classes(["flat"]).build();
     content.append(&header);
 
     let section = |title: &str| {
@@ -189,9 +176,9 @@ fn popover(
     section("Tweaks");
     type Field = fn(&mut SiteShields) -> &mut bool;
     let rows: [(&str, bool, Field); 3] = [
-        ("Block ads and trackers", prefs.block_ads(), |s| &mut s.ads),
-        ("Hide cookie banners", prefs.block_cookie_banners(), |s| &mut s.cookie_banners),
-        ("Bypass paywalls", prefs.bypass_paywalls(), |s| &mut s.paywalls),
+        ("Block Ads and Trackers", prefs.block_ads(), |s| &mut s.ads),
+        ("Hide Cookie Banners", prefs.block_cookie_banners(), |s| &mut s.cookie_banners),
+        ("Bypass Paywalls", prefs.bypass_paywalls(), |s| &mut s.paywalls),
     ];
     for (name, globally, field) in rows {
         let mut current = shields;
@@ -216,7 +203,7 @@ fn popover(
     if answers.is_empty() && apps.is_empty() {
         content.append(
             &gtk::Label::builder()
-                .label("The site has not asked for any")
+                .label("This site has not asked for any")
                 .xalign(0.0)
                 .margin_start(6)
                 .css_classes(["dim-label"])
@@ -231,7 +218,7 @@ fn popover(
     }
     for (scheme, allowed) in &apps {
         let name = crate::app_links::name_of(scheme);
-        let (row, _, switch) = line(Some("send-to-symbolic"), &format!("Open {name} without asking"), *allowed, true);
+        let (row, _, switch) = line(Some("send-to-symbolic"), &format!("Open {name} Without Asking"), *allowed, true);
         row.set_tooltip_text(Some(&format!("“{scheme}” links")));
         let (view, origin, scheme) = (view.clone(), origin.clone(), scheme.clone());
         switch.connect_active_notify(move |switch| {
@@ -255,6 +242,7 @@ fn popover(
         });
         content.append(&clear);
     }
+    content.append(&report);
     let footer = gtk::Box::builder().spacing(6).build();
     let reset = gtk::Button::builder()
         .label("Reset Permissions")
@@ -309,13 +297,13 @@ fn report_dialog(parent: &impl IsA<gtk::Widget>, view: &WebView, open: Rc<dyn Fn
     let dialog = adw::AlertDialog::builder()
         .heading("Report a Broken Site")
         .body(format!(
-            "The report opens as a new issue on SurfBrowser's GitHub page, where you can read it and send it. \
-             Nothing is sent before that. It names {site}, your tweaks for it and the browser's version."
+            "The report opens as a new issue on SurfBrowser’s GitHub page, where you can read it and send it. \
+             Nothing is sent before that. It names {site}, your tweaks for it and the browser’s version."
         ))
         .build();
     let fields = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let what = adw::EntryRow::builder().title("What doesn't work?").build();
+    let what = adw::EntryRow::builder().title("What Doesn’t Work?").build();
     let full = adw::SwitchRow::builder().title("Include the Whole Address").subtitle(&url).build();
     list.append(&what);
     list.append(&full);

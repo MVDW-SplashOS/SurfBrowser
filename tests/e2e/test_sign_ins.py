@@ -30,7 +30,7 @@ class PasswordsTest(SurfTest):
         surf.press(page, "#pass")
         surf.type(password)
         surf.press(page, "#go")
-        surf.answer("password for", answer)
+        surf.answer("Password for", answer)
 
     def test_saving_and_filling_in(self):
         surf = self.surf
@@ -58,7 +58,7 @@ class PasswordsTest(SurfTest):
         with open(file, "w") as f:
             f.write("name,url,username,password,note\nx,https://x.example/login,eve,pw123,\n")
         surf.do("win.passwords")
-        surf.click("Import from a CSV File…")
+        surf.do("passwords.import", surf.dialog("Passwords"))
         surf.choose_file(file)
         surf.click("Close", "button") if surf.all(role="alert") else None
         surf.find("x.example")

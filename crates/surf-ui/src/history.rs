@@ -432,7 +432,7 @@ const SHOWN: usize = 500;
 /// loads an address.
 pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let history = store();
-    let search = gtk::SearchEntry::builder().placeholder_text("Search History").hexpand(true).build();
+    let search = crate::ui::search_entry("Search History");
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     let empty = adw::StatusPage::builder()
         .icon_name("document-open-recent-symbolic")
@@ -460,7 +460,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     stack.add_named(&scroller, Some("list"));
     stack.add_named(&empty, Some("empty"));
 
-    let clear = gtk::Button::builder().label("Clear History…").css_classes(["destructive-action"]).build();
+    let clear = gtk::Button::builder().label("Clear History…").build();
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&search));
     header.pack_end(&clear);

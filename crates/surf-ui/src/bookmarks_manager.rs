@@ -20,15 +20,18 @@ fn matches(b: &Bookmark, query: &str) -> bool {
 
 /// `open` opens a bookmark; a private window offers no other kind.
 pub fn show(parent: &impl IsA<gtk::Widget>, open: Open, private: bool) {
-    let search = gtk::SearchEntry::builder().placeholder_text("Search Bookmarks").hexpand(true).build();
+    let search = crate::ui::search_entry("Search Bookmarks");
     let menu = gio::Menu::new();
     menu.append(Some("New Folder…"), Some("marks.new-folder"));
     let file = gio::Menu::new();
     file.append(Some("Import from File…"), Some("marks.import"));
     file.append(Some("Export to File…"), Some("marks.export"));
     menu.append_section(None, &file);
-    let more =
-        gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").menu_model(&menu).build();
+    let more = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("More Options")
+        .menu_model(&menu)
+        .build();
     let header = adw::HeaderBar::builder().title_widget(&search).build();
     header.pack_end(&more);
 
@@ -222,10 +225,9 @@ fn row(b: &Bookmark, with_folder: bool, open: &Open, private: bool) -> gtk::Box 
     if with_folder {
         line.append(&label(if b.folder.is_empty() { BAR } else { &b.folder }, &["dim-label", "caption"]));
     }
-    let edit = ui::icon_button("document-edit-symbolic", "Edit");
-    let remove = ui::icon_button("user-trash-symbolic", "Delete");
+    let edit = ui::row_button("document-edit-symbolic", "Edit");
+    let remove = ui::row_button("user-trash-symbolic", "Delete");
     for (button, f) in [(&edit, edit_it as fn(&gtk::Button, &str)), (&remove, |_, url| store().remove(url))] {
-        button.set_valign(gtk::Align::Center);
         let url = b.url.clone();
         button.connect_clicked(move |b| f(b, &url));
         line.append(button);

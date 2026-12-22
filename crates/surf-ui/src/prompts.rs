@@ -245,7 +245,7 @@ fn present_sign_in(view: &WebView, origin: String, proxy: bool, again: bool, wai
         body = format!("The user name or password was not right. {body}");
     }
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let user = adw::EntryRow::builder().title("User Name").activates_default(true).build();
+    let user = adw::EntryRow::builder().title("Username").activates_default(true).build();
     let password = adw::PasswordEntryRow::builder().title("Password").activates_default(true).build();
     list.append(&user);
     list.append(&password);
@@ -690,7 +690,8 @@ fn show_prompt(view: &WebView, held: Rc<RefCell<Option<PermissionRequest>>>) {
         .build();
     dialog.add_responses(&[("block", "Block"), ("allow", "Allow")]);
     dialog.set_response_appearance("allow", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("allow"));
+    // (a page can ask while the user types)
+    dialog.set_default_response(Some("block"));
     // Escape: not now (the site may ask again)
     dialog.set_close_response("dismiss");
     SHOWN.with_borrow_mut(|s| *s = Some((id, Some(dialog.clone()), held.clone())));

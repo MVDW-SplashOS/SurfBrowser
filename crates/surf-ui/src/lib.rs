@@ -35,6 +35,7 @@ pub mod prompts;
 pub mod session;
 mod settings_dialog;
 pub mod shields;
+mod shortcuts;
 mod side_panel;
 mod site_info;
 pub mod swipe;

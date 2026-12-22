@@ -34,8 +34,8 @@ fn label(count: i32, active: i32) -> String {
 
 impl FindBar {
     pub fn new() -> Rc<Self> {
-        let entry = gtk::Entry::builder().placeholder_text("Find in page").width_chars(24).build();
-        entry.update_property(&[gtk::accessible::Property::Label("Find in page")]);
+        let entry = gtk::Entry::builder().placeholder_text("Find in Page").width_chars(24).build();
+        entry.update_property(&[gtk::accessible::Property::Label("Find in Page")]);
         let count = gtk::Label::builder().css_classes(["dim-label", "numeric"]).width_chars(10).xalign(1.0).build();
         let previous = ui::icon_button("go-up-symbolic", "Previous Match (Shift+Enter)");
         let next = ui::icon_button("go-down-symbolic", "Next Match (Enter)");

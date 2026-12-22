@@ -2,7 +2,7 @@
 //! in Chrome. One tile per site (eight videos of one site are one tile),
 //! ranked by visits, more recent first among equals. Click: open here;
 //! middle click: a new tab; right click: Remove (the site stays in the
-//! history, the page just doesn't show it). Private windows say what
+//! history, the page just doesn’t show it). Private windows say what
 //! private windows are instead.
 
 use std::cell::Cell;
@@ -192,7 +192,7 @@ fn attach_private(overlay: &gtk::Overlay, view: &WebView) {
             "Pages you visit in private windows are not kept in your history, and their \
              cookies, site data and cache are deleted when you close the last private window.\n\n\
              Downloads and bookmarks you make are kept. Extensions only run here if you allow it.\n\n\
-             Private doesn't make you invisible: the sites you visit, your network \
+             Private doesn’t make you invisible: the sites you visit, your network \
              (an employer or school) and your internet provider can still see what you do.",
         )
         .css_classes(["new-tab-page", "private-page"])

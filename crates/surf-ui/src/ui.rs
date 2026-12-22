@@ -76,6 +76,41 @@ pub fn action(
     action
 }
 
+/// The search field in a dialog's header bar. Escape closes the dialog, as
+/// it does the ones without (the field would keep the key for itself).
+pub fn search_entry(placeholder: &str) -> gtk::SearchEntry {
+    let search = gtk::SearchEntry::builder().placeholder_text(placeholder).hexpand(true).build();
+    search.connect_stop_search(|s| {
+        if let Some(dialog) = s.ancestor(adw::Dialog::static_type()).and_downcast::<adw::Dialog>() {
+            dialog.close();
+        }
+    });
+    search
+}
+
+/// A button at the end of a row in a list.
+pub fn row_button(icon: &str, tooltip: &str) -> gtk::Button {
+    gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build()
+}
+
+/// What a popover of the toolbar holds: the same edges and gaps in all.
+pub fn popover_content(width: i32) -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .width_request(width)
+        .build()
+}
+
 /// A flat icon button for header bars.
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).build()

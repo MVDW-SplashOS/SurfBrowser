@@ -19,7 +19,7 @@ class FindTest(SurfTest):
         surf = self.surf
         surf.go(self.web.url("/"))
         surf.keys("Ctrl+f")
-        surf.find("Find in page", "text").write("surf")
+        surf.find("Find in Page", "text").write("surf")
         surf.containing("of 3")
         surf.keys("Ctrl+g")
         surf.containing("2 of 3")
@@ -27,10 +27,10 @@ class FindTest(SurfTest):
         surf.containing("1 of 3")
         surf.click("Next Match (Enter)")
         surf.click("Previous Match (Shift+Enter)")
-        surf.find("Find in page", "text").write("nowhere")
+        surf.find("Find in Page", "text").write("nowhere")
         surf.containing("No")
         surf.click("Close (Esc)")
-        surf.gone("Find in page", "text")
+        surf.gone("Find in Page", "text")
 
 
 class HistoryTest(SurfTest):
@@ -50,7 +50,6 @@ class HistoryTest(SurfTest):
         until("both", lambda: dialog.all("First"))
         dialog.all("Remove from History")[0].click()
         until("one page less", lambda: len(dialog.all("Remove from History")) == 1)
-        surf.keys("Esc")
         surf.close("History")
         surf.keys("Ctrl+Shift+Delete")
         surf.dialog("Clear Browsing Data")

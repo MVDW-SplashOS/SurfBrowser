@@ -539,7 +539,7 @@ fn ask_to_save(view: &WebView, login: Login, update: bool, in_file: bool) {
     }
     let site = host(&login.origin).to_string();
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let user = adw::EntryRow::builder().title("User Name").text(&login.username).editable(!update).build();
+    let user = adw::EntryRow::builder().title("Username").text(&login.username).editable(!update).build();
     let password = adw::PasswordEntryRow::builder().title("Password").text(&login.password).build();
     list.append(&user);
     list.append(&password);
@@ -549,11 +549,7 @@ fn ask_to_save(view: &WebView, login: Login, update: bool, in_file: bool) {
         "It is kept in your keyring, and Surf offers it when you sign in again."
     };
     let dialog = adw::AlertDialog::builder()
-        .heading(if update {
-            format!("Update the password for {site}?")
-        } else {
-            format!("Save the password for {site}?")
-        })
+        .heading(if update { format!("Update Password for {site}?") } else { format!("Save Password for {site}?") })
         .body(body)
         .extra_child(&list)
         .build();

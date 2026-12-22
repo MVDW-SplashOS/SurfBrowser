@@ -129,7 +129,7 @@ fn failed(parent: &impl IsA<gtk::Widget>) {
         Some("Not Everything Was Cleared"),
         Some("Some data of sites could not be removed. Try again, or restart Surf first."),
     );
-    alert.add_response("ok", "OK");
+    alert.add_response("close", "Close");
     alert.present(Some(parent));
 }
 

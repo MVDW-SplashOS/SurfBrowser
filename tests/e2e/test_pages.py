@@ -66,7 +66,7 @@ class DialogsTest(SurfTest):
         surf = self.surf
         surf.enter(self.web.url("/secret"))
         surf.containing("Sign In to")
-        surf.find("User Name", "text").write("ann")
+        surf.find("Username", "text").write("ann")
         surf.fields("Password")[0].write("secret")
         surf.click("Sign In", "button")
         page = surf.page(self.web.url("/secret"))

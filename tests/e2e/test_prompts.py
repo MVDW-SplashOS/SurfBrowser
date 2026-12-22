@@ -80,7 +80,7 @@ class ShieldsTest(SurfTest):
         time.sleep(0.5)
         surf.click("Report a Broken Site…", "button")
         surf.find("Report a Broken Site")
-        surf.fields("What doesn't work?")[-1].write("all of it")
+        surf.fields("What Doesn’t Work?")[-1].write("all of it")
         surf.click("Open Report", "button")
         until("the form", lambda: "github.com" in surf.tabs())
 
@@ -124,7 +124,7 @@ class KeyringTest(SurfTest):
         with open(file, "w") as f:
             f.write("name,url,username,password\na,https://a.example/,ann,Long-Secret-77\n")
         surf.do("win.passwords")
-        surf.click("Import from a CSV File…")
+        surf.do("passwords.import", surf.dialog("Passwords"))
         surf.choose_file(file)
         surf.containing("a.example")
         surf.close("Passwords")

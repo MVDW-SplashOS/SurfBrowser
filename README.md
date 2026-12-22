@@ -108,7 +108,7 @@ After signing in to a site, Surf offers to save the password; in a sign-in
 field it lists the site's accounts, and fills in the one you pick (never by
 itself: scripts on a page cannot collect them). An https sign-in is offered
 on other addresses of the same site too, which the list names. Passwords
-(main menu) shows, copies, changes and deletes them, and imports the CSV
+(main menu → Passwords and Autofill) shows, copies, changes and deletes them, and imports the CSV
 files other browsers and password managers export. Private windows fill in
 but save nothing; Tor windows do neither.
 
@@ -177,7 +177,7 @@ text as numbered tags; only text changes, so the page keeps working, and what
 it adds later is translated too. Frames inside a page are not translated.
 `surf-ui/src/translate/` has the button and the downloads.
 
-Password Checkup (the shield in Passwords) finds saved passwords that
+Password Checkup (the menu in Passwords) finds saved passwords that
 leaked in a data breach, that are used on more than one site, or that are
 easy to guess, with a button to open each site and change it. Leaks are
 looked up in Have I Been Pwned's Pwned Passwords, and only when asked: only
@@ -234,7 +234,7 @@ distribution.
 ### Importing from another browser
 
 On the first start, Surf welcomes you and offers to bring over what you had
-in another browser. The main menu's Import Browser Data… does the same at
+in another browser. Main menu → More Tools → Import Browser Data… does the same at
 any time. It finds the profiles of Firefox and LibreWolf, and of Chrome,
 Chromium, Brave, Vivaldi, Edge and Opera (including their Flatpak and Snap
 installs), and imports:
@@ -507,7 +507,7 @@ fetched again when the server has a different file
 shows the save dialog with that choice: *Video* and *Audio Only* on video
 sites (Downloads fetches them with yt-dlp), *Web Page, Single File* (MHTML,
 from DevTools' `Page.captureSnapshot`), *Web Page, HTML Only*, or the *File*
-when the address is a file. `Ctrl+Shift+Y` shows the Downloads window.
+when the address is a file. `Ctrl+J` shows the Downloads window.
 
 Torrents and Usenet are Downloads' too: a link to a `magnet:` address opens it in
 Downloads' New Download (the engine stops the navigation, see
@@ -516,7 +516,7 @@ cache (with the page's cookies) and opened there the same way.
 
 Not on SplashOS the browser handles downloads itself
 (`download_list.rs`): files go to the folder of its Settings (the Downloads
-folder by default), its Downloads dialog lists them (`Ctrl+Shift+Y`) with
+folder by default), its Downloads dialog lists them (`Ctrl+J`) with
 progress, Pause/Resume, Cancel, Try Again, Open and Show in Folder, kept in
 the browser's database (below). Once something downloads, a toolbar button
 shows: a ring around it fills as the running downloads go on, and it drops
@@ -574,6 +574,29 @@ element under the pointer.
 - Network: the page's requests from when it opens (reload for all), with
   status, type, size and time, filters, and each one's headers and response
   (images shown, JSON formatted).
+
+### How it looks
+
+Chrome's layout (tabs on top, one address bar with its buttons in it, the main
+menu at the end), GNOME's parts and manners
+([HIG](https://developer.gnome.org/hig/)). What is alike everywhere:
+
+- Things to manage open as a dialog over the window; Escape closes it, also
+  from its search field (`ui::search_entry`). What does not fit in the header
+  bar is in one More Options menu.
+- Popovers of the toolbar are built on `ui::popover_content`, buttons in rows
+  are `ui::row_button` (flat).
+- Questions are an `AdwAlertDialog`: the button names what it does; one that
+  only tells something has Close. Red is only for the button that deletes, not
+  for one that asks first. A question a page can bring up while the user types
+  (permissions, links for apps) has the harmless answer under Enter.
+- Titles, buttons, menu entries, rows and tooltips Have Capitals Like This;
+  explanations are sentences. … when it asks for more first. Typographic
+  quotes and apostrophes.
+- Every action with a key is in `shortcuts.rs` (Ctrl+?), which asks the
+  application for the keys.
+
+`tests/e2e/test_design.py` checks what can be checked of this.
 
 ### Input methods
 

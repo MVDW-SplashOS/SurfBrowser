@@ -40,15 +40,7 @@ pub fn show(entry: &gtk::Entry, rect: gdk::Rectangle, view: &WebView) {
         ),
         Security::None => return,
     };
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .width_request(300)
-        .build();
+    let content = crate::ui::popover_content(300);
     let heading = gtk::Box::builder().spacing(8).build();
     if let Some((icon, _, warn)) = icon(view.security()) {
         let image = gtk::Image::from_icon_name(icon);

@@ -437,7 +437,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
             let list = registry().list();
             if list.is_empty() {
                 let row = adw::ActionRow::builder()
-                    .title("No extensions yet")
+                    .title("No Extensions")
                     .subtitle("Add them from the Chrome Web Store")
                     .build();
                 installed.add(&row);
@@ -759,7 +759,7 @@ fn action_handler_from_manifest(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc
         let dialog = adw::AlertDialog::builder()
             .heading(format!("“{name}” Has No Menu Here"))
             .body(
-                "This extension's button acts on the current tab, which this build of SurfBrowser's engine \
+                "This extension’s button acts on the current tab, which this build of SurfBrowser’s engine \
                  cannot offer. Its work on pages (content scripts) still runs.",
             )
             .build();
@@ -1408,7 +1408,7 @@ fn run_command(window: &gtk::Window, extension: &str, name: &str) {
 /// permissions.request(): asks the user; `done(granted)`.
 pub fn ask_permissions(parent: &gtk::Widget, name: &str, warnings: &[String], done: impl FnOnce(bool) + 'static) {
     let dialog = adw::AlertDialog::builder()
-        .heading(format!("“{name}” wants more permissions"))
+        .heading(format!("“{name}” Wants More Permissions"))
         .body(format!(
             "It asks to:\n\n{}",
             warnings.iter().map(|w| format!("• {}", w.trim_start())).collect::<Vec<_>>().join("\n")

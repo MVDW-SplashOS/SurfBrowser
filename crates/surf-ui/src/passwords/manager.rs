@@ -18,7 +18,7 @@ fn copy_secret(widget: &impl IsA<gtk::Widget>, text: &str) {
 
 /// `open` opens a site (from the checkup).
 pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
-    let search = gtk::SearchEntry::builder().placeholder_text("Search passwords").hexpand(true).build();
+    let search = crate::ui::search_entry("Search Passwords");
     let banner = adw::Banner::builder().button_label("Unlock").build();
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -38,17 +38,24 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let empty = adw::StatusPage::builder()
         .icon_name("dialog-password-symbolic")
         .title("No Passwords")
-        .description("Surf offers to save a password when you sign in to a site.")
+        .description("Surf offers to save a password when you sign in to a site")
         .build();
     let stack = gtk::Stack::new();
     stack.add_named(&scroller, Some("list"));
     stack.add_named(&empty, Some("empty"));
-    let import = ui::icon_button("document-open-symbolic", "Import from a CSV File…");
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&search));
-    header.pack_start(&import);
-    let checkup = ui::icon_button("security-high-symbolic", "Password Checkup…");
-    header.pack_end(&checkup);
+    let menu = gio::Menu::new();
+    menu.append(Some("Password Checkup"), Some("passwords.checkup"));
+    let file = gio::Menu::new();
+    file.append(Some("Import from File…"), Some("passwords.import"));
+    menu.append_section(None, &file);
+    let more = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("More Options")
+        .menu_model(&menu)
+        .build();
+    header.pack_end(&more);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.add_top_bar(&banner);
@@ -111,18 +118,31 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let r = refresh.clone();
     search.connect_search_changed(move |_| r());
     state().listeners.borrow_mut().push(Rc::downgrade(&refresh));
+    let actions = gio::SimpleActionGroup::new();
+    let act = |name: &str, f: Box<dyn Fn()>| {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(move |_, _| f());
+        actions.add_action(&action);
+    };
     let d = dialog.downgrade();
-    checkup.connect_clicked(move |_| {
-        if let Some(d) = d.upgrade() {
-            super::checkup::show(&d, open.clone());
-        }
-    });
+    act(
+        "checkup",
+        Box::new(move || {
+            if let Some(d) = d.upgrade() {
+                super::checkup::show(&d, open.clone());
+            }
+        }),
+    );
     let d = dialog.downgrade();
-    import.connect_clicked(move |_| {
-        if let Some(d) = d.upgrade() {
-            import_file(&d);
-        }
-    });
+    act(
+        "import",
+        Box::new(move || {
+            if let Some(d) = d.upgrade() {
+                import_file(&d);
+            }
+        }),
+    );
+    dialog.insert_action_group("passwords", Some(&actions));
     // (the rows follow changes as long as the dialog is there)
     dialog.connect_closed(move |_| {
         let _ = &refresh;
@@ -145,11 +165,11 @@ fn row(entry: &Entry) -> adw::ExpanderRow {
         b
     };
     let user = adw::ActionRow::builder()
-        .title("User Name")
+        .title("Username")
         .subtitle(glib::markup_escape_text(name_of(&entry.username)).as_str())
         .css_classes(["property"])
         .build();
-    let copy = copy_button("Copy User Name");
+    let copy = copy_button("Copy Username");
     let name = entry.username.clone();
     copy.connect_clicked(move |b| b.clipboard().set_text(&name));
     user.add_suffix(&copy);

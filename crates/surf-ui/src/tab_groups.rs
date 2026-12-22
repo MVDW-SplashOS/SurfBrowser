@@ -174,14 +174,7 @@ pub enum Edit {
 
 /// The group editor, under its chip.
 pub fn editor(chip: &gtk::Widget, group: &Group, on: Rc<dyn Fn(Edit)>) {
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(8)
-        .margin_end(8)
-        .build();
+    let content = crate::ui::popover_content(-1);
     let name = gtk::Entry::builder().text(&group.name).placeholder_text("Name this group").build();
     content.append(&name);
     let swatches = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();

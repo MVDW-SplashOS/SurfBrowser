@@ -68,7 +68,7 @@ class TabsTest(SurfTest):
         until("the tab again", lambda: surf.tabs() == ["Links", "Next"])
         surf.keys("Ctrl+t")
         until("three tabs", lambda: len(surf.tabs()) == 3)
-        surf.click("New Tab")
+        surf.click("New Tab", "button")
         until("four tabs", lambda: len(surf.tabs()) == 4)
 
     def test_windows(self):
