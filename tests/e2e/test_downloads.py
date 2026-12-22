@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -112,7 +113,113 @@ class ContinuedDownloadTest(SurfTest):
             ),
             40,
         )  # fmt: skip
+        surf.gone("Pause", "button")
         surf.close("Downloads")
+
+
+class CarriedOnTest(SurfTest):
+    """What can have happened to a file between two starts of Surf."""
+
+    pages = {"/": "<title>Files</title><a id=a href=/f.bin download>file</a>"}
+
+    def setUp(self):
+        """A download that Surf's end cut off; its list open after the next start."""
+        self.web.pages["/f.bin"] = slow
+        surf = self.surf
+        surf.press(surf.go(self.web.url("/")), "#a")
+        self.file = until("the part", self.part)
+        time.sleep(1.5)
+        surf.kill()
+
+    def part(self):
+        """(not the copy that is kept of it)"""
+        for d, _, fs in os.walk(self.surf.home):
+            for f in fs:
+                if f.startswith("f") and ".bin" in f and os.path.getsize(os.path.join(d, f)):
+                    return os.path.join(d, f)
+        return None
+
+    def go_on(self):
+        self.surf.start()
+        self.surf.do("win.downloads")
+        self.surf.click(lambda n: n in ("Resume", "Try Again"), "button")
+
+    def tearDown(self):
+        """The next one finds a new profile."""
+        self.surf.kill()
+        shutil.rmtree(self.surf.data)
+        os.remove(self.file) if os.path.exists(self.file) else None
+        self.surf.start()
+
+    def whole(self, data):
+        def there():
+            return any(
+                open(os.path.join(d, f), "rb").read() == data
+                for d, _, fs in os.walk(self.surf.home) for f in fs if ".bin" in f and f.startswith("f")
+            )  # fmt: skip
+
+        until("the whole file", there, 30)
+        # and the list says so
+        self.surf.gone(lambda n: n in ("Pause", "Cancel", "Resume", "Try Again"), "button")
+
+    def test_the_server_sends_all_of_it(self):
+        self.web.pages["/f.bin"] = ("application/octet-stream", DATA)
+        self.go_on()
+        self.whole(DATA)
+
+    def test_another_file_now(self):
+        new = b"new" * 1000
+
+        def changed(request):
+            if request.headers.get("range"):
+                return 206, {"content-range": f"bytes 5-9/{len(new)}"}, ("application/octet-stream", b"wrong")
+            return "application/octet-stream", new
+
+        self.web.pages["/f.bin"] = changed
+        self.go_on()
+        self.whole(new)
+
+    def test_it_changes_all_the_time(self):
+        self.web.pages["/f.bin"] = lambda r: (206, {"content-range": "bytes 5-9/10"}, ("application/octet-stream", b"wrong"))
+        self.go_on()
+        self.surf.containing("The file changed on the server")
+
+    def test_the_server_has_it_no_more(self):
+        self.web.pages["/f.bin"] = lambda r: (404, {}, ("text/plain", b"gone"))
+        self.go_on()
+        self.surf.containing("404")
+
+    def test_all_of_it_was_there(self):
+        with open(self.file, "wb") as f:
+            f.write(DATA)
+        self.web.pages["/f.bin"] = lambda r: (416, {"content-range": f"bytes */{len(DATA)}"}, ("text/plain", b""))
+        self.go_on()
+        self.surf.gone(lambda n: n in ("Resume", "Try Again"), "button")
+        self.whole(DATA)
+
+    def test_the_connection_breaks(self):
+        def breaks(request):
+            request.send_response(200)
+            request.send_header("content-length", "100000")
+            request.end_headers()
+            request.wfile.write(b"x" * 100)
+            request.close_connection = True
+
+        self.web.pages["/f.bin"] = breaks
+        self.go_on()
+        self.surf.containing("The connection was lost")
+
+    def test_it_cannot_be_written(self):
+        """(it said "done", and had nothing)"""
+        os.chmod(self.file, 0o444)
+        self.go_on()
+        self.surf.containing("The file cannot be written")
+
+    def test_cancelled(self):
+        self.go_on()
+        self.surf.click("Cancel", "button")
+        self.surf.containing("Cancelled")
+        until("the part gone", lambda: not os.path.exists(self.file))
 
 
 class SplashOSDownloadsTest(SurfTest):

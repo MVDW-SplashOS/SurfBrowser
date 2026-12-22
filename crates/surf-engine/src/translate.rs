@@ -561,6 +561,19 @@ mod tests {
     }
 
     #[test]
+    fn detected_languages_have_a_code_of_their_own() {
+        let known: Vec<&str> = whatlang::Lang::all().iter().filter_map(|l| code(*l)).collect();
+        assert!(known.len() > 45 && known.iter().all(|c| c.len() == 2 || *c == "zh-Hans"));
+        let twice = known.iter().filter(|c| known.iter().filter(|k| k == c).count() > 1).count();
+        assert_eq!(twice, 0);
+        // the page knows which Chinese it is
+        let chinese =
+            "\u{4eca}\u{5929}\u{5929}\u{6c23}\u{5f88}\u{597d}\u{6211}\u{5011}\u{53bb}\u{516c}\u{5712}".repeat(20);
+        assert_eq!(language("zh-HK", &chinese).as_deref(), Some("zh-Hant"));
+        assert_eq!(language("zh", "").as_deref(), Some("zh-Hans"));
+    }
+
+    #[test]
     fn the_engine_unpacks() {
         assert!(unpack(WASM).unwrap().starts_with(b"\0asm"));
         assert!(unpack(b"nothing").is_none());

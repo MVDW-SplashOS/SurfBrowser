@@ -390,6 +390,8 @@ mod continued {
         from: i64,
         received: i64,
         request: Option<Urlrequest>,
+        /// which request that is: an older one's callbacks do not count
+        attempt: u32,
         file: Option<File>,
         /// the response was looked at (and the file opened)
         checked: bool,
@@ -455,6 +457,7 @@ mod continued {
                     from: 0,
                     received: 0,
                     request: None,
+                    attempt: 0,
                     file: None,
                     checked: false,
                     pausing: false,
@@ -472,9 +475,12 @@ mod continued {
 
     /// Asks for the rest (`ranged`) or all of it.
     fn request(id: u32, ranged: bool) {
-        let Some((url, path)) = RUNNING.with_borrow(|r| r.get(&id).map(|c| (c.url.clone(), c.path.clone()))) else {
-            return;
-        };
+        let next = RUNNING.with_borrow_mut(|r| {
+            let c = r.get_mut(&id)?;
+            c.attempt += 1;
+            Some((c.url.clone(), c.path.clone(), c.attempt))
+        });
+        let Some((url, path, attempt)) = next else { return };
         let have = if ranged { std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0) } else { 0 };
         let Some(req) = request_create() else { return fail(id, "Cannot make the request") };
         req.set_url(Some(&url.as_str().into()));
@@ -487,7 +493,7 @@ mod continued {
             (sys::cef_urlrequest_flags_t::UR_FLAG_ALLOW_STORED_CREDENTIALS.0
                 | sys::cef_urlrequest_flags_t::UR_FLAG_SKIP_CACHE.0) as i32,
         );
-        let mut client = ContinueClient::new(id);
+        let mut client = ContinueClient::new(id, attempt);
         let mut req = req;
         let urlrequest = urlrequest_create(Some(&mut req), Some(&mut client), None);
         let ok = urlrequest.is_some();
@@ -623,10 +629,11 @@ mod continued {
         }
     }
 
-    fn open(id: u32, append: bool, request: &Urlrequest) {
+    fn open(id: u32, append: bool, request: &Urlrequest) -> Result<(), String> {
         let path = RUNNING.with_borrow(|r| r.get(&id).map(|c| c.path.clone()));
-        let Some(path) = path else { return };
+        let Some(path) = path else { return Ok(()) };
         let file = if append { OpenOptions::new().append(true).open(&path) } else { File::create(&path) };
+        let file = file.map_err(|e| format!("The file cannot be written ({e})"))?;
         let length = request.response().map(|r| {
             CefString::from(&r.header_by_name(Some(&"Content-Length".into()))).to_string().parse::<i64>().unwrap_or(-1)
         });
@@ -641,9 +648,16 @@ mod continued {
                     }
                 }
                 c.checked = true;
-                c.file = file.ok();
+                c.file = Some(file);
             }
         });
+        Ok(())
+    }
+
+    /// Whether a request's callback is about the download as it is now (it
+    /// asks, or is being paused).
+    fn current(id: u32, attempt: u32) -> bool {
+        RUNNING.with_borrow(|r| r.get(&id).is_some_and(|c| c.attempt == attempt && (c.request.is_some() || c.pausing)))
     }
 
     /// The first data or the end: look at the answer once.
@@ -651,11 +665,8 @@ mod continued {
         if RUNNING.with_borrow(|r| r.get(&id).is_none_or(|c| c.checked)) {
             return true;
         }
-        match check(id, request) {
-            Ok(append) => {
-                open(id, append, request);
-                true
-            }
+        match check(id, request).and_then(|append| open(id, append, request)) {
+            Ok(()) => true,
             Err(e) => {
                 request.cancel();
                 let restarted = RUNNING.with_borrow_mut(|r| {
@@ -699,12 +710,13 @@ mod continued {
     wrap_urlrequest_client! {
         struct ContinueClient {
             id: u32,
+            attempt: u32,
         }
 
         impl UrlrequestClient {
             fn on_download_data(&self, request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
                 let Some(request) = request else { return };
-                if data.is_null() || !first(self.id, request) {
+                if data.is_null() || !current(self.id, self.attempt) || !first(self.id, request) {
                     return;
                 }
                 // SAFETY: CEF hands `data_length` bytes at `data` for this call
@@ -739,10 +751,7 @@ mod continued {
                 let status = request.request_status();
                 let id = self.id;
                 // cancelled for something else: that reports itself
-                let ours = RUNNING.with_borrow(|r| {
-                    r.get(&id).is_some_and(|c| c.request.as_ref().is_some_and(|q| q.get_raw() == request.get_raw()) || c.pausing)
-                });
-                if !ours {
+                if !current(id, self.attempt) {
                     return;
                 }
                 if status == UrlrequestStatus::from(sys::cef_urlrequest_status_t::UR_SUCCESS) {

@@ -648,5 +648,20 @@ mod tests {
         assert_eq!(prompt_permissions(1 << 8), vec![Permission::Location]);
         assert_eq!(prompt_permissions(1 << 15 | 1 << 8), vec![Permission::Location, Permission::Notifications]);
         assert_eq!(prompt_permissions(0), vec![Permission::Other]);
+        for bit in 0..4 {
+            assert_eq!(media_bit(media_permissions(1 << bit)[0]), 1 << bit);
+        }
+        assert_eq!(media_bit(Permission::Location), 0);
+    }
+
+    #[test]
+    fn every_answer_is_kept_under_a_name_of_its_own() {
+        let mut all = prompt_permissions(u32::MAX);
+        all.extend(media_permissions(u32::MAX));
+        all.sort_by_key(|p| p.key());
+        all.dedup();
+        let names: std::collections::HashSet<_> = all.iter().map(|p| p.key()).collect();
+        assert_eq!(names.len(), all.len());
+        assert!(names.len() > 20);
     }
 }

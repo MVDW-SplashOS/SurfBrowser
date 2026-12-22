@@ -2,9 +2,11 @@
 engine goes back to CPU frames by itself)."""
 
 import os
+import subprocess
 import time
 
-from surf import SurfTest, until
+from surf import SurfTest, binary, until
+
 
 class Wayland(SurfTest):
     wayland = True
@@ -62,3 +64,23 @@ class NoGpuFramesTest(Wayland):
         self.open("/")
         until("the failure", lambda: "GPU frames do not work" in self.surf.output(), 30)
         until("no warning", lambda: not self.warned())
+
+
+class SelfTest(Wayland):
+    """The way a frame of the graphics card goes, checked pixel by pixel."""
+
+    def test_it_passes(self):
+        if not os.access("/dev/udmabuf", os.W_OK):
+            self.skipTest("needs /dev/udmabuf")
+        env = self.surf.environment()
+        said = subprocess.run([binary(), "--selftest-dmabuf"], env=env, capture_output=True, text=True, timeout=60)
+        if "missing EGL_EXT_image_dma_buf_import" in said.stdout:
+            self.skipTest("the graphics driver has no dmabufs")
+        self.assertEqual(said.returncode, 0, said.stdout + said.stderr)
+        self.assertEqual(said.stdout.count("PASS"), 4, said.stdout)
+
+    def test_without_a_display(self):
+        env = {**self.surf.environment(), "WAYLAND_DISPLAY": "none", "DISPLAY": ""}
+        said = subprocess.run([binary(), "--selftest-dmabuf"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(said.returncode, 1)
+        self.assertIn("no display", said.stdout)

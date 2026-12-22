@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use gtk::gdk;
 use gtk::prelude::*;
 
-use crate::egl::{Blitter, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR, InFrame, InPlane};
+use crate::egl::{Blitter, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR, InFrame, InPlane, MAX_TARGETS};
 
 const W: u32 = 96;
 const H: u32 = 64;
@@ -120,8 +120,8 @@ pub fn run() -> ExitCode {
     let mut ok = true;
     // Several frames: buffer reuse and the busy/release bookkeeping.
     let mut textures = Vec::new();
-    for round in 0..6 {
-        match blitter.copy(&display, &frame, false) {
+    for round in 0..MAX_TARGETS + 2 {
+        match blitter.copy(&display, &frame, round == 1) {
             Ok(Some((texture, index, _))) => {
                 if round == 0 {
                     let (fourcc, modifier, n) = blitter.target_info(index);
@@ -156,15 +156,15 @@ pub fn run() -> ExitCode {
             }
             Ok(None) => {
                 // Expected once all buffers are held by `textures`.
-                println!("round {round}: all buffers busy, frame dropped (expected after 4)");
-                ok &= check("pool limit", if round >= 4 { 0 } else { 1 });
+                println!("round {round}: all buffers busy, frame dropped (expected after {MAX_TARGETS})");
+                ok &= check("pool limit", if round == MAX_TARGETS { 0 } else { 1 });
             }
             Err(e) => {
                 println!("FAIL copy round {round}: {e}");
                 return ExitCode::FAILURE;
             }
         }
-        if round == 4 {
+        if round == MAX_TARGETS {
             // Release everything; the next copy must find a free buffer again.
             textures.clear();
         }
