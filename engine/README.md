@@ -30,7 +30,7 @@ The strict sets go first so the fuzzy one adapts to them (spikes/farbling).
 codecs (H.264, AAC) and the patches in `patches/splash/`, but not yet the
 ungoogled/Brave stack below. The archive is published as the SurfBrowser
 release `cef-<version>` (a fourth number when only our patches changed:
-`cef-158.0.7.17`). The release 158.0.7 archive was built with the same
+`cef-158.0.7.18`). The release 158.0.7 archive was built with the same
 arguments and patches in a working tree (download, hooks and the patches run
 by hand there), not by one run of the script.
 
