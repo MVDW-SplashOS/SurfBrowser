@@ -50,9 +50,9 @@ for l in sys.stdin:
 fi
 if [ -n "$e2e" ]; then
     rm -f "$profiles"/e2e/*
-    # %c: counts are in the file at once; %p: a file for each process (those that
-    # share one lose counts whenever another starts)
-    SURF_E2E_BINARY=$target/debug/surf-browser LLVM_PROFILE_FILE="$profiles/e2e/%p%c.profraw" \
+    # %c: counts are in the file at once; %8m: eight files that the processes
+    # share (with a file for each, those of the pages lost theirs)
+    SURF_E2E_BINARY=$target/debug/surf-browser LLVM_PROFILE_FILE="$profiles/e2e/%8m%c.profraw" \
         tests/e2e/run.py "${cef[@]}" || failed=1
 fi
 rm -f "$target"/build-*.profraw

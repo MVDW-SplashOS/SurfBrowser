@@ -547,8 +547,17 @@ class Surf:
         self.process = None
         self.log.close()
 
+    def end(self):
+        """Ends Surf, which has to go well."""
+        code = self.stop()
+        # (GTK 4.18's: a question over the accessibility bus about a
+        # widget that has just gone; see the README's known gaps)
+        known = code == -signal.SIGSEGV and "g_variant_new_object_path" in self.output()[-600:]
+        if code and not known:
+            raise AssertionError(f"Surf ended with {code}:\n{self.output()[-3000:]}")
+
     def restart(self, *args):
-        self.stop()
+        self.end()
         return self.start(*args)
 
     def cleanup(self):
@@ -824,12 +833,7 @@ class SurfTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         if cls.surf.process is not None:
-            code = cls.surf.stop()
-            # (GTK 4.18's: a question over the accessibility bus about a
-            # widget that has just gone; see the README's known gaps)
-            known = code == -signal.SIGSEGV and "g_variant_new_object_path" in cls.surf.output()[-600:]
-            if code != 0 and not known:
-                raise AssertionError(f"Surf ended with {code}:\n{cls.surf.output()[-3000:]}")
+            cls.surf.end()
         bad = [line for line in cls.surf.output().splitlines() if "panic: " in line or "CRITICAL" in line]
         if bad:
             raise AssertionError("Surf complained:\n" + "\n".join(bad))

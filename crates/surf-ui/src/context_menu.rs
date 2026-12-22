@@ -301,3 +301,14 @@ fn add_extension_items(section: &gio::Menu, items: &[serde_json::Value], actions
     }
     flush(&current);
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_selections_are_cut_off() {
+        assert_eq!(super::quote("  two\n words "), "two words");
+        let long = super::quote(&"é".repeat(super::QUOTE_CHARS + 1));
+        assert_eq!(long.chars().count(), super::QUOTE_CHARS + 1);
+        assert!(long.ends_with('…'));
+    }
+}

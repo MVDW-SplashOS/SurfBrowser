@@ -1316,6 +1316,10 @@ fn show_popup(button: &gtk::Widget, url: &str) {
 /// Turns a Chromium shortcut ("Ctrl+Shift+Y", "Alt+Comma") into a GTK
 /// trigger.
 fn gtk_trigger(shortcut: &str) -> Option<gtk::ShortcutTrigger> {
+    gtk::ShortcutTrigger::parse_string(&gtk_accel(shortcut)?)
+}
+
+fn gtk_accel(shortcut: &str) -> Option<String> {
     let mut accel = String::new();
     let mut key = None;
     for part in shortcut.split('+') {
@@ -1345,7 +1349,7 @@ fn gtk_trigger(shortcut: &str) -> Option<gtk::ShortcutTrigger> {
             }
         }
     }
-    gtk::ShortcutTrigger::parse_string(&format!("{accel}{}", key?))
+    Some(format!("{accel}{}", key?))
 }
 
 const SHORTCUTS: &str = "extension-shortcuts";
@@ -1456,5 +1460,52 @@ mod tests {
         assert_eq!(f(Key::y, M::SHIFT_MASK), None);
         assert_eq!(f(Key::y, M::CONTROL_MASK | M::ALT_MASK), None);
         assert_eq!(f(Key::Control_L, M::CONTROL_MASK), None);
+    }
+
+    #[test]
+    fn every_key_of_a_shortcut() {
+        use gdk::{Key, ModifierType as M};
+        let names = [
+            (Key::period, "Period"),
+            (Key::space, "Space"),
+            (Key::Page_Down, "PageDown"),
+            (Key::Home, "Home"),
+            (Key::Left, "Left"),
+        ];
+        for (key, name) in names {
+            assert_eq!(chrome_shortcut(key, M::CONTROL_MASK), Some(format!("Ctrl+{name}")));
+        }
+        assert_eq!(chrome_shortcut(Key::F5, M::CONTROL_MASK), None);
+    }
+
+    #[test]
+    fn shortcuts_as_gtk_has_them() {
+        let keys = [
+            ("Ctrl+Comma", "<Control>comma"),
+            ("MacCtrl+Period", "<Control>period"),
+            ("Command+Shift+Space", "<Super><Shift>space"),
+            ("Alt+Tab", "<Alt>Tab"),
+            ("Alt+Insert", "<Alt>Insert"),
+            ("Alt+Delete", "<Alt>Delete"),
+            ("Alt+PageUp", "<Alt>Page_Up"),
+            ("Alt+PageDown", "<Alt>Page_Down"),
+            ("Alt+Home", "<Alt>Home"),
+            ("Ctrl+Y", "<Control>y"),
+            ("MediaNextTrack", "AudioNext"),
+            ("MediaPrevTrack", "AudioPrev"),
+            ("MediaPlayPause", "AudioPlay"),
+            ("MediaStop", "AudioStop"),
+        ];
+        for (chrome, gtk) in keys {
+            assert_eq!(gtk_accel(chrome).as_deref(), Some(gtk), "{chrome}");
+        }
+        assert!(gtk_accel("Ctrl+Shift").is_none());
+    }
+
+    #[test]
+    fn colors_without_their_alpha() {
+        assert_eq!(pango_color("#11223344").as_deref(), Some("#112233"));
+        assert_eq!(pango_color("#112233"), None);
+        assert_eq!(pango_color("red"), None);
     }
 }
