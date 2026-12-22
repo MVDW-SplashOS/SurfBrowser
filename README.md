@@ -706,7 +706,10 @@ blocking is Brave's Rust engine and not uBlock Origin:
   Tor.
 
 `crates/surf-paywall/bpc/` is BPC as imported (rules as JSON, page
-scripts, licence). To update it, from a BPC source tree:
+scripts, licence), without the publishers' logins BPC has in it (API keys,
+app tokens, a client secret): Surf neither ships nor uses those, also not
+from BPC's rule updates, so on the few sites that need one their articles
+stay locked. To update it, from a BPC source tree:
 
 ```sh
 python3 -I crates/surf-paywall/tools/import_bpc.py <bypass-paywalls-firefox-clean>

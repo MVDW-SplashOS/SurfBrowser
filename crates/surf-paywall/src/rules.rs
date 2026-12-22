@@ -187,6 +187,20 @@ fn version_le(a: &str, b: &str) -> bool {
     a <= b
 }
 
+/// Takes the publishers' logins out of a rule: BPC has some, Surf does not
+/// use them (tools/import_bpc.py takes them out of what is shipped).
+fn without_logins(value: &mut Value) {
+    const LOGINS: [&str; 5] = ["authorization", "request_body", "resource_key", "x-access-token", "x-api-key"];
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| !LOGINS.contains(&k.to_ascii_lowercase().as_str()));
+            map.values_mut().for_each(without_logins);
+        }
+        Value::Array(list) => list.iter_mut().for_each(without_logins),
+        _ => {}
+    }
+}
+
 /// BPC's `compareKey`: titles without a parenthesized note, any case.
 fn title_key(title: &str) -> String {
     let lower = title.to_lowercase();
@@ -305,6 +319,7 @@ impl Rules {
                     && !v.get("upd_version_min").and_then(Value::as_str).is_some_and(|u| !version_le(u, &version))
             })
             .collect();
+        updated.values_mut().for_each(without_logins);
         expand(&mut updated, Some(&mut defaults));
 
         let mut rules = Rules {
@@ -824,6 +839,22 @@ fn local_script(host: &str, groups: &HashMap<String, Vec<String>>) -> &'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishers_logins_are_left_out() {
+        let mut rule = json!({"domain": "a.b", "cs_param": {"x-api-key": "k", "article_sel": "p"},
+            "exception": [{"headers_custom": {"X-Access-Token": "t", "device-type": "phone"}}]});
+        without_logins(&mut rule);
+        assert_eq!(
+            rule,
+            json!({"domain": "a.b", "cs_param": {"article_sel": "p"},
+                "exception": [{"headers_custom": {"device-type": "phone"}}]})
+        );
+        let mut shipped: Value = serde_json::from_str(RULES_JSON).unwrap();
+        let as_is = shipped.clone();
+        without_logins(&mut shipped);
+        assert_eq!(shipped, as_is);
+    }
 
     #[test]
     fn random_addresses() {

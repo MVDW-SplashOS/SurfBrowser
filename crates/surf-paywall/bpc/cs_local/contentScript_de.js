@@ -942,7 +942,7 @@ else if (matchDomain(de_funke_medien_domains)) {
           let spark_domain = match[1];
           let url_src = 'https://app-webview.sparknews.funkemedien.de/' + spark_domain + window.location.pathname;
           fetch_headers = {
-            "Authorization": cs_param['authorization'] || "Basic YXBpOkNTeGxxRG1YM2xCTmRsS1l6allRcWZqTnFZMkhQVUVm"
+            "Authorization": cs_param['authorization'] || ''
           };
           replaceDomElementExt(url_src, true, false, 'div.article-body', 'BPC > no fix (source file)');
         }

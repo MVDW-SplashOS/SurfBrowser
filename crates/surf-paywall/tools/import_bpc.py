@@ -197,6 +197,30 @@ def between(text, start, end):
     return text[a:text.index(end, a) + len(end)]
 
 
+# headers and settings that log in somewhere (rules.rs leaves them out of
+# BPC's updates too)
+LOGINS = ("authorization", "request_body", "resource_key", "x-access-token", "x-api-key")
+
+
+def without_logins(text):
+    """A page script without the publishers' logins BPC has in it: Surf does
+    not ship them. What needs one finds none."""
+    names = "|".join(LOGINS)
+    text = re.sub(
+        rf"""(cs_param(?:\.|\[['"])(?:{names})(?:['"]\])?) \|\| (?:atob\()?(["'])[^"'\n]*\2\)?""", r"\1 || ''", text
+    )
+    left = re.search(r"""eyJ[\w-]{20}|Basic [\w+/=]{12}|(?:key|token|secret)\w*['"]?\s*[:=][^;\n]*['"][\w-]{20,}['"]""", text)
+    if left:
+        raise SystemExit(f"import_bpc: a login? {text[left.start() - 80 : left.end()]!r}")
+    return text
+
+
+def rules_without_logins(value):
+    if isinstance(value, dict):
+        return {k: rules_without_logins(v) for k, v in value.items() if k.lower() not in LOGINS}
+    return [rules_without_logins(v) for v in value] if isinstance(value, list) else value
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
@@ -247,12 +271,13 @@ def main():
         shutil.rmtree(OUT)
     (OUT / "cs_local").mkdir(parents=True)
     (OUT / "lib").mkdir()
-    (OUT / "rules.json").write_text(json.dumps(rules, indent=1, ensure_ascii=False) + "\n")
-    for name in ["contentScript.js", "contentScript_once.js", "contentScript_once_var.js", "sites_updated.json",
-                 "LICENSE", "lib/purify.min.js"]:
+    (OUT / "rules.json").write_text(json.dumps(rules_without_logins(rules), indent=1, ensure_ascii=False) + "\n")
+    for name in ["sites_updated.json", "LICENSE", "lib/purify.min.js"]:
         shutil.copyfile(src / name, OUT / name)
+    for name in ["contentScript.js", "contentScript_once.js", "contentScript_once_var.js"]:
+        (OUT / name).write_text(without_logins((src / name).read_text()))
     for f in sorted((src / "cs_local").glob("contentScript_*.js")):
-        shutil.copyfile(f, OUT / "cs_local" / f.name)
+        (OUT / "cs_local" / f.name).write_text(without_logins(f.read_text()))
     print(f"BPC {manifest['version']}: {len(sites)} rules, {len(restrictions)} restrictions -> {OUT}")
 
 

@@ -1001,7 +1001,7 @@ else if (matchDomain('lefigaro.fr')) {
     removeDOMElement(paywall);
     let article = document.querySelector('div[data-component="fig-content-body"]');
     if (article) {
-      let resource_key = cs_param.resource_key || '34e68a3419a876e36729503e2107dfa556e1a105892e27010130a30018ccbe60';
+      let resource_key = cs_param.resource_key || '';
       let url = window.location.href.split(/[?#]/)[0];
       let url_src = 'https://api-graphql.lefigaro.fr/graphql?id=FigaroCoreMobile_resourceByUrl_persistent_' + resource_key + '&variables={%22url%22:%20%22' + url + '%22}';
       let json_key = 'data.resource.body.structured';
@@ -1417,7 +1417,7 @@ else if (matchDomain('liberation.fr')) {
       if (article.tagName !== 'article')
         article.removeAttribute('class');
       let url_src = 'https://arc.api.liberation.fr/content/v4/?website=liberation&website_url=' + encodeURIComponent(window.location.pathname);
-      let x_api_key = cs_param['x-api-key'] || 'a7X29mBvQeP1Ld98CgF2rK5uTzWY4h';
+      let x_api_key = cs_param['x-api-key'] || '';
       fetch(url_src, {headers: {"x-api-key": x_api_key}})
       .then(response => {
         if (response.ok) {

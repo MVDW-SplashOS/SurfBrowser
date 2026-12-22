@@ -1161,7 +1161,7 @@ function mediafin_get_auth() {
     ls_token = localStorage.getItem('###_auth_token') || '';
   } else {
     let url_auth = 'https://api.mediafin.be/oktaproxy/oauth/token';
-    getExtFetch(url_auth, '', {method: "POST", headers: {"Content-Type": "application/json"}, body: cs_param.request_body || atob('eyJjbGllbnRfaWQiOiJRZFZzVjdLZXJDWlhBSDNoNklJYXhVUXFsc2tLWldMaiIsImNsaWVudF9zZWNyZXQiOiJlaHJqQWpHMWtKdWFFekx3eUl5bHk3QmpQNFhCei1ZUk96akpRbzJYREhld19FT1ZBMmE5XzY2bzJsTGotMngtIiwiZ3JhbnRfdHlwZSI6ImNsaWVudF9jcmVkZW50aWFscyIsImF1ZGllbmNlIjoiaHR0cHM6Ly9hdXRoLm1lZGlhZmluLmJlLyJ9')}, auth_mediafin);
+    getExtFetch(url_auth, '', {method: "POST", headers: {"Content-Type": "application/json"}, body: cs_param.request_body || ''}, auth_mediafin);
     function auth_mediafin(url, data) {
       try {
         if (data) {
