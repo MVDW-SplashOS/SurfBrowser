@@ -246,4 +246,25 @@ mod tests {
         delete(&loaded.entries).unwrap();
         assert!(load(true).unwrap().entries.is_empty());
     }
+
+    #[test]
+    fn without_a_keyring() {
+        save(&[login("me", "one"), login("you", "two")]).unwrap();
+        save(&[login("me", "three")]).unwrap();
+        let all = load(false).unwrap();
+        assert!(all.in_file && !all.locked);
+        assert_eq!(all.entries.iter().map(|e| password(e).unwrap()).collect::<Vec<_>>(), ["three", "two"]);
+        delete(&all.entries[..1]).unwrap();
+        assert!(password(&all.entries[0]).unwrap_err().contains("no longer"));
+        // one in a keyring that is not there
+        let away = Entry { place: Place::Keyring("/org/x".into()), ..all.entries[1].clone() };
+        assert!(password(&away).is_err() && delete(&[away]).is_err());
+        delete(&[]).unwrap();
+        // a file that cannot be read, or written
+        std::fs::remove_file(file()).unwrap();
+        std::fs::create_dir_all(file().join("x")).unwrap();
+        assert!(load(false).is_err());
+        assert!(write_file(&file(), &[login("me", "x")]).is_err());
+        std::fs::remove_dir_all(file()).unwrap();
+    }
 }

@@ -620,4 +620,108 @@ mod tests {
         assert!(src.join("manifest.json").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    fn temp(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("surf-ext-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn package(version: &str) -> (Vec<u8>, String) {
+        let manifest = format!(r#"{{"name":"E","version":"{version}","manifest_version":3}}"#);
+        crx::tests::make_crx(&crx::tests::zip_of(&[("manifest.json", &manifest)]), false)
+    }
+
+    #[test]
+    fn looks_for_updates() {
+        let root = temp("updates");
+        let (old, id) = package("1.0");
+        let mut reg = Registry::open(&root);
+        assert!(reg.updates_due(SystemTime::now()));
+        reg.install_from_store(&id, &|_| Ok(old.clone())).unwrap();
+        // the same version, no answer, one whose package does not come, one that does
+        let answer = |v: &str| format!(r#"<updatecheck codebase="https://a.example/x" version="{v}" status="ok"/>"#);
+        let check = |url: &str| url.contains("%26v%3D1.0");
+        assert!(reg.check_updates(&|_| Ok(answer("1.0").into_bytes())).is_empty());
+        assert!(!reg.updates_due(SystemTime::now()));
+        assert!(reg.updates_due(SystemTime::now() + Duration::from_secs(25 * 3600)));
+        std::fs::remove_file(root.join("checked")).unwrap();
+        assert!(reg.check_updates(&|_| Err("offline".into())).is_empty());
+        let broken = |url: &str| if check(url) { Ok(answer("2.0").into_bytes()) } else { Err("offline".into()) };
+        assert!(reg.check_updates(&broken).is_empty());
+        assert!(reg.updates_due(SystemTime::now()));
+        let good = |url: &str| if check(url) { Ok(answer("2.0").into_bytes()) } else { Ok(old.clone()) };
+        assert_eq!(reg.check_updates(&good), ["E"]);
+        assert!(reg.has_update(&id));
+        // it is there already: swapped in, unless what is there cannot go
+        reg.apply_update(&id);
+        assert!(!reg.has_update(&id));
+        reg.apply_update(&id);
+        std::fs::remove_dir_all(root.join(&id).join("current")).unwrap();
+        std::fs::create_dir_all(root.join(&id).join("update")).unwrap();
+        std::fs::write(root.join(&id).join("update/manifest.json"), "{}").unwrap();
+        reg.apply_update(&id);
+        assert!(root.join(&id).join("current/manifest.json").is_file());
+        reg.delete_files(&id); // still installed
+        assert!(root.join(&id).exists());
+        reg.remove(&id).unwrap();
+        reg.delete_files(&id);
+        assert!(!root.join(&id).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_the_store_does_not_have() {
+        let root = temp("store");
+        let id = "a".repeat(32);
+        let why = |fetch: Fetch| stage(&root, &id, fetch).err().unwrap();
+        assert!(stage(&root, "x", &|_| Ok(Vec::new())).err().unwrap().contains("not an extension id"));
+        assert_eq!(why(&|_| Err("http status code 404".into())), NOT_IN_STORE);
+        assert_eq!(why(&|_| Err("offline".into())), "offline");
+        assert_eq!(why(&|_| Ok(Vec::new())), NOT_IN_STORE);
+        let (good, id) = package("1.0");
+        stage(&root, &id, &|_| Ok(good.clone())).unwrap().discard();
+        assert!(!root.join(&id).exists());
+        // no place for the list of extensions
+        std::fs::write(root.join("file"), "").unwrap();
+        assert!(Registry::open(&root.join("file")).set_enabled("x", true).is_err());
+        std::fs::create_dir_all(root.join("registry.json/x")).unwrap();
+        assert!(Registry::open(&root).set_enabled("x", true).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn folders_that_are_none() {
+        let root = temp("folders");
+        let (src, id) = (root.join("src"), "a".repeat(32));
+        std::fs::create_dir_all(src.join("js")).unwrap();
+        std::fs::write(src.join("js/a.js"), "1").unwrap();
+        let write = |text: String| std::fs::write(src.join("manifest.json"), text).unwrap();
+        let mut reg = Registry::open(&root.join("reg"));
+        write(r#"{"name":"x"}"#.into());
+        assert!(reg.add_folder(&src).unwrap_err().contains("manifest_version"));
+        write(r#"{"name":"x","manifest_version":3,"key":"?"}"#.into());
+        assert!(reg.add_folder(&src).unwrap_err().starts_with("key"));
+        // one with a key has the key's id
+        write(r#"{"name":"x","manifest_version":3,"key":"AAAA"}"#.into());
+        let key_id = crx::id_from_bytes(&[0; 3]);
+        assert_eq!(reg.add_folder(&src).unwrap().id, key_id);
+        // copies of another browser's: an id that is none, no version, no place
+        assert!(stage_folder(&root, "x", &src).err().unwrap().contains("not an extension id"));
+        assert!(stage_folder(&root, &id, &src).err().unwrap().contains("another extension"));
+        let staged = stage_folder(&root, &key_id, &src).unwrap();
+        assert!(staged.dir.join("js/a.js").is_file());
+        staged.discard();
+        write(r#"{"name":"x","key":"AAAA"}"#.into());
+        assert!(stage_folder(&root, &key_id, &src).err().unwrap().contains("manifest_version"));
+        std::fs::write(root.join("file"), "").unwrap();
+        assert!(stage_folder(&root.join("file"), &key_id, &src).is_err());
+        // a manifest with the words elsewhere stays as it is; one we may not write, too
+        let text = r#"{"name":"use_dynamic_url"}"#;
+        write(text.into());
+        fix_manifest(&src);
+        assert_eq!(std::fs::read_to_string(src.join("manifest.json")).unwrap(), text);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

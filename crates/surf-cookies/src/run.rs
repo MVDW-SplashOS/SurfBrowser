@@ -1090,4 +1090,54 @@ mod tests {
         let different: Vec<_> = played.lines().filter(|l| !before.lines().any(|b| b == *l)).take(20).collect();
         assert!(different.is_empty() && before.lines().count() == played.lines().count(), "{different:#?}");
     }
+
+    /// A page where everything is there, and an expression on it.
+    fn value(e: Json) -> Result<Value<String>, Failed> {
+        let mut run = Run::new(std::rc::Rc::new(Fake::new("a.example")), None, "i".into());
+        run.eval(Box::leak(Box::new(e)))
+    }
+
+    #[test]
+    fn javascripts_truth() {
+        let of = |v: Value<String>| v.is_true();
+        assert!(of(Value::Number(2)) && of(text("x")) && of(Value::Object("x".into())) && of(Value::Bool(true)));
+        assert!(!of(Value::Number(0)) && !of(text("")) && !of(Value::Null) && !of(Value::Bool(false)));
+    }
+
+    #[test]
+    fn expressions() {
+        use serde_json::json;
+        let is = |e: Json, t: &str| value(e).is_ok_and(|v| v.is(t));
+        assert!(is(json!(["or", "a", "b"]), "a") && is(json!(["or", "", "b"]), "b"));
+        assert!(is(json!(["and", "a", "b"]), "b") && is(json!(["and", "", "b"]), ""));
+        assert!(matches!(value(json!(["document"])), Ok(Value::Object(d)) if d == "document"));
+        // what a new version of the rules may have: the site is left alone
+        assert!(value(json!(["new"])).is_err() && value(json!(5)).is_err());
+        assert!(value(json!(["cat", true, "b"])).is_err());
+        let mut run = Run::new(std::rc::Rc::new(Fake::new("a.example")), None, "i".into());
+        assert!(run.run(Box::leak(Box::new([json!(["new"])]))).is_err());
+        // steps that are only flags end with nothing
+        assert!(matches!(run.chain(&[json!("FLAG:NEW,OPTIONAL")]), Value::Null));
+        assert!(Handler::named("9_new").is_none());
+    }
+
+    /// Google's other pages. `found`: what of them is there.
+    fn google(host: &str, path: &str, hash: &str, found: &'static str) -> Vec<String> {
+        let mut page = Fake::new(host);
+        page.path = path.into();
+        page.found = Box::new(move |id, asked| found.split('|').any(|f| id.contains(f)) || asked > 300);
+        page.state.borrow_mut().set.insert("location.hash".into(), text(hash));
+        done(&play(page, Handler::Google)).into_iter().map(String::from).collect()
+    }
+
+    #[test]
+    fn googles_pages() {
+        let clicks = |log: &[String]| log.iter().filter(|l| l.ends_with(".click()")).count();
+        assert_eq!(clicks(&google("consent.youtube.com", "/ml", "", "saveButton")), 1);
+        assert_eq!(clicks(&google("consent.google.com", "/new", "", "button")), 0);
+        assert_eq!(clicks(&google("ogs.google.com", "/widget/callout", "", "cookies|button")), 1);
+        let log = google("www.google.com", "/", "#cns=1", "div[aria-modal|policies.google|button + button|input[aria");
+        assert!(log.iter().any(|l| l.ends_with(".focus()")), "{log:?}");
+        assert!(log.contains(&"location.hash = #cns=0".to_string()), "{log:?}");
+    }
 }

@@ -260,4 +260,14 @@ mod tests {
         assert!(!rules.blocks("https://www.bt.com/consumer/cookie/client.js", "https://shop.example/"));
         assert!(!rules.blocks("https://example.org/app.js", "https://example.org/"));
     }
+
+    #[test]
+    fn blocking_by_group() {
+        let rules = Rules::default();
+        assert!(!rules.is_empty() && !rules.version().is_empty());
+        // (a group is a word in the address, with rules of its own)
+        let (word, list) = rules.groups.iter().find(|(_, l)| l.iter().any(|b| !b.q)).unwrap();
+        let rule = &list.iter().find(|b| !b.q).unwrap().r;
+        assert!(rules.blocks(&format!("https://{word}.example/{rule}?{word}"), "https://shop.example/"));
+    }
 }

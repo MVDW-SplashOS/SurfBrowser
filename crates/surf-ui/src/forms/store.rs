@@ -506,4 +506,59 @@ mod tests {
         delete_cards(&again).unwrap();
         assert!(cards(true).unwrap().cards.is_empty());
     }
+
+    #[test]
+    fn every_brand() {
+        for (number, name) in [
+            ("4", "Visa"),
+            ("2221", "Mastercard"),
+            ("34", "American Express"),
+            ("5018", "Maestro"),
+            ("6304", "Maestro"),
+            ("3000", "Diners Club"),
+            ("36", "Diners Club"),
+            ("6011", "Discover"),
+            ("65", "Discover"),
+            ("3530", "JCB"),
+            ("62", "UnionPay"),
+            ("9", "Card"),
+        ] {
+            assert_eq!(brand(&format!("{number:0<16}")), name, "{number}");
+        }
+        assert_eq!(expiry("1/2/3"), None);
+    }
+
+    #[test]
+    fn cards_and_addresses_without_a_keyring() {
+        let card = |number: &str| NewCard {
+            holder: "Ann".into(),
+            number: number.into(),
+            month: "04".into(),
+            year: "2030".into(),
+        };
+        let (visa, master) = (card("4242424242424242"), card("5555555555554444"));
+        save_card(&visa, None).unwrap();
+        let old = cards(false).unwrap();
+        assert!(old.in_file && old.cards[0].same(&visa) && !old.cards[0].same(&master));
+        assert_eq!(number(&old.cards[0]).unwrap(), visa.number);
+        assert_eq!(old.cards[0].values("1")["cc-exp-year"], "2030");
+        // changed: in place of the old one
+        save_card(&master, Some(&old.cards[0])).unwrap();
+        assert!(number(&old.cards[0]).unwrap_err().contains("no longer"));
+        let new = cards(true).unwrap().cards;
+        assert_eq!(new.len(), 1);
+        delete_cards(&new).unwrap();
+        delete_cards(&[]).unwrap();
+        assert!(cards(false).unwrap().cards.is_empty());
+        // one in a keyring that is not there
+        let place = Some("/org/x".to_string());
+        let away = Card { place, ..new[0].clone() };
+        assert!(number(&away).is_err() && delete_cards(&[away]).is_err());
+        // files that cannot be read
+        std::fs::write(address_file(), "{").unwrap();
+        assert!(addresses().is_empty());
+        std::fs::remove_file(address_file()).unwrap();
+        std::fs::create_dir_all(address_file()).unwrap();
+        assert!(addresses().is_empty());
+    }
 }

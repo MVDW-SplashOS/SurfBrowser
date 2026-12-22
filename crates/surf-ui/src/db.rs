@@ -144,4 +144,21 @@ mod tests {
         assert_eq!((version, hosts), (super::MIGRATIONS.len() as i64, 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn older_files_are_read_once() {
+        let dir = crate::profiles::data_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |name: &str| {
+            let mut text = String::new();
+            super::import_once(name, |t| text = t.into());
+            text
+        };
+        std::fs::write(dir.join("old.json"), "[1]").unwrap();
+        assert_eq!((read("old.json").as_str(), read("old.json").as_str()), ("[1]", ""));
+        // it cannot be renamed: read, all the same
+        std::fs::write(dir.join("more.json"), "[2]").unwrap();
+        std::fs::create_dir_all(dir.join("more.json.imported/x")).unwrap();
+        assert_eq!(read("more.json"), "[2]");
+    }
 }

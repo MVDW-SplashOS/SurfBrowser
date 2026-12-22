@@ -28,13 +28,19 @@ pub struct Items {
     pub locked: Vec<Item>,
 }
 
+const MISSING: &str = "no Secret Service";
+
 /// An error of [`with`]: this computer has no keyring.
 pub fn missing(error: &str) -> bool {
-    error == "no Secret Service"
+    error == MISSING
 }
 
 /// Runs `f` with the keyring; an error when there is none.
 pub fn with<T>(f: impl FnOnce(&Keyring) -> Result<T, String>) -> Result<T, String> {
+    // (tests leave the keyring of whoever runs them alone)
+    if cfg!(test) {
+        return Err(MISSING.into());
+    }
     let context = glib::MainContext::new();
     let c = context.clone();
     context.with_thread_default(move || f(&Keyring::connect(c)?)).map_err(|e| e.to_string())?

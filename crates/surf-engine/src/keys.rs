@@ -104,3 +104,65 @@ pub fn character(keyval: gdk::Key) -> u16 {
         _ => 0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_codes() {
+        // (keysym, VK_*), in the order of the table
+        let all = "a41 A41 737 20 ;BA :BA =BB ,BC -BD .BE /BF `C0 [DB \\DC ]DD 'DE";
+        for word in all.replace(" 20", "").split(' ') {
+            let mut chars = word.chars();
+            let c = chars.next().unwrap();
+            assert_eq!(windows_key_code(c as u32), i32::from_str_radix(chars.as_str(), 16).unwrap(), "{word}");
+        }
+        assert_eq!(windows_key_code(0x20), 0x20);
+        for (sym, code) in [
+            (0xff08, 0x08),
+            (0xff09, 0x09),
+            (0xff0d, 0x0D),
+            (0xff13, 0x13),
+            (0xff14, 0x91),
+            (0xff1b, 0x1B),
+            (0xff50, 0x24),
+            (0xff51, 0x25),
+            (0xff52, 0x26),
+            (0xff53, 0x27),
+            (0xff54, 0x28),
+            (0xff55, 0x21),
+            (0xff56, 0x22),
+            (0xff57, 0x23),
+            (0xff61, 0x2C),
+            (0xff63, 0x2D),
+            (0xffff, 0x2E),
+            (0xff67, 0x5D),
+            (0xff7f, 0x90),
+            (0xffb0, 0x60),
+            (0xffb9, 0x69),
+            (0xffaa, 0x6A),
+            (0xffab, 0x6B),
+            (0xffad, 0x6D),
+            (0xffae, 0x6E),
+            (0xffaf, 0x6F),
+            (0xffbe, 0x70),
+            (0xffe1, 0x10),
+            (0xffe3, 0x11),
+            (0xffe5, 0x14),
+            (0xffe9, 0x12),
+            (0xffeb, 0x5B),
+            (0xffec, 0x5C),
+            (0xfe50, 0),
+        ] {
+            assert_eq!(windows_key_code(sym), code, "{sym:#x}");
+        }
+    }
+
+    #[test]
+    fn typed_characters() {
+        use gdk::Key;
+        let all = [Key::Return, Key::Tab, Key::BackSpace, Key::Escape, Key::a, Key::eacute, Key::F1, Key::Delete];
+        assert_eq!(all.map(character), [0x0D, 0x09, 0x08, 0x1B, 0x61, 0xe9, 0, 0]);
+    }
+}

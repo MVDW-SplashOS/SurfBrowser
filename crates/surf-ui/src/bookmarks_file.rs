@@ -195,4 +195,11 @@ mod tests {
             [entry("<b> \"q\" & é", "https://a.example/?a=1&b=\"2\"", "R & D"), entry("B", "https://b.example/", "")];
         assert_eq!(read(&write(&["R & D".into(), "Empty".into()], &items)), items);
     }
+
+    #[test]
+    fn odd_attributes() {
+        assert_eq!(attribute("A data-href=\"no\" HREF=yes X", "href").as_deref(), Some("yes"));
+        assert_eq!(attribute("A HREF", "href"), None);
+        assert_eq!(unescape("a&apos;b&nbsp;c &lt;&gt;&quot; &#0; &new;"), "a'b c <>\" &#0; &new;");
+    }
 }

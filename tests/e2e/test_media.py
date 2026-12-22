@@ -26,15 +26,46 @@ class VideoTest(SurfTest):
         page = surf.go(self.web.url("/video"))
         surf.press(page, "#full")
         until("full screen", lambda: page.js("!!document.fullscreenElement"))
-        surf.input.move(640, 2)
-        time.sleep(1)
-        surf.input.move(640, 400)
+        surf.find("localhost is full screen")
+        # (GTK draws an edge around windows of an X server that has no transparent ones)
+        until("all of it", lambda: page.js("innerHeight") >= 890)
+        surf.gone("localhost is full screen")
+        # the top of the screen brings it back, and it stays under the pointer
+        surf.input.move(640, 0)
+        pill = surf.find("localhost is full screen")
+        surf.input.move(*pill.spot())
+        time.sleep(4)
+        self.assertTrue(pill.showing)
+        surf.input.move(640, 600)
+        surf.gone("localhost is full screen")
         surf.keys("Esc")
         until("the page again", lambda: not page.js("!!document.fullscreenElement"))
+        surf.find("Reload", "button")
+        surf.press(page, "#full")
+        surf.click("Exit Full Screen (Esc)", "button")
+        until("the page again", lambda: not page.js("!!document.fullscreenElement"))
+
+    def test_the_browser_in_full_screen(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/video"))
         surf.keys("F11")
-        time.sleep(0.5)
-        surf.keys("Ctrl+l")
+        surf.find("Surf is full screen")
+        surf.gone("Reload", "button")
+        surf.keys("Ctrl+l")  # the bars, for as long as the address bar is used
+        surf.find("Reload", "button")
+        surf.press(page, "body")
+        surf.gone("Reload", "button")
+        surf.input.move(640, 300)
+        surf.input.move(640, 0)
+        surf.click("Exit Full Screen (F11)", "button")
+        surf.find("Reload", "button")
+        # and with the page in full screen as well
+        surf.press(page, "#full")
+        until("full screen", lambda: page.js("!!document.fullscreenElement"))
+        surf.find("localhost is full screen")
         surf.keys("F11")
+        until("the page again", lambda: not page.js("!!document.fullscreenElement"))
+        surf.find("Reload", "button")
 
     def test_picture_in_picture(self):
         surf = self.surf

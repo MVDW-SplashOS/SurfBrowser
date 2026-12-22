@@ -304,4 +304,23 @@ mod tests {
         assert!(m.action.as_ref().unwrap().popup.is_none());
         assert_eq!(m.warnings(), vec!["Read and change your data on mail.example.com"]);
     }
+
+    #[test]
+    fn odd_manifests() {
+        assert!(parse_json(r#"{"a": "\\\"x\\"}"#).unwrap()["a"].is_string());
+        let v: Value = serde_json::from_str(
+            r#"{"name":"__MSG_missing__","version":"1","manifest_version":3,"icons":{"16":"/i.png"},
+                "chrome_url_overrides":{"newtab":"tab.html"}}"#,
+        )
+        .unwrap();
+        let m = Manifest::from_value(&v, None);
+        assert_eq!(m.name, "__MSG_missing__");
+        assert_eq!(m.warnings(), vec!["Replace the page you see when opening a new tab"]);
+        let dir = std::env::temp_dir().join(format!("surf-manifest-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(m.icon_path(&dir), None);
+        std::fs::write(dir.join("i.png"), "").unwrap();
+        assert_eq!(m.icon_path(&dir), Some(dir.join("i.png")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

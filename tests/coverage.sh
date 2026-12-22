@@ -44,14 +44,15 @@ for l in sys.stdin:
     printf '%s\n' "$tests" > "$profiles/tests"
     # (off the desktop: no display, a session bus of their own)
     for t in $tests; do
-        env -u WAYLAND_DISPLAY -u DISPLAY LLVM_PROFILE_FILE="$profiles/unit/%p-%m.profraw" \
+        env -u WAYLAND_DISPLAY -u DISPLAY LD_LIBRARY_PATH="$target/debug" LLVM_PROFILE_FILE="$profiles/unit/%p-%m.profraw" \
             PULSE_SERVER=unix:/nonexistent dbus-run-session -- "$t" -q || failed=1
     done
 fi
 if [ -n "$e2e" ]; then
     rm -f "$profiles"/e2e/*
-    # %c: counts are in the file at once; %m: processes of one build share it
-    SURF_E2E_BINARY=$target/debug/surf-browser LLVM_PROFILE_FILE="$profiles/e2e/%8m%c.profraw" \
+    # %c: counts are in the file at once; %p: a file for each process (those that
+    # share one lose counts whenever another starts)
+    SURF_E2E_BINARY=$target/debug/surf-browser LLVM_PROFILE_FILE="$profiles/e2e/%p%c.profraw" \
         tests/e2e/run.py "${cef[@]}" || failed=1
 fi
 rm -f "$target"/build-*.profraw

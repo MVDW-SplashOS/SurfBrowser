@@ -76,4 +76,12 @@ mod tests {
         assert_eq!((l[0].origin.as_str(), l[0].password.as_str()), ("https://a.org:8443", "p"));
         assert!(super::read("a,b\n1,2\n").is_err());
     }
+
+    #[test]
+    fn a_last_line_without_an_end() {
+        let (l, _) = super::read("url,username,password\nhttps://a.example/,me,x").unwrap();
+        assert_eq!(l[0].password, "x");
+        let (l, _) = super::read("url,username,password\nhttps://a.example/,me,").unwrap();
+        assert!(l.iter().all(|l| l.password.is_empty()));
+    }
 }

@@ -53,6 +53,9 @@ pub fn is_guest() -> bool {
 
 /// Surf's folder in `base` (data, cache): shared by all profiles.
 fn shared(base: PathBuf) -> PathBuf {
+    // (tests leave the files of whoever runs them alone)
+    let tests = || std::env::temp_dir().join(format!("surf-ui-tests-{}", std::process::id()));
+    let base = if cfg!(test) { tests().join(base.file_name().expect("a name")) } else { base };
     base.join("surf-browser")
 }
 
@@ -295,5 +298,30 @@ mod tests {
         assert_eq!(new_id(&list[..1]), "p2");
         let json = serde_json::to_string(&list).unwrap();
         assert_eq!(json, r#"[{"name":"Personal"},{"id":"p2","name":"Work"}]"#);
+    }
+
+    #[test]
+    fn the_list() {
+        assert!(!running(Some("p9")));
+        let id = add(" Work ").unwrap();
+        rename(Some(&id), "Home").unwrap();
+        rename(None, " Me ").unwrap();
+        let names = || list().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!((names(), current_name().as_str()), (vec!["Me".to_string(), "Home".to_string()], "Me"));
+        assert!(rename(Some("p9"), "x").is_err());
+        let folder = shared_data_dir().join("profiles").join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(remove(GUEST).is_err() && remove("../x").is_err());
+        remove(&id).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(names(), ["Me"]);
+        // something in the way
+        let id = add("Work").unwrap();
+        std::fs::write(&folder, "").unwrap();
+        assert!(remove(&id).unwrap_err().contains(&id));
+        std::fs::remove_file(list_file()).unwrap();
+        std::fs::create_dir_all(list_file().join("x")).unwrap();
+        assert!(add("Work").unwrap_err().contains("profiles.json"));
+        std::fs::remove_dir_all(list_file()).unwrap();
     }
 }

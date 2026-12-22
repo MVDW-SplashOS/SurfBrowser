@@ -191,6 +191,9 @@ impl Crx {
     }
 }
 
+/// The most an extension may unpack to, in MB (tests need not write that much).
+const MOST: u64 = if cfg!(test) { 2 } else { 512 };
+
 /// Unpacks a zip into `dir`; entries that would land outside it are refused.
 pub fn unpack_zip(bytes: &[u8], dir: &Path) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("archive: {e}"))?;
@@ -213,8 +216,8 @@ pub fn unpack_zip(bytes: &[u8], dir: &Path) -> Result<(), String> {
         entry.read_to_end(&mut data).map_err(|e| format!("archive: {e}"))?;
         total += data.len() as u64;
         // a zip bomb must not fill the disk
-        if total > 512 << 20 {
-            return Err("the extension unpacks to more than 512 MB".into());
+        if total > MOST << 20 {
+            return Err(format!("the extension unpacks to more than {MOST} MB"));
         }
         std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -351,27 +354,108 @@ pub(crate) mod tests {
         assert!(is_id("ddkjiahejlhfcafbddmgiahcphecmpfh"));
         assert!(!is_id("ddkjiahejlhfcafbddmgiahcphecmpfz"));
     }
-}
 
-/// A real Web Store package: SURF_TEST_CRX=<file> SURF_TEST_ID=<id>
-/// cargo test -p surf-extensions -- --ignored
-#[test]
-#[ignore]
-fn real_store_package() {
-    let path = std::env::var("SURF_TEST_CRX").expect("SURF_TEST_CRX");
-    let id = std::env::var("SURF_TEST_ID").expect("SURF_TEST_ID");
-    let crx = Crx::parse(std::fs::read(path).unwrap(), Some(&id)).unwrap();
-    let dir = std::env::temp_dir().join(format!("surf-real-crx-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    crx.unpack(&dir).unwrap();
-    let m = crate::Manifest::read(&dir).unwrap();
-    println!(
-        "{} {} ({}), popup {:?}, warnings {:?}",
-        crx.id,
-        m.name,
-        m.version,
-        m.action.clone().and_then(|a| a.popup),
-        m.warnings()
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    /// A real Web Store package: SURF_TEST_CRX=<file> SURF_TEST_ID=<id>
+    /// cargo test -p surf-extensions -- --ignored
+    #[test]
+    #[ignore]
+    fn real_store_package() {
+        let path = std::env::var("SURF_TEST_CRX").expect("SURF_TEST_CRX");
+        let id = std::env::var("SURF_TEST_ID").expect("SURF_TEST_ID");
+        let crx = Crx::parse(std::fs::read(path).unwrap(), Some(&id)).unwrap();
+        let dir = std::env::temp_dir().join(format!("surf-real-crx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crx.unpack(&dir).unwrap();
+        let m = crate::Manifest::read(&dir).unwrap();
+        println!("{} {} ({}), warnings {:?}", crx.id, m.name, m.version, m.warnings());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn package(version: u32, header: &[u8]) -> Vec<u8> {
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&version.to_le_bytes());
+        crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(header);
+        crx
+    }
+
+    #[test]
+    fn refuses_broken_headers() {
+        let why = |header: &[u8]| Crx::parse(package(3, header), None).err().unwrap();
+        assert!(Crx::parse(package(2, b""), None).err().unwrap().contains("version 2"));
+        assert_eq!(why(&[0x80; 12]), "bad varint");
+        assert_eq!(why(&[0x80]), "truncated header");
+        assert_eq!(why(&[1 << 3 | 2, 9, 0]), "truncated header");
+        assert_eq!(why(&[1 << 3 | 5]), "unsupported header field");
+        // a number and an unknown field are passed over; then there is no id
+        let mut header = vec![1 << 3, 7];
+        field(9, b"new", &mut header);
+        assert!(why(&header).contains("no extension id"));
+        // a proof with more in it than we know, by another key
+        let (mut proof, mut signed) = (Vec::new(), Vec::new());
+        field(1, b"key", &mut proof);
+        field(7, b"new", &mut proof);
+        field(1, &[0; 16], &mut signed);
+        let mut header = Vec::new();
+        field(3, &proof, &mut header);
+        field(10000, &signed, &mut header);
+        assert!(why(&header).contains("no signature"));
+        // the right id, but no key to read
+        let mut signed = Vec::new();
+        field(1, &digest::digest(&digest::SHA256, b"key").as_ref()[..16], &mut signed);
+        let mut header = Vec::new();
+        field(2, &proof, &mut header);
+        field(10000, &signed, &mut header);
+        assert_eq!(why(&header), "unreadable public key");
+    }
+
+    #[test]
+    fn public_keys() {
+        // an RSA key's lengths take more than a byte
+        let long = |tag: u8, body: &[u8]| {
+            let mut v = vec![tag, 0x82, (body.len() >> 8) as u8, body.len() as u8];
+            v.extend_from_slice(body);
+            v
+        };
+        let mut bits = vec![0];
+        bits.extend_from_slice(&[7; 300]);
+        let mut seq = vec![0x30, 0];
+        seq.extend(long(3, &bits));
+        assert_eq!(spki_key(&long(0x30, &seq)), Some(&[7; 300][..]));
+        assert_eq!(spki_key(&[0x30, 0x80]), None);
+        assert_eq!(spki_key(&[0x30, 0x85, 0, 0, 0, 0, 0]), None);
+        // a signature with such a key is checked as RSA (and is none)
+        let key = long(0x30, &seq);
+        let (mut proof, mut signed, mut header) = (Vec::new(), Vec::new(), Vec::new());
+        field(1, &key, &mut proof);
+        field(2, b"nonsense", &mut proof);
+        field(1, &digest::digest(&digest::SHA256, &key).as_ref()[..16], &mut signed);
+        field(2, &proof, &mut header);
+        field(10000, &signed, &mut header);
+        assert!(Crx::parse(package(3, &header), None).err().unwrap().contains("signature"));
+    }
+
+    #[test]
+    fn archives_with_folders_and_too_much() {
+        let dir = std::env::temp_dir().join(format!("surf-zip2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut w = zip::ZipWriter::new(&mut out);
+        let options = zip::write::SimpleFileOptions::default();
+        w.add_directory("empty", options).unwrap();
+        w.finish().unwrap();
+        unpack_zip(&out.into_inner(), &dir).unwrap();
+        assert!(dir.join("empty").is_dir());
+        // too much of nothing
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut w = zip::ZipWriter::new(&mut out);
+        let zeros = vec![0; 1 << 20];
+        for i in 0..3 {
+            w.start_file(format!("{i}"), options).unwrap();
+            std::io::Write::write_all(&mut w, &zeros).unwrap();
+        }
+        w.finish().unwrap();
+        assert!(unpack_zip(&out.into_inner(), &dir).unwrap_err().contains("2 MB"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

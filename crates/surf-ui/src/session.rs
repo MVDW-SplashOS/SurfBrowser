@@ -289,4 +289,38 @@ mod tests {
         assert_eq!(read(&path).windows[0].tabs[0].url, "x");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn no_place_to_write() {
+        let file = std::env::temp_dir().join(format!("surf-session-file-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        write(&file.join("session.json"), &File::default());
+        assert!(file.is_file());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn what_was_offered_goes() {
+        let window = |url: &str| SavedWindow {
+            tabs: vec![SavedTab { url: url.into(), ..SavedTab::default() }],
+            ..SavedWindow::default()
+        };
+        write(&path(), &File { clean: false, tries: 0, time: 50, windows: vec![window("a"), window("b")] });
+        start_quietly();
+        start_quietly(); // (only the first counts)
+        assert!(!start_with(|_, _| true));
+        let left = || STATE.with(|s| s.previous.borrow().len());
+        assert_eq!(left(), 2);
+        // all opened again by themselves: nothing to offer
+        reopened(&window("a"));
+        assert_eq!((left(), STATE.with(|s| s.crashed.get())), (1, true));
+        reopened(&window("b"));
+        assert_eq!((left(), STATE.with(|s| s.crashed.get())), (0, false));
+        // the history from before the session is cleared, and all of it
+        STATE.with(|s| s.previous.replace(vec![window("c")]));
+        forget(i64::MAX);
+        assert_eq!(left(), 1);
+        forget(0);
+        assert_eq!(left(), 0);
+    }
 }

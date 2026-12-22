@@ -99,27 +99,17 @@ impl Blocker {
         Self { network, cosmetic_blob, resources_json, summary }
     }
 
-    /// Loads `<dir>/lists/*.txt` and `<dir>/resources.json`.
-    /// `Ok(None)` when there are no lists.
-    pub fn load_dir(dir: &Path) -> Result<Option<Self>, String> {
-        Self::load_dirs(&[dir])
-    }
-
-    /// [`Blocker::load_dir`] over stacked directories, the first winning.
+    /// Loads `<dir>/lists/*.txt` and `<dir>/resources.json` of stacked
+    /// directories, the first winning. `Ok(None)` when there are no lists.
     pub fn load_dirs(dirs: &[&Path]) -> Result<Option<Self>, String> {
         Ok(Self::read_dirs(dirs)?.map(|(lists, resources)| Self::new(&lists, resources)))
     }
 
-    /// [`Blocker::load_dir`], through a cache file in `cache_dir`: built
+    /// [`Blocker::load_dirs`], through a cache file in `cache_dir`: built
     /// engines are reused while the lists, the resources and this crate's
     /// version stay the same. A missing, stale or broken cache only costs
-    /// a build (and is written again).
-    pub fn load_dir_cached(dir: &Path, cache_dir: &Path) -> Result<Option<Self>, String> {
-        Self::load_dirs_cached(&[dir], cache_dir, Vec::new())
-    }
-
-    /// [`Blocker::load_dirs`] through the cache of [`Blocker::load_dir_cached`],
-    /// with `extra` lists (the user's own rules) after the directories'.
+    /// a build (and is written again). `extra` lists (the user's own rules)
+    /// come after the directories'.
     pub fn load_dirs_cached(dirs: &[&Path], cache_dir: &Path, extra: Vec<List>) -> Result<Option<Self>, String> {
         let extra: Vec<List> = extra.into_iter().filter(|l| !l.text.trim().is_empty()).collect();
         let (mut lists, resources) = match Self::read_dirs(dirs)? {
@@ -488,10 +478,10 @@ site.test##+js(trusted-set-constant, trustedFlag, 42)
         std::fs::write(dir.join("lists/test.txt"), FILTERS).unwrap();
         std::fs::write(dir.join("resources.json"), serde_json::to_vec(&resources()).unwrap()).unwrap();
 
-        let built = Blocker::load_dir_cached(&dir, &cache).unwrap().unwrap();
+        let built = Blocker::load_dirs_cached(&[&dir], &cache, Vec::new()).unwrap().unwrap();
         assert!(!built.summary().contains("cached"));
         assert!(cache.join(CACHE_FILE).is_file());
-        let cached = Blocker::load_dir_cached(&dir, &cache).unwrap().unwrap();
+        let cached = Blocker::load_dirs_cached(&[&dir], &cache, Vec::new()).unwrap().unwrap();
         assert!(cached.summary().contains("cached"), "{}", cached.summary());
         // the cached engine decides the same, redirects included
         let page = "http://site.test/";
@@ -503,12 +493,12 @@ site.test##+js(trusted-set-constant, trustedFlag, 42)
 
         // a changed list makes the cache stale
         std::fs::write(dir.join("lists/test.txt"), format!("{FILTERS}||new.test^\n")).unwrap();
-        let rebuilt = Blocker::load_dir_cached(&dir, &cache).unwrap().unwrap();
+        let rebuilt = Blocker::load_dirs_cached(&[&dir], &cache, Vec::new()).unwrap().unwrap();
         assert!(!rebuilt.summary().contains("cached"));
         assert_eq!(rebuilt.check("http://new.test/x.js", page, "script", "get"), Decision::Block);
         // a broken cache is only a rebuild
         std::fs::write(cache.join(CACHE_FILE), b"surf-adblock-cache 1\ngarbage").unwrap();
-        assert!(!Blocker::load_dir_cached(&dir, &cache).unwrap().unwrap().summary().contains("cached"));
+        assert!(!Blocker::load_dirs_cached(&[&dir], &cache, Vec::new()).unwrap().unwrap().summary().contains("cached"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -527,5 +517,37 @@ site.test##+js(trusted-set-constant, trustedFlag, 42)
         assert_eq!(parse_data_url("data:text/plain,hi"), Some(("text/plain".into(), b"hi".to_vec())));
         assert_eq!(parse_data_url("data:image/gif;base64,R0lG"), Some(("image/gif".into(), b"GIF".to_vec())));
         assert_eq!(parse_data_url("https://x/"), None);
+    }
+
+    #[test]
+    fn folders_of_lists() {
+        let dir = std::env::temp_dir().join(format!("surf-adblock-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(Blocker::load_dirs(&[&dir]).unwrap().is_none());
+        // the user's own rules are enough
+        let own = || vec![List { name: "own".into(), text: "||own.test^".into(), trusted: true }];
+        let page = "http://site.test/";
+        let b = Blocker::load_dirs_cached(&[&dir], &dir.join("cache"), own()).unwrap().unwrap();
+        assert_eq!(b.check("http://own.test/x.js", page, "script", "get"), Decision::Block);
+        // what is no address is not blocked
+        assert_eq!(b.check("nothing", page, "script", "get"), Decision::Allow);
+        // no place for the cache: only slower
+        std::fs::write(dir.join("file"), "").unwrap();
+        assert!(Blocker::load_dirs_cached(&[&dir], &dir.join("file"), own()).unwrap().is_some());
+        // a cache that ends too early is made again
+        let cache = dir.join("cache").join(CACHE_FILE);
+        let bytes = std::fs::read(&cache).unwrap();
+        std::fs::write(&cache, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(Blocker::load_dirs_cached(&[&dir], &dir.join("cache"), own()).unwrap().is_some());
+        assert_eq!(std::fs::read(&cache).unwrap().len(), bytes.len());
+        // a list that is no text, and resources that are none
+        std::fs::create_dir_all(dir.join("lists")).unwrap();
+        std::fs::write(dir.join("lists/a.txt"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(Blocker::load_dirs(&[&dir]).err().unwrap().contains("a.txt"));
+        std::fs::write(dir.join("lists/a.txt"), FILTERS).unwrap();
+        assert!(Blocker::load_dirs(&[&dir]).unwrap().is_some());
+        std::fs::write(dir.join("resources.json"), "{").unwrap();
+        assert!(Blocker::load_dirs(&[&dir]).err().unwrap().contains("resources.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

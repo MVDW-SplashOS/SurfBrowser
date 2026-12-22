@@ -743,6 +743,7 @@ class SurfTest(unittest.TestCase):
     """Tests sharing one Surf and one web server (`web.pages`)."""
 
     settings, env, flags, pages = {}, {}, "", {}
+    wayland = False  # in a Wayland session: no keyboard and mouse there
     longMessage = True
 
     @classmethod

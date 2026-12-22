@@ -46,6 +46,14 @@ def classes():
 
 def inside(name):
     """In the session run_class made: an X server, then the tests."""
+    sys.path.insert(0, HERE)
+    module, cls = name.split(".")
+    found = getattr(importlib.import_module(module), cls)
+    assert inspect.isclass(found)
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(found)
+    run = lambda: 0 if unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite).wasSuccessful() else 1  # noqa: E731
+    if found.wayland:
+        return in_wayland(run)
     read, write = os.pipe()
     x = subprocess.Popen(
         ["Xvfb", "-displayfd", str(write), "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
@@ -54,17 +62,36 @@ def inside(name):
     os.close(write)
     os.environ["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
     subprocess.run(["dbus-update-activation-environment", "DISPLAY"], check=False)
+    manager = subprocess.Popen([sys.executable, os.path.join(HERE, "wm.py")])
     try:
-        sys.path.insert(0, HERE)
-        module, cls = name.split(".")
-        found = getattr(importlib.import_module(module), cls)
-        assert inspect.isclass(found)
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(found)
-        result = unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite)
-        return 0 if result.wasSuccessful() else 1
+        return run()
     finally:
-        x.terminate()
-        x.wait()
+        for p in (manager, x):
+            p.terminate()
+            p.wait()
+
+
+def in_wayland(run):
+    """A KWin without a screen (it draws with software GL, but as with a GPU)."""
+    if not shutil.which("kwin_wayland"):
+        print("skipped: no kwin_wayland")
+        return 0
+    name = "surf-test"
+    kwin = subprocess.Popen(
+        ["kwin_wayland", "--virtual", "--no-lockscreen", "--no-global-shortcuts", "--socket", name],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=dict(os.environ, XDG_CONFIG_HOME=os.environ["XDG_RUNTIME_DIR"], XDG_CACHE_HOME=os.environ["XDG_RUNTIME_DIR"]),
+    )  # fmt: skip
+    try:
+        for _ in range(100):
+            if os.path.exists(os.path.join(os.environ["XDG_RUNTIME_DIR"], name)):
+                break
+            time.sleep(0.1)
+        os.environ["WAYLAND_DISPLAY"] = name
+        return run()
+    finally:
+        kwin.terminate()
+        kwin.wait()
 
 
 def with_cef(binary, cef, into):

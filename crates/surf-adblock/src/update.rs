@@ -266,4 +266,24 @@ mod tests {
         assert!(crate::Blocker::load_dirs(&[&dir.join("none")]).unwrap().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn no_place_to_write() {
+        let dir = temp("full");
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        let report = run(&file, |url| Ok(list(url)));
+        assert_eq!((report.updated.len(), report.failed.len()), (0, LISTS.len()));
+        // a folder where the file should go
+        std::fs::create_dir_all(dir.join("lists").join(LISTS[0].0)).unwrap();
+        std::fs::write(dir.join("lists").join(LISTS[0].0).join("x"), "").unwrap();
+        let report = run_lists(&dir, &LISTS[..1], |url| Ok(list(url)));
+        assert_eq!(report.failed[0].0, LISTS[0].0);
+        let good = serde_json::to_string(&vec![serde_json::json!({"name": "x"}); 12]).unwrap();
+        std::fs::create_dir_all(dir.join("resources.json/x")).unwrap();
+        assert!(fetch_resources(&dir, |_| Ok(good.clone())).unwrap_err().contains(&dir.display().to_string()));
+        assert!(fetch_resources(&file, |_| Ok(good.clone())).is_err());
+        assert_eq!(expires("! Expires: 5 fortnights"), MAX_AGE);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
