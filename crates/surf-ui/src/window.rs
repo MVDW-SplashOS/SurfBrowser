@@ -443,6 +443,12 @@ impl BrowserWindow {
         // the room its tabs need, and scrolls when they don't fit); the rest
         // of the strip is free space to drag the window by.
         fit_tabs(&tab_bar);
+        let bar = tab_bar.downgrade();
+        tab_view.connect_page_detached(move |_, _, _| {
+            if let Some(bar) = bar.upgrade() {
+                close_gaps(&bar);
+            }
+        });
         let popup_title = gtk::Label::builder()
             .visible(false)
             .hexpand(true)
@@ -719,6 +725,33 @@ impl TabScroll {
     }
 }
 
+fn motion_controllers(w: &gtk::Widget) -> Vec<gtk::EventControllerMotion> {
+    let controllers = w.observe_controllers();
+    controllers.iter::<glib::Object>().flatten().filter_map(|c| c.downcast().ok()).collect()
+}
+
+/// Lets what follows the tabs move up as soon as one closes. AdwTabBar
+/// keeps a closed tab's room until the pointer leaves the tabs, for the next
+/// close button to come under it when the others grow: ours keep their
+/// width, and the new-tab button only stayed behind. To its tab boxes (they
+/// are private) the pointer left, until it moves again.
+fn close_gaps(tab_bar: &adw::TabBar) {
+    let mut stack = vec![tab_bar.clone().upcast::<gtk::Widget>()];
+    while let Some(w) = stack.pop() {
+        if w.type_().name() == "AdwTabBox" {
+            for motion in motion_controllers(&w) {
+                motion.emit_by_name::<()>("leave", &[]);
+            }
+            continue;
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+}
+
 /// Tells a tab that the pointer is on it, or gone: it shows its close button
 /// by its own motion controller, not by the PRELIGHT state.
 fn point_at(tab: &gtk::Widget, on: bool) {
@@ -730,10 +763,7 @@ fn point_at(tab: &gtk::Widget, on: bool) {
     if tab.type_().name() != "AdwTab" {
         return;
     }
-    let controllers = tab.observe_controllers();
-    for motion in
-        controllers.iter::<glib::Object>().flatten().filter_map(|c| c.downcast::<gtk::EventControllerMotion>().ok())
-    {
+    for motion in motion_controllers(tab) {
         if on {
             motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
         } else {
@@ -2152,26 +2182,63 @@ impl Inner {
     fn connect_edge_clicks(self: &Rc<Self>, card: HoverCard) {
         let gesture = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
+        // what a press there is on: it counts when it is let go there, as on
+        // the button or (middle click) the tab itself
+        let held: Rc<RefCell<Option<Edge>>> = Rc::default();
+        let h = held.clone();
         gesture.connect_pressed(move |g, n, x, y| {
             let Some(this) = this.upgrade() else { return };
             let button = g.current_button();
-            if n != 1 || !matches!(button, gtk::gdk::BUTTON_PRIMARY | gtk::gdk::BUTTON_MIDDLE) {
+            if !matches!(button, gtk::gdk::BUTTON_PRIMARY | gtk::gdk::BUTTON_MIDDLE) {
                 return;
             }
             match this.edge_target(x, y) {
-                Some(Edge::Tab(_, page)) => {
+                Some(Edge::Tab(..)) if n != 1 => {}
+                Some(Edge::Tab(_, page)) if button == gtk::gdk::BUTTON_PRIMARY => {
                     g.set_state(gtk::EventSequenceState::Claimed);
-                    if button == gtk::gdk::BUTTON_MIDDLE {
-                        this.tab_view.close_page(&page);
-                    } else {
-                        this.tab_view.set_selected_page(&page);
-                    }
+                    // (tabs are picked on the press)
+                    this.tab_view.set_selected_page(&page);
+                }
+                Some(edge @ Edge::Tab(..)) => {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    h.replace(Some(edge));
                 }
                 Some(Edge::Button(b)) if button == gtk::gdk::BUTTON_PRIMARY => {
                     g.set_state(gtk::EventSequenceState::Claimed);
-                    b.emit_clicked();
+                    b.set_state_flags(gtk::StateFlags::ACTIVE, false);
+                    h.replace(Some(Edge::Button(b)));
                 }
                 _ => {}
+            }
+        });
+        let (this, h) = (Rc::downgrade(self), held.clone());
+        gesture.connect_released(move |_, _, x, y| {
+            let Some(held) = h.take() else { return };
+            let Some(this) = this.upgrade() else { return };
+            // on the same one still, or in the free space that stands for it
+            let on = |w: &gtk::Widget| {
+                let picked = this.window.pick(x, y, gtk::PickFlags::DEFAULT);
+                picked.is_some_and(|p| p == *w || p.is_ancestor(w))
+                    || match this.edge_target(x, y) {
+                        Some(Edge::Tab(t, _)) => t == *w,
+                        Some(Edge::Button(b)) => b == *w,
+                        None => false,
+                    }
+            };
+            match held {
+                Edge::Tab(tab, page) if on(&tab) => this.tab_view.close_page(&page),
+                Edge::Tab(..) => {}
+                Edge::Button(b) => {
+                    b.unset_state_flags(gtk::StateFlags::ACTIVE);
+                    if on(b.upcast_ref()) {
+                        b.emit_clicked();
+                    }
+                }
+            }
+        });
+        gesture.connect_cancel(move |_, _| {
+            if let Some(Edge::Button(b)) = held.take() {
+                b.unset_state_flags(gtk::StateFlags::ACTIVE);
             }
         });
         self.window.add_controller(gesture);

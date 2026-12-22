@@ -1,5 +1,7 @@
 """Tab groups, pins, the tabs' menu, and private windows."""
 
+import time
+
 from surf import SurfTest, until
 
 PAGES = {f"/{n}": f"<title>Tab {n}</title><a id=l href=/{n % 4 + 1}>next" for n in range(1, 5)}
@@ -83,3 +85,61 @@ class PrivateTest(SurfTest):
         until("the other page", lambda: dialog.all("Tab 1"))
         self.assertFalse(dialog.all("Tab 4"))
         surf.close("History")
+
+
+class TabStripTest(SurfTest):
+    """The mouse on the tabs, and in the free space around them."""
+
+    pages = {f"/{i}": f"<title>Tab {i}</title>" for i in range(1, 5)}
+    ON, ABOVE = 23, 2  # (heights)
+
+    def setUp(self):
+        super().setUp()
+        for i in range(1, 5) if len(self.surf.tabs()) < 4 else ():
+            self.surf.keys("Ctrl+t")
+            self.surf.go(self.web.url(f"/{i}"))
+        time.sleep(0.7)
+
+    def plus(self):
+        return self.surf.find("New Tab", "button").spot()[0] + 8
+
+    def press(self, x, y, button=1):
+        self.surf.input.move(x, y)
+        time.sleep(0.4)
+        self.surf.input.button(button, 1)
+        time.sleep(0.5)
+
+    def release(self, button=1):
+        self.surf.input.button(button, 0)
+        time.sleep(0.5)
+
+    def test_the_new_tab_button_follows_a_close(self):
+        surf = self.surf
+        before, tabs = self.plus(), len(surf.tabs())
+        x = surf.all("Close Tab", "button")[-2].spot()[0] + 15
+        surf.input.click(x - 60, self.ON)
+        time.sleep(0.5)
+        surf.input.move(x, self.ON)
+        time.sleep(0.4)
+        surf.input.click(x, self.ON)
+        until("the tab gone", lambda: len(surf.tabs()) == tabs - 1)
+        # (the pointer still where the tab was)
+        until("the button beside the last tab", lambda: self.plus() < before - 150)
+
+    def test_a_press_counts_when_let_go(self):
+        surf = self.surf
+        tabs = len(surf.tabs())
+        self.press(self.plus(), self.ABOVE)
+        self.assertEqual(len(surf.tabs()), tabs)
+        self.release()
+        until("the new tab", lambda: len(surf.tabs()) == tabs + 1)
+        # let go elsewhere: nothing
+        self.press(self.plus(), self.ABOVE)
+        surf.input.move(600, 500)
+        self.release()
+        self.assertEqual(len(surf.tabs()), tabs + 1)
+        # a middle click above a tab closes it, when let go
+        self.press(100, self.ABOVE, 2)
+        self.assertEqual(len(surf.tabs()), tabs + 1)
+        self.release(2)
+        until("the tab gone", lambda: len(surf.tabs()) == tabs)
