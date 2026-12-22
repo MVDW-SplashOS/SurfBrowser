@@ -1,4 +1,4 @@
-"""A mouse in the tests' own Wayland session: KWin's fake input protocol,
+"""A mouse and keys in the tests' own Wayland session: KWin's fake input protocol,
 spoken over the socket (there is no XTEST there)."""
 
 import os
@@ -6,7 +6,9 @@ import socket
 import struct
 import time
 
-LEFT = 0x110
+# (linux/input-event-codes.h)
+LEFT, RIGHT = 0x110, 0x111
+KEYS = {"Escape": 1, "Enter": 28, "Up": 103, "Down": 108}
 
 
 class WaylandInput:
@@ -49,9 +51,14 @@ class WaylandInput:
         self.send(4, 9, struct.pack("<ii", int(x * 256), int(y * 256)))
         time.sleep(0.05)
 
-    def click(self, x, y):
+    def key(self, name):
+        for down in (1, 0):
+            self.send(4, 10, struct.pack("<II", KEYS[name], down))
+            time.sleep(0.05)
+
+    def click(self, x, y, button=LEFT):
         self.move(x - 3, y)
         self.move(x, y)
         for down in (1, 0):
-            self.send(4, 2, struct.pack("<II", LEFT, down))
+            self.send(4, 2, struct.pack("<II", button, down))
             time.sleep(0.08)

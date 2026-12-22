@@ -555,6 +555,18 @@
    if (!browser) {
      return nullptr;
    }
+--- a/libcef/browser/file_dialog_manager.cc
++++ b/libcef/browser/file_dialog_manager.cc
+@@ -126,6 +126,9 @@
+   std::optional<FileChooserParams::Mode> mode;
+   switch (type) {
+     case ui::SelectFileDialog::Type::SELECT_UPLOAD_FOLDER:
++    // SplashOS: showDirectoryPicker() (it got a chooser for files)
++    case ui::SelectFileDialog::Type::SELECT_FOLDER:
++    case ui::SelectFileDialog::Type::SELECT_EXISTING_FOLDER:
+       mode = FileChooserParams::Mode::kUploadFolder;
+       break;
+     case ui::SelectFileDialog::Type::SELECT_SAVEAS_FILE:
 --- a/libcef/browser/media_access_query.cc
 +++ b/libcef/browser/media_access_query.cc
 @@ -11,6 +11,11 @@
@@ -1104,7 +1116,7 @@
 +}  // namespace splash
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,196 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -1132,6 +1144,10 @@
 +#include "base/values.h"
 +#include "extensions/common/mojom/context_type.mojom-shared.h"
 +#include "ui/gfx/geometry/rect.h"
++
++namespace ui {
++class DialogModel;
++}
 +
 +namespace content {
 +class RenderFrameHost;
@@ -1215,6 +1231,12 @@
 +    const std::vector<device::DiscoverableCredentialMetadata>& credentials);
 +void PasskeyOfferEnded(content::WebContents* contents);
 +
++// A question of Chromium's own in a dialog over the page (a folder's upload, a
++// site that wants to edit files). Surf shows it. False, with `model` left
++// alone: not one of Surf's pages.
++bool ShowDialog(content::WebContents* contents,
++                std::unique_ptr<ui::DialogModel>& model);
++
 +// A page was scrolled sideways past its edge, `x` pixels so far.
 +void Overscrolled(int browser_id, float x);
 +
@@ -1293,7 +1315,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,2594 @@
+@@ -0,0 +1,2750 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -1405,6 +1427,9 @@
 +#include "extensions/common/event_args.h"
 +#include "extensions/common/mojom/manifest.mojom-shared.h"
 +#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/models/dialog_model.h"
++#include "ui/base/models/dialog_model_host.h"
 +#include "ui/gfx/image/image.h"
 +#include "chrome/browser/ui/webauthn/authenticator_request_dialog_view_controller.h"
 +#include "chrome/browser/media/router/media_router_feature.h"
@@ -2935,6 +2960,146 @@
 +  base::WeakPtrFactory<DeviceChooser> weak_factory_{this};
 +};
 +
++// A dialog of Chromium's that has text and buttons, shown by Surf:
++// {"type":"dialog","dialog","browser","title","text","ok","cancel"} to Surf,
++// {"type":"dialog_action","dialog","action"} back ("ok", "cancel", "close").
++class PageDialog : public ui::DialogModelHost,
++                   public content::WebContentsObserver {
++ public:
++  PageDialog(int browser_id,
++             content::WebContents* contents,
++             std::unique_ptr<ui::DialogModel> model)
++      : content::WebContentsObserver(contents),
++        id_(NextId()),
++        browser_id_(browser_id),
++        model_(std::move(model)) {
++    Dialogs()[id_] = this;
++    model_->set_host(GetPassKey(), this);
++    Post();
++  }
++  ~PageDialog() override {
++    Dialogs().erase(id_);
++    model_->OnDialogDestroying(GetPassKey());
++    base::DictValue message;
++    message.Set("type", "dialog_gone");
++    message.Set("dialog", id_);
++    message.Set("browser", browser_id_);
++    Send(message);
++  }
++
++  static std::map<int, PageDialog*>& Dialogs() {
++    static base::NoDestructor<std::map<int, PageDialog*>> dialogs;
++    return *dialogs;
++  }
++
++  bool Act(const base::DictValue& m) {
++    const std::string* action = m.FindString("action");
++    if (!action || closing_) {
++      return false;
++    }
++    bool close = true;
++    if (*action == "ok" && model_->ok_button(GetPassKey())) {
++      close = model_->OnDialogAcceptAction(GetPassKey());
++    } else if (*action == "cancel" && model_->cancel_button(GetPassKey())) {
++      close = model_->OnDialogCancelAction(GetPassKey());
++    } else {
++      model_->OnDialogCloseAction(GetPassKey());
++    }
++    if (close) {
++      CloseSoon();
++    } else {
++      Post();
++    }
++    return true;
++  }
++
++  // ui::DialogModelHost:
++  void Close() override {
++    if (!closing_) {
++      model_->OnDialogCloseAction(GetPassKey());
++      CloseSoon();
++    }
++  }
++  void OnDialogButtonChanged() override { Post(); }
++
++  // content::WebContentsObserver:
++  void PrimaryPageChanged(content::Page& page) override { Close(); }
++  void WebContentsDestroyed() override {
++    if (!closing_) {
++      model_->OnDialogCloseAction(GetPassKey());
++    }
++    delete this;
++  }
++
++ private:
++  static int NextId() {
++    static int next = 0;
++    return ++next;
++  }
++
++  static std::u16string Text(const ui::DialogModelLabel& label) {
++    if (label.replacements().empty()) {
++      return label.GetString();
++    }
++    std::vector<std::u16string> texts;
++    for (const auto& replacement : label.replacements()) {
++      texts.push_back(replacement.text());
++    }
++    return l10n_util::GetStringFUTF16(label.message_id(), texts, nullptr);
++  }
++
++  // (the model may be in a call)
++  void CloseSoon() {
++    closing_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&PageDialog::Destroy, weak_factory_.GetWeakPtr()));
++  }
++  void Destroy() { delete this; }
++
++  void Post() {
++    if (closing_) {
++      return;
++    }
++    std::u16string text = model_->subtitle(GetPassKey());
++    for (const auto& field : model_->fields(GetPassKey())) {
++      if (field->type() != ui::DialogModelField::kParagraph ||
++          !field->is_visible()) {
++        continue;
++      }
++      if (!text.empty()) {
++        text += u"\n\n";
++      }
++      text += Text(field->AsParagraph()->label());
++    }
++    base::DictValue message;
++    message.Set("type", "dialog");
++    message.Set("dialog", id_);
++    message.Set("browser", browser_id_);
++    message.Set("title", model_->title(GetPassKey()));
++    message.Set("text", text);
++    if (auto* button = model_->ok_button(GetPassKey())) {
++      message.Set("ok", button->label());
++    }
++    if (auto* button = model_->cancel_button(GetPassKey())) {
++      message.Set("cancel", button->label());
++    }
++    Send(message);
++  }
++
++  const int id_;
++  const int browser_id_;
++  std::unique_ptr<ui::DialogModel> model_;
++  bool closing_ = false;
++  base::WeakPtrFactory<PageDialog> weak_factory_{this};
++};
++
++bool PageDialogAction(const base::DictValue& m) {
++  auto& dialogs = PageDialog::Dialogs();
++  auto it = dialogs.find(m.FindInt("dialog").value_or(0));
++  return it != dialogs.end() && it->second->Act(m);
++}
++
 +bool DeviceChooserAction(const base::DictValue& m) {
 +  auto& choosers = DeviceChooser::Choosers();
 +  auto it = choosers.find(m.FindInt("chooser").value_or(0));
@@ -3662,6 +3827,17 @@
 +  return chooser->CloseClosure();
 +}
 +
++bool ShowDialog(content::WebContents* contents,
++                std::unique_ptr<ui::DialogModel>& model) {
++  const int browser_id = contents ? BrowserIdOf(contents) : 0;
++  if (!g_handler || !browser_id) {
++    return false;
++  }
++  // (deletes itself)
++  new PageDialog(browser_id, contents, std::move(model));
++  return true;
++}
++
 +bool RestartBrowser() {
 +  if (!g_handler) {
 +    return false;
@@ -3809,6 +3985,8 @@
 +    return splash::DiscardTab(m->FindInt("browser").value_or(0));
 +  } else if (*type == "device_chooser_action") {
 +    return splash::DeviceChooserAction(*m);
++  } else if (*type == "dialog_action") {
++    return splash::PageDialogAction(*m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
 +  } else if (*type == "set_shortcut") {
@@ -3871,8 +4049,8 @@
 +    result.Set("load", true);
 +    // 2: "pinned", "groups", bookmarks, options, shortcuts, omnibox;
 +    // 3: "clear_data"; 4: "default_zoom"; 5: "cast_devices";
-+    // 6: "processes", device choosers, chrome://flags
-+    result.Set("features", 6);
++    // 6: "processes", device choosers, chrome://flags; 7: "dialog"
++    result.Set("features", 7);
 +  } else {
 +    return nullptr;
 +  }

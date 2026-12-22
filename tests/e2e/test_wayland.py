@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from gi.repository import Atspi
-from pointer import WaylandInput
+from pointer import RIGHT, WaylandInput
 from surf import SurfTest, binary, until
 from test_downloads import slow
 
@@ -133,3 +133,35 @@ class ComesBackTest(Wayland):
         self.surf.click("Downloads", "toggle button")
         time.sleep(6)
         self.assertTrue(self.list_open())
+
+
+class MenuKeysTest(Wayland):
+    """The arrow keys stay in a menu (Down went from a tab's to the toolbar)."""
+
+    def focused(self):
+        for window in self.surf.windows():
+            for w in window.tree():
+                if w.node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                    return w
+        return None
+
+    def test_in_tab_and_page_menus(self):
+        surf = self.surf
+        self.open("/")
+        until("it", lambda: "Moving" in surf.tabs())
+        time.sleep(3)
+        mouse = WaylandInput()
+        for x, y in ((110, 30), (300, 300)):
+            mouse.click(x, y, RIGHT)
+            first = until("the menu", lambda: (w := self.focused()) and w.role == "menu item" and w).spot()
+            seen = [first]
+            for key in ("Down", "Down", "Up"):
+                mouse.key(key)
+                time.sleep(0.3)
+                item = self.focused()
+                self.assertEqual(item.role, "menu item")
+                seen.append(item.spot())
+            self.assertEqual(seen[3], seen[1])
+            self.assertEqual(len(set(seen)), 3)
+            mouse.key("Escape")
+            time.sleep(0.5)

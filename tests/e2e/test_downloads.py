@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unittest
 
 from surf import SurfTest, until
 from test_pages import PNG
@@ -209,6 +210,7 @@ class CarriedOnTest(SurfTest):
         self.go_on()
         self.surf.containing("The connection was lost")
 
+    @unittest.skipIf(os.geteuid() == 0, "root writes to every file")
     def test_it_cannot_be_written(self):
         """(it said "done", and had nothing)"""
         os.chmod(self.file, 0o444)

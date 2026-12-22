@@ -3841,6 +3841,13 @@ impl Inner {
             // None when the menu closes; the actions may still run after it
             let (Some(this), Some(page)) = (this.upgrade(), page) else { return };
             *this.menu_page.borrow_mut() = Some(page.clone());
+            // (libadwaita opens it after this)
+            let window = this.window.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(menu) = window.upgrade().and_then(|w| ui::open_menu(&w)) {
+                    ui::arrows_stay_in(&menu);
+                }
+            });
             menu.remove_all();
             let first = gio::Menu::new();
             first.append(Some("New Tab to the Right"), Some("tab.new-right"));

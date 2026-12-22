@@ -162,6 +162,7 @@ fn main() -> ExitCode {
     surf_ui::webauthn::install();
     surf_ui::swipe::install();
     surf_ui::devices::install();
+    surf_ui::page_dialogs::install();
     surf_ui::profiles_ui::install(&app);
     // chrome://flags' Relaunch
     surf_engine::set_restart_handler(|| {

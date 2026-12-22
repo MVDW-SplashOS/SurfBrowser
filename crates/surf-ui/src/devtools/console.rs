@@ -287,6 +287,10 @@ impl Console {
                     self.add(Level::Verbose, "Console was cleared", "", Vec::new());
                     return;
                 }
+                // (console.groupEnd(): nothing to say)
+                if kind == "endGroup" {
+                    return;
+                }
                 let level = match kind {
                     "error" | "assert" => Level::Error,
                     "warning" => Level::Warning,

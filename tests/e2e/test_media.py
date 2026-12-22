@@ -3,7 +3,7 @@
 import os
 import time
 
-from surf import SurfTest, until
+from surf import SurfTest, own_cef, until
 
 VIDEO = """<title>Video</title><style>body{margin:0}</style><video id=v width=320 height=180 muted></video>
 <button id=full onclick="document.querySelector('#v').requestFullscreen()">full</button>
@@ -123,17 +123,109 @@ class FilesTest(SurfTest):
         until("a PDF", lambda: [f for d, _, fs in os.walk(surf.home) for f in fs if f.endswith(".pdf")], 25)
 
 
-class SpellingTest(SurfTest):
-    pages = PAGES
+class ChoosersTest(SurfTest):
+    """Every way a page can ask for files, and print."""
 
-    def test_suggestions(self):
+    pages = {
+        "/": "<title>Files</title><input type=file id=image accept='image/*,.txt'>"
+        "<input type=file id=folder webkitdirectory><button id=save>save</button><button id=look>look</button>"
+        "<button id=edit>edit</button><script>saved = looked = edited = ''; dir = null;"
+        "save.onclick = async () => { try { const h = await showSaveFilePicker({suggestedName: name || 'notes.txt'});"
+        " const w = await h.createWritable(); await w.write('kept'); await w.close(); saved = h.name; }"
+        " catch (e) { saved = e.name; } };"
+        "look.onclick = async () => { try { dir = await showDirectoryPicker(); const l = [];"
+        " for await (const n of dir.keys()) l.push(n); looked = l.sort().join(); } catch (e) { looked = e.name; } };"
+        "edit.onclick = async () => { edited = await dir.requestPermission({mode: 'readwrite'}); };</script>",
+        "/framed": "<title>Framed</title><button id=b onclick='frames[0].print()'>print</button><iframe src=/inner></iframe>",
+        "/inner": "<title>Inner</title><p>only this",
+    }
+
+    def setUp(self):
+        self.folder = self.surf.path("files")
+        os.makedirs(self.folder, exist_ok=True)
+        for name in ("a.txt", "b.txt"):
+            with open(os.path.join(self.folder, name), "w") as f:
+                f.write(name)
+
+    def dialogs(self):
+        return [w for w in self.surf.windows() if w.role in ("dialog", "file chooser")]
+
+    def names(self, page, field):
+        return page.js(f"[...document.querySelector('#{field}').files].map(f => f.name).sort()")
+
+    def test_a_file(self):
         surf = self.surf
-        page = surf.go(self.web.url("/form"))
-        surf.press(page, "#t")
-        surf.type("wrold ")
-        page.js("document.querySelector('#t').blur()")
-        x, y = surf.spot(page, "#t")
-        surf.input.click(x - 60, y - 25)
-        time.sleep(1.5)
-        surf.input.click(x - 60, y - 25, 3)
-        surf.menu("ctx.select-all")
+        page = surf.go(self.web.url("/"))
+        surf.press(page, "#image")
+        surf.choose_file(os.path.join(self.folder, "a.txt"))
+        until("the file", lambda: self.names(page, "image") == ["a.txt"])
+        # another, and then not
+        surf.press(page, "#image")
+        until("the dialog", self.dialogs)
+        time.sleep(0.5)
+        surf.keys("Escape")
+        until("it to close", lambda: not self.dialogs())
+
+    @own_cef
+    def test_a_folder(self):
+        """Chromium's own question, which a page of Surf's crashed on."""
+        surf = self.surf
+        page = surf.go(self.web.url("/"))
+        for answer, files in (("Cancel", []), ("Upload", ["a.txt", "b.txt"])):
+            surf.press(page, "#folder")
+            surf.choose_file(self.folder)
+            surf.answer("Upload 2 files to this site?", answer)
+            until("the files", lambda f=files: self.names(page, "folder") == f)
+        # the page goes while it asks
+        surf.press(page, "#folder")
+        surf.choose_file(self.folder)
+        surf.containing("Upload 2 files to this site?")
+        page.js("location.href = '/inner'; 0")
+        surf.gone(lambda n: "Upload 2 files" in n)
+        surf.go(self.web.url("/"))
+
+    @own_cef
+    def test_a_folder_to_work_in(self):
+        """It was a chooser for files."""
+        surf = self.surf
+        page = surf.go(self.web.url("/"))
+        surf.press(page, "#look")
+        surf.choose_file(self.folder)
+        surf.answer("Allow this site to view and copy files?", "Allow")
+        until("the files", lambda: page.js("looked") == "a.txt,b.txt")
+        for answer, state in (("Cancel", "prompt"), ("Save changes", "granted")):
+            page.js("edited = ''; 0")
+            surf.press(page, "#edit")
+            surf.answer("Save changes to files?", answer)
+            until("the answer", lambda s=state: page.js("edited") == s)
+        # not everything: the home folder has the system's own files
+        surf.press(page, "#look")
+        surf.choose_file(surf.home)
+        surf.answer("Can't open this folder", "Cancel")
+        until("no", lambda: page.js("looked") == "AbortError")
+
+    @own_cef
+    def test_saving_from_a_page(self):
+        surf = self.surf
+        for name in ("notes.txt", "run.desktop"):
+            page = surf.go(self.web.url("/"))
+            page.js(f"name = '{name}'; 0")
+            surf.press(page, "#save")
+            until("the dialog", self.dialogs)
+            file = os.path.join(self.folder, name)
+            surf.fields("Name:")[0].write(file)
+            surf.click("Save", "button")
+            until("it to close", lambda: not self.dialogs())
+            if name.endswith(".desktop"):
+                surf.answer("Save run.desktop?", "Save")
+            until("the file", lambda n=name: page.js("saved") == n)
+            with open(file) as f:
+                self.assertEqual(f.read(), "kept")
+
+    def test_printing(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/framed"))
+        surf.press(page, "#b")
+        surf.dialog("Print")
+        surf.keys("Escape")
+        surf.gone("Print", "dialog")

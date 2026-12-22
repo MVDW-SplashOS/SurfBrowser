@@ -522,7 +522,8 @@ progress, Pause/Resume, Cancel, Try Again, Open and Show in Folder, kept in
 the browser's database (below). Once something downloads, a toolbar button
 shows: a ring around it fills as the running downloads go on, and it drops
 down the five newest (by itself when a download starts in that window),
-with Show All Downloads and the folder, as in Chrome.
+with Show All Downloads and the folder, as in Chrome. Opened by itself it
+takes neither clicks nor the keyboard from the page, and goes after 5 s.
 Magnet links go to the system's torrent app, and `.torrent` files download
 like any other file.
 
@@ -632,6 +633,13 @@ per site; camera, microphone and screen answers it does not keep, so the
 browser does (`site_permissions` in the database; a private or Tor window's
 until the browser closes). Site Settings (below) lists a site's answers, to
 switch them, with Reset Permissions.
+
+Chromium's own questions about files (`page_dialogs.rs` in both crates; from
+`cef-158.0.7.20`) show the same way: "Upload 12 files to this site?" after a
+folder was chosen, a site that wants to view or edit files in one
+(`showDirectoryPicker()`), a folder or file it should not have. "Yes" can be
+clicked after half a second and is never the default. An older CEF crashes
+over a folder, so there Surf says that it cannot upload one.
 
 A link for another app (`mailto:`, `magnet:`, `steam:`, `roblox-player:`; `app_links.rs`
 in both crates) asks "Open Steam?" with the name of the app that has the
@@ -903,7 +911,7 @@ engine/README.md), `adblock` changes its matching between versions.
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.19`, arguments in its notes). The
+  build with them (release `cef-158.0.7.20`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools (Surf's own) has Elements, Console and Network; styles are shown,

@@ -8,7 +8,8 @@ import sqlite3
 import subprocess
 import time
 
-from surf import Surf, SurfTest, until
+from gi.repository import Gio, GLib
+from surf import Surf, SurfTest, binary, until
 
 PAGES = {
     "/": "<title>First</title>",
@@ -275,3 +276,33 @@ class ManyProfilesTest(SurfTest):
 
     def stop_others(self):
         subprocess.run(["pkill", "-TERM", "-s", str(self.surf.process.pid), "-f", "--", "--profile="])
+
+
+class OldBrowserRunsTest(SurfTest):
+    """SplashBrowser still has its profile open: Surf leaves it alone."""
+
+    pages = PAGES
+
+    def test_it_says_so_and_stops(self):
+        surf = self.surf
+        surf.kill()
+        os.makedirs(surf.path("cache/splash-browser"))
+        shutil.rmtree(surf.path("cache/surf-browser"))
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        name = Gio.bus_own_name_on_connection(bus, "com.splashos.Browser", Gio.BusNameOwnerFlags.NONE, None, None)
+        until("the name", lambda: GLib.MainContext.default().iteration(False) or "com.splashos.Browser" in bus.call_sync(
+            "org.freedesktop.DBus", "/", "org.freedesktop.DBus", "ListNames", None, None, 0, 5000).unpack()[0])  # fmt: skip
+        surf.log = open(surf.path("output.log"), "ab")
+        process = surf.process = subprocess.Popen([binary()], env=surf.environment(), stdout=surf.log, stderr=surf.log)
+        try:
+            surf.containing("Close the old Browser first")
+            surf.answer("Close the old Browser first", "Close") if surf.all(role="alert") else surf.click("Close", "button")
+            self.assertEqual(process.wait(15), 1)
+        finally:
+            process.kill()
+            process.wait()
+            surf.process = None
+            Gio.bus_unown_name(name)
+        self.assertTrue(os.path.exists(surf.path("cache/splash-browser")))
+        surf.start()
+        self.assertFalse(os.path.exists(surf.path("cache/splash-browser")))

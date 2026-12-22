@@ -3,8 +3,9 @@
 import hashlib
 import json
 import os
+import shutil
 
-from surf import SurfTest, until
+from surf import SurfTest, binary, until
 
 
 class SuggestionsTest(SurfTest):
@@ -74,3 +75,89 @@ class UpdateTest(SurfTest):
         button = until("the banner", lambda: surf.all(lambda n: n in ("Update", "Install", "Update Now"), "button"), 60)
         button[0].click()
         until("the new file", lambda: open(self.image, "rb").read() == self.new, 30)
+
+
+class RefusedUpdateTest(UpdateTest):
+    """What was downloaded is not what GitHub said: the old one stays."""
+
+    @classmethod
+    def before(cls):
+        super().before()
+        url = next(u for u in cls.web.pages if u.endswith("v9/Surf-x86_64.AppImage"))
+        cls.web.pages[url] = ("application/octet-stream", b"something else")
+
+    def test_it_is_installed(self):
+        self.surf.find("Update", "button", wait=60).click()
+        self.surf.containing("Surf could not be updated: the download is not complete")
+        with open(self.image, "rb") as f:
+            self.assertEqual(f.read(), b"\x7fELF the old one")
+        self.assertFalse(os.path.exists(self.image + ".part"))
+        self.surf.click("Close", "button")
+        self.surf.gone(lambda n: "could not be updated" in n)
+
+
+class UpdateByItselfTest(UpdateTest):
+    """Installed without asking; the restart starts the new one."""
+
+    settings = {"appimage-updates": "install"}
+    new = f'#!/bin/sh\necho "the new one starts"\nexec "{binary()}" "$@"\n'.encode()
+
+    def test_it_is_installed(self):
+        surf = self.surf
+        surf.find("Surf is updated. Restart it to use the new version", wait=60)
+        surf.click("Restart", "button")
+        until("the new one", lambda: "the new one starts" in surf.output() and surf.targets(), 40)
+
+
+class DesktopFileTest(SurfTest):
+    """An AppImage that is the default browser has a desktop file."""
+
+    pages = {}
+
+    def setUp(self):
+        self.apps = self.surf.path("data/applications")
+        shutil.rmtree(self.apps, ignore_errors=True)
+        os.makedirs(self.apps)
+        self.ours = os.path.join(self.apps, "com.splashos.Surf.desktop")
+        self.image = self.surf.path("Surf.AppImage")
+        self.default("com.splashos.Surf.desktop")
+
+    def default(self, id):
+        with open(self.surf.path("config/mimeapps.list"), "w") as f:
+            f.write(f"[Default Applications]\nx-scheme-handler/https={id}\n")
+
+    def start(self, image):
+        with open(image, "wb") as f:
+            f.write(b"\x7fELF")
+        os.chmod(image, 0o755)  # (else no desktop file that starts it counts)
+        self.surf.extra["APPIMAGE"] = image
+        self.surf.restart()
+
+    def text(self, file):
+        with open(file) as f:
+            return f.read()
+
+    def test_it_is_made_and_follows(self):
+        self.start(self.image)
+        self.assertIn(f'Exec="{self.image}" %U', self.text(self.ours))
+        self.assertTrue(os.path.exists(self.surf.path("data/icons/hicolor/scalable/apps/com.splashos.Surf.svg")))
+        moved = self.surf.path("Moved.AppImage")
+        self.start(moved)
+        self.assertIn(f'Exec="{moved}" %U', self.text(self.ours))
+        # another one starts it too (Gear Lever's): that is enough
+        with open(os.path.join(self.apps, "gear.desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName=Surf\nExec={moved} %U\n")
+        self.surf.restart()
+        self.assertFalse(os.path.exists(self.ours))
+        self.assertIn("x-scheme-handler/https=gear.desktop", self.text(self.surf.path("config/mimeapps.list")))
+
+    def test_the_users_own_stays(self):
+        with open(self.ours, "w") as f:
+            f.write("[Desktop Entry]\nName=Mine\n")
+        self.start(self.image)
+        self.assertIn("Mine", self.text(self.ours))
+
+    def test_another_browser_is_the_default(self):
+        self.default("other.desktop")
+        self.start(self.image)
+        self.assertFalse(os.path.exists(self.ours))

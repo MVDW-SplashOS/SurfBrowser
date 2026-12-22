@@ -49,8 +49,17 @@ impl Drop for Panel {
         // nothing left highlighted or picking in the page
         self.session.send("Overlay.setInspectMode", json!({ "mode": "none", "highlightConfig": {} }));
         self.session.send("Overlay.hideHighlight", json!({}));
+        // Off again: the page would go on keeping its requests for nobody,
+        // and the console tells what was logged before only when it is
+        // turned on.
+        for domain in DOMAINS.iter().rev() {
+            self.session.send(&format!("{domain}.disable"), json!({}));
+        }
     }
 }
+
+/// What the panels listen to. (DOM before CSS, which needs it.)
+const DOMAINS: [&str; 7] = ["Page", "DOM", "CSS", "Overlay", "Runtime", "Log", "Network"];
 
 thread_local! {
     /// The open panels: each tab's dock and its panel.
@@ -207,8 +216,7 @@ impl Panel {
                 _ => {}
             }
         });
-        // DOM first: CSS needs it
-        for domain in ["Page", "DOM", "CSS", "Overlay", "Runtime", "Log", "Network"] {
+        for domain in DOMAINS {
             session.send(&format!("{domain}.enable"), json!({}));
         }
         elements.load_document();

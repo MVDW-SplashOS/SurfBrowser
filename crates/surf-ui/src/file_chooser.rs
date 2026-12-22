@@ -59,6 +59,10 @@ pub fn filter(accept: &[String]) -> Option<gtk::FileFilter> {
 }
 
 fn show(view: Option<&WebView>, request: FileChooserRequest) {
+    if request.mode == FileChooserMode::OpenFolder && !surf_engine::has_page_dialogs() {
+        request.cancel();
+        return crate::page_dialogs::no_folders(view);
+    }
     let parent = view.and_then(|v| v.root()).and_downcast::<gtk::Window>();
     let title = match (request.title.as_str(), request.mode) {
         ("", FileChooserMode::OpenMultiple) => "Choose Files",

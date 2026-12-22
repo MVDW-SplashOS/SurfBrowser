@@ -102,6 +102,7 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
         Some("clipboard") => return crate::clipboard::on_message(&message),
         Some("overscroll") => return crate::touch::on_message(&message),
         Some("device_chooser" | "device_chooser_gone") => return crate::devices::on_message(&message),
+        Some("dialog" | "dialog_gone") => return crate::page_dialogs::on_message(&message),
         Some("restart") => return crate::processes::on_restart(),
         Some("data_cleared") => return crate::clear::on_cleared(&message),
         _ => {}

@@ -427,6 +427,57 @@ mod tests {
         assert_eq!(p.download_folder(), PathBuf::from("/srv/files"));
     }
 
+    /// Every choice a setting declares leads somewhere of its own.
+    #[test]
+    fn every_choice() {
+        use crate::update::Wanted;
+        use surf_engine::SecureDns;
+        let path = temp("choices");
+        let p = Prefs::at(&path);
+        let set = |key: &str, value: &str| p.set(key, Value::String(value.into()));
+        let mut names = std::collections::HashSet::new();
+        for engine in ["duckduckgo", "startpage", "brave", "ecosia"] {
+            set("search-engine", engine);
+            assert_eq!(p.search_engine_name().to_lowercase(), engine);
+            assert!(p.suggest_template().unwrap().contains("%s"));
+            names.insert(p.suggest_template());
+        }
+        assert_eq!(names.len(), 4);
+        set("search-engine", "custom");
+        assert_eq!((p.search_engine_name().as_str(), p.suggest_template()), ("", None));
+        set("search-engine", "brave");
+        p.set("search-suggestions", Value::Bool(false));
+        assert_eq!(p.suggest_template(), None);
+
+        for (value, wanted) in [("install", Wanted::Install), ("never", Wanted::Never), ("ask", Wanted::Ask)] {
+            set("appimage-updates", value);
+            assert!(p.updates() == wanted);
+        }
+        for server in ["quad9", "mullvad", "cloudflare"] {
+            set("secure-dns", server);
+            assert!(matches!(p.secure_dns(), SecureDns::Server(s) if s.contains(server)));
+        }
+        set("secure-dns", "off");
+        assert_eq!(p.secure_dns(), SecureDns::Off);
+        set("secure-dns", "custom");
+        assert_eq!(p.secure_dns(), SecureDns::Automatic);
+        set("secure-dns-server", "https://dns.example/dns-query");
+        assert!(matches!(p.secure_dns(), SecureDns::Server(s) if s.contains("dns.example")));
+
+        set("memory-saver", "0");
+        assert_eq!(p.memory_saver(), None);
+        set("spell-languages", "nl, de;fr");
+        assert_eq!(p.spelling().len(), 3);
+        p.set("spell-check", Value::Bool(false));
+        assert!(p.spelling().is_empty());
+        set("page-zoom", "125");
+        assert_eq!(p.page_look().0, 125);
+        set("download-folder", "not a path");
+        assert!(p.download_folder().is_absolute());
+        assert_eq!(p.get("no-such-setting"), Value::Null);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn user_values() {
         let path = temp("values");

@@ -439,6 +439,7 @@ impl Elements {
             let p = p.clone();
             glib::idle_add_local_once(move || p.unparent());
         });
+        crate::ui::arrows_stay_in(&popover);
         popover.popup();
     }
 

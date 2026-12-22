@@ -291,4 +291,54 @@ mod tests {
         assert_eq!(super::short(&json!({"type": "object", "subtype": "null", "value": null}), false), "null");
         assert_eq!(super::short(&json!({"type": "undefined"}), false), "undefined");
     }
+
+    #[test]
+    fn every_kind_of_value() {
+        let short = |v| super::short(&v, true);
+        assert_eq!(short(json!({"type": "string", "value": "a\"b"})), r#""a\"b""#);
+        assert_eq!(short(json!({"type": "number", "unserializableValue": "-0", "description": "-0"})), "-0");
+        assert_eq!(short(json!({"type": "boolean", "value": true})), "true");
+        assert_eq!(short(json!({"type": "bigint", "description": "7n"})), "7n");
+        assert_eq!(short(json!({"type": "symbol", "description": "Symbol(x)"})), "Symbol(x)");
+        assert_eq!(short(json!({"type": "number", "description": "NaN"})), "NaN");
+        assert_eq!(short(json!({"type": "function", "description": "function f(a) {\n return a }"})), "ƒ f(a) {");
+        assert_eq!(short(json!({"type": "object", "description": "Error: no\n  at x"})), "Error: no");
+        let long = format!("function {}", "x".repeat(200));
+        assert_eq!(short(json!({"type": "function", "description": long})).chars().count(), 83);
+
+        let of = |description: &str, subtype: &str, properties| {
+            short(json!({"type": "object", "preview": {"type": "object", "subtype": subtype,
+                "description": description, "properties": properties}}))
+        };
+        let inside = json!([
+            {"name": "s", "type": "string", "value": "t"}, {"name": "n", "type": "object", "subtype": "null", "value": "null"},
+            {"name": "o", "type": "object", "value": "Map(1)"}, {"name": "f", "type": "function", "value": ""}
+        ]);
+        assert_eq!(of("Thing", "", inside), r#"Thing {s: "t", n: null, o: Map(1), f: ƒ}"#);
+        assert_eq!(of("TypeError: bad\n at y", "error", json!([])), "TypeError: bad");
+        // (an array's own named property)
+        assert_eq!(
+            of(
+                "Array(1)",
+                "array",
+                json!([{"name": "0", "type": "number", "value": "1"},
+            {"name": "x", "type": "number", "value": "2"}])
+            ),
+            "Array(1) [1, x: 2]"
+        );
+    }
+
+    #[test]
+    fn every_mark_in_a_format() {
+        let s = |v: &str| json!({"type": "string", "value": v});
+        let n = json!({"type": "number", "value": 2.5});
+        let o = json!({"type": "object", "description": "Thing"});
+        assert_eq!(super::message(&[s("%f %i %o %O %s"), n.clone(), n, o.clone(), o, s("t")]), "2.5 2 Thing Thing t");
+        assert_eq!(super::message(&[s("%d %x 5%"), s("word")]), "word %x 5%");
+        // (nothing left for it)
+        assert_eq!(super::message(&[s("a%s%f%dc%o")]), "ac");
+        assert_eq!(super::message(&[]), "");
+        assert!(super::expandable(&json!({"type": "function", "objectId": "1"})));
+        assert!(!super::expandable(&json!({"type": "string", "objectId": "1"})));
+    }
 }

@@ -27,6 +27,7 @@ pub mod import;
 mod keyring;
 mod new_tab_page;
 mod omnibox;
+pub mod page_dialogs;
 pub mod passwords;
 pub mod prefs;
 mod print;

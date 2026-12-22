@@ -125,6 +125,7 @@ pub(crate) fn popup_at(popover: &gtk::PopoverMenu, parent: &gtk::Widget, x: f64,
         let p = p.clone();
         glib::idle_add_local_once(move || p.unparent());
     });
+    arrows_stay_in(popover);
     popover.popup();
     // the parent (no menu button) does not lay the popover out again: once
     // its rows have their real size, fit it to them (else it came out short
@@ -135,6 +136,35 @@ pub(crate) fn popup_at(popover: &gtk::PopoverMenu, parent: &gtk::Widget, x: f64,
             p.present();
         }
     });
+}
+
+/// The arrow keys stay in `menu`. GTK moves the focus from the window down,
+/// and a menu that hangs from a tab or a list's row is no place their
+/// containers know: Down went from the menu to the toolbar.
+pub(crate) fn arrows_stay_in(menu: &gtk::PopoverMenu) {
+    const NAME: &str = "surf-arrows";
+    let controllers = menu.observe_controllers();
+    let there = (0..controllers.n_items()).filter_map(|i| controllers.item(i).and_downcast::<gtk::EventController>());
+    if there.into_iter().any(|c| c.name().as_deref() == Some(NAME)) {
+        return;
+    }
+    let keys = gtk::EventControllerKey::builder().name(NAME).propagation_phase(gtk::PropagationPhase::Capture).build();
+    keys.connect_key_pressed(|keys, key, _, _| {
+        let to = match key {
+            gtk::gdk::Key::Down | gtk::gdk::Key::KP_Down => gtk::DirectionType::Down,
+            gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up => gtk::DirectionType::Up,
+            _ => return glib::Propagation::Proceed,
+        };
+        let Some(menu) = keys.widget() else { return glib::Propagation::Proceed };
+        menu.child_focus(to);
+        glib::Propagation::Stop
+    });
+    menu.add_controller(keys);
+}
+
+/// The menu open in `window`, one that something else made (a tab's).
+pub(crate) fn open_menu(window: &impl IsA<gtk::Root>) -> Option<gtk::PopoverMenu> {
+    window.as_ref().focus()?.ancestor(gtk::PopoverMenu::static_type()).and_downcast()
 }
 
 /// A click with the middle button on `widget`, as its own click: when it is

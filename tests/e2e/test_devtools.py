@@ -1,5 +1,7 @@
 """The developer tools."""
 
+import time
+
 from surf import SurfTest, until
 
 PAGES = {
@@ -77,3 +79,114 @@ class ChromiumDevToolsTest(SurfTest):
         before = len(surf.targets("other")) + len(surf.targets("page"))
         surf.click("All DevTools: Sources, Performance, Memory, Application…")
         until("them", lambda: len(surf.targets("other")) + len(surf.targets("page")) > before)
+
+
+class LivePageTest(SurfTest):
+    """A page with everything a page can have, that changes while it is
+    looked at."""
+
+    pages = {
+        "/": "<!doctype html><title>Live</title><link rel=stylesheet href=/s.css><style>"
+        "@media (min-width: 10px) { #p { color: green !important; margin: 1px } } #p { colr: red; --own: 1 }</style>"
+        "<body><!-- a note --><p id=p class=x style='padding: 2px' data-long='" + "y" * 300 + "'>text</p>"
+        "<div id=host></div><iframe srcdoc='<b>framed</b>'></iframe><ul id=list><li>one</li><li>two <i>2</i></li></ul><br>"
+        "<script>host.attachShadow({mode: 'open'}).innerHTML = '<em>in the shadow</em>'</script>",
+        "/s.css": ("text/css", "p { font-weight: bold }"),
+    }
+
+    def setUp(self):
+        # (left open by a test that failed)
+        if self.surf.all("Close DevTools (F12)"):
+            self.surf.keys("F12")
+        self.page = self.surf.go(self.web.url("/"))
+
+    def test_elements_follow_the_page(self):
+        surf, page = self.surf, self.page
+        surf.press(page, "#p", 3)
+        surf.menu("ctx.inspect")
+        surf.containing("color: green")
+        surf.containing("font-weight: bold")
+        surf.containing("user agent stylesheet")
+        for code in (
+            "p.setAttribute('data-new', 'fresh')", "p.setAttribute('data-new', 'again')", "p.removeAttribute('class')",
+            "p.firstChild.data = 'other text'", "list.append(document.createElement('li'))", "list.firstChild.remove()",
+            "p.after(document.createElement('aside'))", "document.querySelector('aside').append('words', document.createElement('b'))",
+            "document.querySelector('iframe').remove()", "p.textContent = ''", "host.shadowRoot.append('more')",
+        ):  # fmt: skip
+            page.js(code + "; 0")
+            time.sleep(0.15)
+        surf.containing("data-new")
+        surf.point(surf.find("Computed", "page tab"))
+        filter = [f for f in surf.fields() if "ilter" in f.name] or surf.fields("Filter")
+        filter[-1].write("color")
+        time.sleep(0.5)
+        surf.keys("F12")
+        surf.gone("Close DevTools (F12)")
+
+    def test_an_elements_menu(self):
+        surf, page = self.surf, self.page
+        surf.press(page, "#p", 3)
+        surf.menu("ctx.inspect")
+        surf.containing("<div id=")
+        time.sleep(1)  # (the tree scrolls to the element)
+        row = surf.containing("<div id=")
+        # (their target, the element, is nothing the accessibility bus can
+        # give: with the keyboard)
+        page.js("scrollTo(0, 9999); 0")
+        # (a scrolled list tells its rows' places a few pixels off: this one,
+        # or the one above it)
+        there = page.js("document.body.children.length")
+        for steps in (0, 1, 2):
+            surf.point(row, 3)
+            time.sleep(0.5)
+            for _ in range(steps):
+                surf.keys("Down")
+            surf.keys("Enter")
+            time.sleep(0.5)
+        until("it gone", lambda: page.js("document.body.children.length") == there - 1)
+        surf.keys("F12")
+
+    def test_what_the_console_shows(self):
+        """Also what was logged before it opened: each time, not only the first."""
+        surf, page = self.surf, self.page
+        surf.keys("Ctrl+Shift+j")
+        surf.find("Close DevTools (F12)")
+        surf.keys("F12")
+        surf.gone("Close DevTools (F12)")
+        # (some of it before anyone looks)
+        page.js("console.log({early: 1, deep: {x: 1}, f() {}, n: null, more: 1, evenmore: 2, last: 3}); console.log([1, 'two']); 0")
+        surf.keys("Ctrl+Shift+j")
+        page.js("console.info('for info'); console.debug('to debug'); console.table([1]); console.assert(false, 'asserted');"
+                " console.group('grouped'); console.log('inside'); console.groupEnd(); console.log(new Map([[1, 2]]), /x/, Symbol('s'));"
+                " console.log('same'); console.log('same'); console.log('same'); console.trace('from here'); 0")  # fmt: skip
+        for text in ("early", "for info", "asserted", "grouped", "same", "from here"):
+            surf.containing(text)
+        page.js("setTimeout(() => { throw new Error('thrown') }); Promise.reject(new Error('refused')); 0")
+        surf.containing("thrown")
+        surf.containing("refused")
+        entry = surf.fields("JavaScript")[0]
+        for code, shown in (("({a: {b: 1}})", "a:"), ("await Promise.resolve('waited')", "waited"), ("let q = 5", "undefined"),
+                            ("document.body", "body"), ("'text'", '"text"')):  # fmt: skip
+            entry.write(code)
+            surf.keys("Enter")
+            surf.containing(shown)
+        # what was typed before
+        surf.keys("Up")
+        surf.keys("Up")
+        surf.keys("Down")
+        self.assertFalse(surf.all(lambda n: "groupEnd" in n))
+        page.js("console.clear(); 0")
+        surf.containing("Console was cleared")
+        surf.keys("F12")
+
+    def test_docked_elsewhere(self):
+        surf = self.surf
+        surf.keys("F12")
+        for button in surf.window.all(lambda n: "Dock" in n or "Window" in n):
+            if any(a in button.actions() for a in ("click", "toggle")):
+                button.click()
+                time.sleep(0.5)
+        surf.go(self.web.url("/s.css"))
+        time.sleep(0.5)
+        surf.go(self.web.url("/"))
+        surf.keys("F12")

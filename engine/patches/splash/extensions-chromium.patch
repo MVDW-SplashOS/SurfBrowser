@@ -1370,6 +1370,27 @@
    }
  
    key_->SetPrefs(prefs_.get());
+--- a/chrome/browser/ui/dialogs/browser_dialogs.cc
++++ b/chrome/browser/ui/dialogs/browser_dialogs.cc
+@@ -8,6 +8,7 @@
+ #include "base/notimplemented.h"
+ 
+ #if defined(TOOLKIT_VIEWS)
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
+ #include "components/constrained_window/constrained_window_views.h"
+ #else
+ #include "ui/shell_dialogs/selected_file_info.h"
+@@ -35,6 +36,10 @@
+ #if defined(TOOLKIT_VIEWS)
+ void ShowTabModal(std::unique_ptr<ui::DialogModel> dialog_model,
+                   content::WebContents* web_contents) {
++  // SplashOS: a windowless page has no window for it (a crash): Surf asks.
++  if (splash::ShowDialog(web_contents, dialog_model)) {
++    return;
++  }
+   constrained_window::ShowWebModal(std::move(dialog_model), web_contents);
+ }
+ #elif BUILDFLAG(IS_ANDROID)
 --- a/chrome/browser/ui/login/http_auth_coordinator.cc
 +++ b/chrome/browser/ui/login/http_auth_coordinator.cc
 @@ -72,6 +72,10 @@
@@ -1415,6 +1436,59 @@
    // Exposed for testing.
    virtual std::unique_ptr<content::LoginDelegate>
    CreateLoginDelegateFromLoginHandler(
+--- a/chrome/browser/ui/views/file_system_access/file_system_access_restore_permission_bubble_view.cc
++++ b/chrome/browser/ui/views/file_system_access/file_system_access_restore_permission_bubble_view.cc
+@@ -2,6 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/callback_helpers.h"
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#include "chrome/browser/ui/dialogs/browser_dialogs.h"
++#include "ui/base/models/dialog_model.h"
+ #include "chrome/browser/ui/views/file_system_access/file_system_access_restore_permission_bubble_view.h"
+ 
+ #include "chrome/browser/picture_in_picture/picture_in_picture_input_protector.h"
+@@ -245,6 +249,39 @@
+     const FileSystemAccessPermissionRequestManager::RequestData& request,
+     base::OnceCallback<void(permissions::PermissionAction)> callback,
+     content::WebContents* web_contents) {
++  // SplashOS: a bubble needs a browser window; without one the site got no
++  // answer. Surf asks, as for the other permissions to files.
++  if (splash::BrowserIdOf(web_contents)) {
++    std::u16string files;
++    for (const auto& file : request.file_request_data) {
++      if (!files.empty()) {
++        files += u"\n";
++      }
++      files += file_system_access_ui_helper::GetPathForDisplayAsParagraph(
++          file.path_info);
++    }
++    auto [ok, rest] = base::SplitOnceCallback(std::move(callback));
++    auto [cancel, close] = base::SplitOnceCallback(std::move(rest));
++    ui::DialogModel::Builder builder;
++    builder
++        .SetTitle(l10n_util::GetStringFUTF16(
++            IDS_PERMISSIONS_BUBBLE_PROMPT,
++            file_system_access_ui_helper::GetUrlIdentityName(
++                Profile::FromBrowserContext(web_contents->GetBrowserContext()),
++                request.origin.GetURL())))
++        .AddParagraph(ui::DialogModelLabel(files))
++        .AddOkButton(
++            base::BindOnce(std::move(ok),
++                           permissions::PermissionAction::GRANTED_ONCE),
++            ui::DialogModel::Button::Params().SetLabel(
++                l10n_util::GetStringUTF16(IDS_PERMISSION_ALLOW_THIS_TIME)))
++        .AddCancelButton(base::BindOnce(
++            std::move(cancel), permissions::PermissionAction::DENIED))
++        .SetCloseActionCallback(base::BindOnce(
++            std::move(close), permissions::PermissionAction::DISMISSED));
++    chrome::ShowTabModal(builder.Build(), web_contents);
++    return;
++  }
+   FileSystemAccessRestorePermissionBubbleView::CreateAndShow(
+       request, std::move(callback), web_contents);
+ }
 --- a/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
 +++ b/chrome/browser/ui/views/media_router/media_router_dialog_controller_views.cc
 @@ -7,6 +7,7 @@
