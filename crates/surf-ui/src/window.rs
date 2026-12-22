@@ -425,7 +425,8 @@ impl BrowserWindow {
         // off with the pointer. Only the free space moves the window.
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let start = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        start.append(&gtk::WindowControls::new(gtk::PackType::Start));
+        let start_controls = gtk::WindowControls::new(gtk::PackType::Start);
+        start.append(&start_controls);
         strip.append(&gtk::WindowHandle::builder().child(&start).build());
         if session == Session::Tor {
             start.append(&crate::tor_page::strip_badge());
@@ -470,6 +471,7 @@ impl BrowserWindow {
         let end_controls = gtk::WindowControls::new(gtk::PackType::End);
         end_controls.set_margin_end(6);
         end.append(&end_controls);
+        without_window_icon(&[&start_controls, &end_controls]);
         strip.append(&gtk::WindowHandle::builder().child(&end).hexpand(true).build());
         let header = strip;
         let toolbar = adw::ToolbarView::new();
@@ -787,6 +789,40 @@ fn tab_scroll_buttons(tab_bar: &adw::TabBar) -> [gtk::Button; 2] {
 /// Adwaita's icon for private windows (in the tab strip and on their
 /// blank tabs).
 pub(crate) const PRIVATE_ICON: &str = "user-not-tracked-symbolic";
+
+/// The desktop's window buttons, without the app's icon some layouts put
+/// next to them (`icon` in gtk-decoration-layout): the tab strip is the
+/// title bar, and the icon only took a tab's room.
+fn without_window_icon(controls: &[&gtk::WindowControls]) {
+    let Some(settings) = gtk::Settings::default() else { return };
+    let apply = {
+        // (weak: the settings outlive the window)
+        let controls: Vec<_> = controls.iter().map(|c| c.downgrade()).collect();
+        move |settings: &gtk::Settings| {
+            let layout = settings.gtk_decoration_layout().map(|l| l.to_string()).unwrap_or_default();
+            let filtered = strip_icon(&layout);
+            for c in controls.iter().filter_map(|c| c.upgrade()) {
+                c.set_decoration_layout(Some(&filtered));
+            }
+        }
+    };
+    apply(&settings);
+    let handler = Cell::new(Some(settings.connect_gtk_decoration_layout_notify(apply)));
+    controls[0].connect_destroy(move |_| {
+        if let Some(id) = handler.take() {
+            settings.disconnect(id);
+        }
+    });
+}
+
+/// `icon:minimize,close` → `:minimize,close`.
+fn strip_icon(layout: &str) -> String {
+    layout
+        .split(':')
+        .map(|side| side.split(',').filter(|b| b.trim() != "icon").collect::<Vec<_>>().join(","))
+        .collect::<Vec<_>>()
+        .join(":")
+}
 
 /// The badge at the start of a private or Tor window's tab strip: a button
 /// the size of the new-tab button, saying what the window is.
@@ -4399,5 +4435,15 @@ mod edge_tests {
         // past the new-tab button: a little, then the window's
         assert_eq!(nearest(480.0), Some(2));
         assert_eq!(nearest(500.0), None);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    #[test]
+    fn the_icon_goes() {
+        assert_eq!(super::strip_icon("icon:minimize,maximize,close"), ":minimize,maximize,close");
+        assert_eq!(super::strip_icon("appmenu,icon:close"), "appmenu:close");
+        assert_eq!(super::strip_icon("close,minimize:"), "close,minimize:");
     }
 }
