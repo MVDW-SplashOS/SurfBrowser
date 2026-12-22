@@ -110,19 +110,6 @@ pub fn show(entry: &gtk::Entry, rect: gdk::Rectangle, view: &WebView) {
         });
         content.append(&revoke);
     }
-    if surf_engine::can_clear_data() && crate::clear_data::site_of(&view.uri()).is_some() {
-        let clear = gtk::Button::builder().label("Clear Cookies and Site Data…").halign(gtk::Align::Start).build();
-        let (p, v) = (popover.downgrade(), view.downgrade());
-        clear.connect_clicked(move |_| {
-            if let Some(p) = p.upgrade() {
-                p.popdown();
-            }
-            if let Some(v) = v.upgrade() {
-                crate::clear_data::ask_site(&v);
-            }
-        });
-        content.append(&clear);
-    }
     popover.set_parent(entry);
     popover.connect_closed(|p| {
         let p = p.clone();

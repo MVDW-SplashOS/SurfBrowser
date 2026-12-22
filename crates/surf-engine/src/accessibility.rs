@@ -110,7 +110,13 @@ impl WebView {
             log::warn!("accessibility: no tree for browser {id} ({plug})");
             return;
         };
-        socket.set_accessible_parent(Some(self), None::<&gtk::Accessible>);
+        // The page, then the view's own children: menus and bubbles over the
+        // page hang from it (what the page is drawn in is nothing to read).
+        let drawn = self.first_child();
+        if let Some(drawn) = &drawn {
+            drawn.update_state(&[gtk::accessible::State::Hidden(true)]);
+        }
+        socket.set_accessible_parent(Some(self), drawn.as_ref());
         self.imp().page_socket.replace(Some(socket));
         log::debug!("accessibility: browser {id} at {plug}");
     }
@@ -122,4 +128,43 @@ impl WebView {
             post_host_message(&json!({"type": "accessibility_gone", "browser": id}));
         }
     }
+}
+
+/// Takes Chromium's helper window off GTK's list of windows.
+///
+/// Chromium keeps a window it never shows (`CreateDummyWindow` in
+/// ui/gtk/gtk_util.cc, for sizes and key events). GTK (up to 4.20 at least)
+/// crashes the app when a screen reader asks for a window past the last one
+/// while a hidden one is listed (`GetChildAtIndex` in gtkatspiroot.c): what
+/// happens when it counts the windows just before one closes.
+pub(crate) fn unlist_helper_windows() {
+    let windows = gtk::Window::toplevels();
+    let unlist = |windows: &gio::ListModel| {
+        let Some(list) = windows.downcast_ref::<gio::ListStore>() else { return };
+        for i in (0..list.n_items()).rev() {
+            let Some(window) = list.item(i).and_downcast::<gtk::Window>() else { continue };
+            if window.type_() == gtk::Window::static_type()
+                && window.is_realized()
+                && !window.is_visible()
+                && window.child().is_none()
+                && window.application().is_none()
+            {
+                list.remove(i);
+                log::debug!("accessibility: a helper window is off the list");
+                // Chromium's for as long as it runs
+                std::mem::forget(window);
+            }
+        }
+    };
+    unlist(&windows);
+    // (it realizes the window just after making it)
+    windows.connect_items_changed(move |windows, _, _, added| {
+        if added > 0 {
+            let windows = windows.clone();
+            glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                unlist(&windows);
+                glib::ControlFlow::Break
+            });
+        }
+    });
 }

@@ -655,7 +655,15 @@
  #include "cef/libcef/browser/osr/osr_accessibility_util.h"
  #include "cef/libcef/browser/osr/render_widget_host_view_osr.h"
  #include "cef/libcef/browser/osr/touch_selection_controller_client_osr.h"
-@@ -672,6 +673,7 @@
+@@ -231,6 +232,7 @@
+   CefRenderWidgetHostViewOSR* view = GetOSRHostView();
+   if (view) {
+     view->SetFocus(setFocus);
++    splash::AccessibilityFocused(browser_->GetIdentifier(), setFocus);
+   }
+ }
+ 
+@@ -672,6 +674,7 @@
  
  void CefBrowserPlatformDelegateOsr::AccessibilityEventReceived(
      const ui::AXUpdatesAndEvents& details) {
@@ -843,7 +851,7 @@
  
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_accessibility.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,35 @@
 +// SplashOS: pages for screen readers. A windowless page has no native window
 +// for its accessibility tree to hang from; it hangs from an AtkPlug instead,
 +// which Surf puts into its own window's tree (GtkAtSpiSocket).
@@ -870,6 +878,10 @@
 +// A page's tree changed; its root may be another one.
 +void AccessibilityChanged(int browser_id);
 +
++// The page got or lost the keyboard: a screen reader hears what in it has it
++// (Chromium's own views do this; a windowless one did not).
++void AccessibilityFocused(int browser_id, bool focused);
++
 +void AccessibilityBrowserClosed(int browser_id);
 +
 +}  // namespace splash
@@ -877,7 +889,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_ACCESSIBILITY_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_accessibility.cc
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,212 @@
 +#include "cef/libcef/browser/alloy/splash_accessibility.h"
 +
 +#include <atk/atk.h>
@@ -955,11 +967,16 @@
 +}
 +
 +// AtkPlug has none (null) without a child of ATK's kind.
-+AtkStateSet* PlugStates(AtkObject*) {
++AtkStateSet* PlugStates(AtkObject* plug) {
 +  AtkStateSet* states = atk_state_set_new();
-+  for (AtkStateType state : {ATK_STATE_ENABLED, ATK_STATE_SENSITIVE,
-+                             ATK_STATE_VISIBLE, ATK_STATE_SHOWING}) {
++  for (AtkStateType state :
++       {ATK_STATE_ENABLED, ATK_STATE_SENSITIVE, ATK_STATE_VISIBLE}) {
 +    atk_state_set_add_state(states, state);
++  }
++  // A tab in the background is not on screen.
++  content::WebContents* contents = ContentsOfBrowser(BrowserOf(plug));
++  if (contents && contents->GetVisibility() == content::Visibility::VISIBLE) {
++    atk_state_set_add_state(states, ATK_STATE_SHOWING);
 +  }
 +  return states;
 +}
@@ -1042,6 +1059,33 @@
 +    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
 +        FROM_HERE, base::BindOnce(&TellRoot, browser_id));
 +  }
++}
++
++void AccessibilityFocused(int browser_id, bool focused) {
++  if (!Mode()) {
++    return;
++  }
++  // After GTK's own event, that the widget around the page has it.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(
++                     [](int browser_id, bool focused) {
++                       auto* contents = static_cast<content::WebContentsImpl*>(
++                           ContentsOfBrowser(browser_id));
++                       auto* manager =
++                           contents
++                               ? contents->GetRootBrowserAccessibilityManager()
++                               : nullptr;
++                       if (!manager) {
++                         return;
++                       }
++                       if (focused) {
++                         manager->OnWindowFocused();
++                       } else {
++                         manager->OnWindowBlurred();
++                       }
++                     },
++                     browser_id, focused),
++      base::Milliseconds(focused ? 50 : 0));
 +}
 +
 +void AccessibilityBrowserClosed(int browser_id) {

@@ -287,7 +287,10 @@ class Widget:
         return found
 
     def actions(self):
-        return [Atspi.Action.get_action_name(self.node, i) for i in range(Atspi.Action.get_n_actions(self.node))]
+        try:
+            return [Atspi.Action.get_action_name(self.node, i) for i in range(Atspi.Action.get_n_actions(self.node))]
+        except GLib.Error:  # (what is in a page may have none)
+            return []
 
     def act(self, name):
         actions = self.actions()

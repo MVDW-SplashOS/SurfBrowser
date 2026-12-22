@@ -125,6 +125,7 @@ impl Runtime {
             return Err("CefInitialize failed".into());
         }
         crate::pump::start();
+        crate::accessibility::unlist_helper_windows();
         Ok(Runtime { _private: () })
     }
 

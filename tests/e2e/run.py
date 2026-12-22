@@ -80,6 +80,9 @@ def with_cef(binary, cef, into):
 def run_class(name):
     runtime = tempfile.mkdtemp(prefix="surf-run-")
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_CURRENT_DESKTOP="headless-test", GDK_DEBUG="no-portals")
+    # (the desktop's settings are neither read nor changed: a screen reader's,
+    # say, would put the pages among the widgets)
+    env["GSETTINGS_BACKEND"] = "memory"
     for k in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "XAUTHORITY"):
         env.pop(k, None)
     start = time.time()

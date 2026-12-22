@@ -62,7 +62,9 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   clipboard itself and Surf passes it to and from GTK's.
 - **Screen readers** (`accessibility.rs`): with a screen reader on, pages are
   part of Surf's window for it (AT-SPI): headings, links, tables, form fields,
-  what is typed, live regions, and pressing buttons. Off otherwise, as it costs
+  what is typed, live regions, and pressing buttons. With SplashOS's CEF, Orca
+  has its browse mode in them, speaks live messages, and hears menus and
+  bubbles over a page. Off otherwise, as it costs
   time in every page; `SURF_ACCESSIBILITY=0` or `1` decides instead.
 - **Reading aloud** (`speechSynthesis`): the voices of Speech Dispatcher, when
   the system has it.
@@ -88,7 +90,7 @@ your own. Tor windows are not affected: Tor looks theirs up.
   fit, from the NSS database (`~/.pki/nssdb`), or goes on without.
 - **Clear Browsing Data** (Ctrl+Shift+Delete, main menu): the history,
   cookies and site data, the cache and the list of downloads, of the last
-  hour up to all of it. The padlock clears one site
+  hour up to all of it. Site Settings clears one site
   (`surf-ui/src/clear_data.rs`; cookies and cache need our CEF's
   `clear_data`).
 
@@ -663,7 +665,8 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 A button at the end of the address bar opens the page's site's settings:
 its tweaks (content blocking, cookie banner blocking and the paywall
 bypass, each on or off for that site; the page loads again), its
-permissions (each answer it was given, to switch), Reset Permissions,
+permissions (each answer it was given, to switch), Reset Permissions, Clear
+Cookies and Site Data,
 "Report a Broken Site" and the Settings (`shields.rs`). A site's choice holds for its subdomains
 and for everything on its pages (frames, requests), and is kept in the
 database (`site_shields`); in private and Tor windows it holds until the
@@ -845,7 +848,9 @@ engine/README.md), `adblock` changes its matching between versions.
   it needs GPU frames, `libva` and the GPU's driver with the codecs. Not tested
   yet: no machine so far had all of it. On NVIDIA it is off, as in Chromium
   (feature `VaapiOnNvidiaGPUs`).
-- Screen readers: tested over AT-SPI, not yet with Orca by someone who uses it.
+- Screen readers: tested with Orca 48 by its speech log (reading, headings,
+  links, fields, live messages, switching tabs), not yet by someone who uses
+  one every day.
 - Dangerous site warnings know the sites on malware-filter's lists only
   (tens of thousands; Google's lists are larger and also cover single pages
   of otherwise good sites). Downloads are not scanned.
@@ -856,7 +861,7 @@ engine/README.md), `adblock` changes its matching between versions.
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.18`, arguments in its notes). The
+  build with them (release `cef-158.0.7.19`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - DevTools (Surf's own) has Elements, Console and Network; styles are shown,

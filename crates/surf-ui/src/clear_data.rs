@@ -1,6 +1,6 @@
 //! Clear Browsing Data: the history, what sites stored, the cache and the
 //! list of downloads, of the last hour up to all of it; and the data of one
-//! site, from the padlock.
+//! site, from Site Settings (shields.rs).
 
 use adw::prelude::*;
 use gtk::glib;

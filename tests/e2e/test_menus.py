@@ -59,11 +59,12 @@ class OtherActionsTest(ActionsTest):
 class ClearSiteTest(SurfTest):
     pages = PAGES
 
-    def test_from_the_address_bar(self):
+    def test_from_site_settings(self):
         surf = self.surf
         page = surf.go(self.web.url("/", host="127.0.0.1"))
         page.js("document.cookie = 'a=1; max-age=9999'; localStorage.x = 1")
-        surf.address.act("activate-primary-icon")
+        surf.click(lambda n: n.startswith("Site Settings"), "toggle button")
+        surf.find("Settings", "button")
         buttons = surf.all("Clear Cookies and Site Data…", "button")
         if not buttons:
             self.skipTest("needs Surf's own CEF")

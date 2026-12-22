@@ -1945,7 +1945,38 @@
  using KeySnoopFuncMap = std::map<guint, std::pair<AtkKeySnoopFunc, gpointer>>;
 --- a/ui/accessibility/platform/ax_platform_node_auralinux.cc
 +++ b/ui/accessibility/platform/ax_platform_node_auralinux.cc
-@@ -4378,7 +4378,8 @@
+@@ -2197,6 +2197,10 @@
+     return -1;
+ 
+   auto index_in_parent = obj->GetIndexInParent();
++  // SplashOS: a page's root is the only child of its plug.
++  if (!index_in_parent.has_value() && ATK_IS_PLUG(obj->GetParent())) {
++    return 0;
++  }
+   return index_in_parent.has_value()
+              ? static_cast<gint>(index_in_parent.value())
+              : -1;
+@@ -3699,6 +3703,19 @@
+     atk_object_notify_state_change(new_views_dialog, ATK_STATE_ACTIVE, TRUE);
+ }
+ 
++// static
++void AXPlatformNodeAuraLinux::ForgetFocus() {
++  // (with a window of Chromium's own, that one's events do this)
++  if (!g_current_focused || g_active_top_level_frame) {
++    return;
++  }
++  AtkObject* focused = ATK_OBJECT(g_object_ref(g_current_focused));
++  SetWeakGPtrToAtkObject(&g_current_focused, nullptr);
++  g_signal_emit_by_name(focused, "focus-event", false);
++  atk_object_notify_state_change(focused, ATK_STATE_FOCUSED, false);
++  g_object_unref(focused);
++}
++
+ void AXPlatformNodeAuraLinux::OnFocused() {
+   AtkObject* atk_object = GetOrCreateAtkObject();
+   if (!atk_object)
+@@ -4378,7 +4395,8 @@
  
    const AXPlatformNode* parent_node =
        AXPlatformNode::FromNativeViewAccessible(parent);
@@ -1955,6 +1986,138 @@
      return gfx::Vector2d();
  
    return parent_node->GetDelegate()
+@@ -4613,7 +4631,11 @@
+ AtkAttributeSet* AXPlatformNodeAuraLinux::GetAtkAttributes() {
+   AtkAttributeSet* attribute_list = nullptr;
+   ComputeAttributes(&attribute_list);
+-  return attribute_list;
++  // SplashOS: pages are part of a GTK application here. Orca reads them as web
++  // pages (keys for headings and links, live regions) by this attribute, which
++  // Firefox's and WebKitGTK's have.
++  return PrependAtkAttributeToAtkAttributeSet("toolkit", "Chromium",
++                                              attribute_list);
+ }
+ 
+ AtkStateType AXPlatformNodeAuraLinux::GetAtkStateTypeForCheckableNode() {
+--- a/ui/accessibility/platform/ax_platform_node_auralinux.h
++++ b/ui/accessibility/platform/ax_platform_node_auralinux.h
+@@ -141,6 +141,10 @@
+   // Do asynchronous static initialization.
+   static void StaticInitialize();
+ 
++  // SplashOS: nothing in a page has the keyboard any more; what gets it next
++  // is told, also when it is what had it before.
++  static void ForgetFocus();
++
+   // EnsureAtkObjectIsValid will destroy and recreate |atk_object_| if the
+   // interface mask is different. This partially relies on looking at the tree's
+   // structure. This must not be called when the tree is unstable e.g. in the
+--- a/ui/accessibility/platform/browser_accessibility_manager_auralinux.cc
++++ b/ui/accessibility/platform/browser_accessibility_manager_auralinux.cc
+@@ -106,6 +106,13 @@
+   return primary_web_contents_for_window_id_;
+ }
+ 
++void BrowserAccessibilityManagerAuraLinux::OnWindowBlurred() {
++  BrowserAccessibilityManager::OnWindowBlurred();
++  if (IsRootFrameManager()) {
++    AXPlatformNodeAuraLinux::ForgetFocus();
++  }
++}
++
+ void BrowserAccessibilityManagerAuraLinux::FireFocusEvent(AXNode* node) {
+   AXTreeManager::FireFocusEvent(node);
+   FireEvent(GetFromAXNode(node), ax::mojom::Event::kFocus);
+@@ -262,6 +269,47 @@
+   ToBrowserAccessibilityAuraLinux(node)->GetNode()->OnSubtreeCreated();
+ }
+ 
++namespace {
++
++// SplashOS: Orca reads a live region itself only when the window says which
++// document it shows (the relation "embeds"), which a GTK window cannot. What
++// changed is announced instead, for a page on screen.
++void AnnounceLiveText(BrowserAccessibility* wrapper, const AXNode* node) {
++  AXPlatformTreeManagerDelegate* delegate =
++      wrapper->manager()->GetDelegateFromRootManager();
++  AtkObject* plug =
++      delegate ? delegate->AccessibilityGetNativeViewAccessible() : nullptr;
++  if (!plug) {
++    return;
++  }
++  AtkStateSet* states = atk_object_ref_state_set(plug);
++  const bool showing =
++      states && atk_state_set_contains_state(states, ATK_STATE_SHOWING);
++  if (states) {
++    g_object_unref(states);
++  }
++  // (a text node's own name; a region's text is that of what is in it)
++  std::string text =
++      node->GetStringAttribute(ax::mojom::StringAttribute::kName);
++  if (text.empty()) {
++    text = node->GetTextContentUTF8();
++  }
++  if (!showing || text.empty() ||
++      !g_signal_lookup("notification", ATK_TYPE_OBJECT)) {
++    return;
++  }
++  const bool assertive =
++      node->GetStringAttribute(
++          ax::mojom::StringAttribute::kContainerLiveStatus) == "assertive";
++  wrapper->manager()->FireAriaNotificationEvent(
++      wrapper, text,
++      assertive ? ax::mojom::AriaNotificationPriority::kHigh
++                : ax::mojom::AriaNotificationPriority::kNormal,
++      ax::mojom::AriaNotificationInterrupt::kNone, std::string());
++}
++
++}  // namespace
++
+ void BrowserAccessibilityManagerAuraLinux::FireGeneratedEvent(
+     AXEventGenerator::Event event_type,
+     const AXNode* node) {
+@@ -352,6 +400,8 @@
+       }
+       break;
+     case AXEventGenerator::Event::ALERT:
++      AnnounceLiveText(wrapper, node);
++      [[fallthrough]];
+     case AXEventGenerator::Event::ROLE_CHANGED: {
+       // In ATK, there is no role change event, and instead, role changes are
+       // mapped to a subtree being removed and re-added. Since the AXNodeID
+@@ -424,8 +474,21 @@
+     case AXEventGenerator::Event::LANGUAGE_CHANGED:
+     case AXEventGenerator::Event::LAYOUT_INVALIDATED:
+     case AXEventGenerator::Event::LIVE_REGION_CHANGED:
+-    case AXEventGenerator::Event::LIVE_REGION_CREATED:
++      // SplashOS: see AnnounceLiveText.
++      if (node->GetBoolAttribute(
++              ax::mojom::BoolAttribute::kContainerLiveAtomic)) {
++        AnnounceLiveText(wrapper, node);
++      }
++      break;
+     case AXEventGenerator::Event::LIVE_REGION_NODE_CHANGED:
++      if ((node->GetRole() == ax::mojom::Role::kStaticText ||
++           ui::IsImage(node->GetRole())) &&
++          !node->GetBoolAttribute(
++              ax::mojom::BoolAttribute::kContainerLiveAtomic)) {
++        AnnounceLiveText(wrapper, node);
++      }
++      break;
++    case AXEventGenerator::Event::LIVE_REGION_CREATED:
+     case AXEventGenerator::Event::LIVE_RELEVANT_CHANGED:
+     case AXEventGenerator::Event::LIVE_STATUS_CHANGED:
+     case AXEventGenerator::Event::MULTILINE_STATE_CHANGED:
+--- a/ui/accessibility/platform/browser_accessibility_manager_auralinux.h
++++ b/ui/accessibility/platform/browser_accessibility_manager_auralinux.h
+@@ -41,6 +41,7 @@
+   AXNodeID GetPrimaryWebContentsForWindow() const;
+ 
+   // AXTreeManager overrides.
++  void OnWindowBlurred() override;
+   void FireFocusEvent(AXNode* node) override;
+ 
+   // BrowserAccessibilityManager overrides.
 --- a/ui/base/clipboard/clipboard_factory_ozone.cc
 +++ b/ui/base/clipboard/clipboard_factory_ozone.cc
 @@ -30,6 +30,12 @@

@@ -2,7 +2,7 @@
 //! site, the tweaks (content blocking, cookie banner blocking and the
 //! paywall bypass on or off; the page loads again after a change), what the
 //! site was allowed or refused (permissions, each switchable, or all
-//! forgotten), and "Report a Broken Site".
+//! forgotten), clearing its cookies and data, and "Report a Broken Site".
 //!
 //! Sites with something off are kept in the database (table
 //! `site_shields`); a change made in a private or Tor window holds until the
@@ -229,6 +229,21 @@ fn popover(
     }
 
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    if surf_engine::can_clear_data() && crate::clear_data::site_of(&url).is_some() {
+        let clear = gtk::Button::builder()
+            .label("Clear Cookies and Site Data…")
+            .halign(gtk::Align::Start)
+            .css_classes(["flat"])
+            .build();
+        let (v, weak) = (view.clone(), button.downgrade());
+        clear.connect_clicked(move |_| {
+            if let Some(button) = weak.upgrade() {
+                button.popdown();
+            }
+            crate::clear_data::ask_site(&v);
+        });
+        content.append(&clear);
+    }
     let footer = gtk::Box::builder().spacing(6).build();
     let reset = gtk::Button::builder()
         .label("Reset Permissions")
