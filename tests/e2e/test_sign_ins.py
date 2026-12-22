@@ -1,6 +1,7 @@
 """Saved passwords, addresses and cards."""
 
 import os
+import time
 
 from surf import SurfTest, until
 
@@ -98,6 +99,7 @@ class FormsTest(SurfTest):
         surf.click("Add a Card")
         surf.find("Card Number")
         surf.click("Save", "button")  # (nothing in it)
+        time.sleep(1)  # (GTK clicks a moment later)
         surf.fields("Card Number")[-1].write("4111 1111 1111 1111")
         surf.fields("Name on the Card")[-1].write("Ann Smith")
         surf.fields("Expires (MM/YY)")[-1].write("12/39")

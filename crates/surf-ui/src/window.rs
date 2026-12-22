@@ -592,15 +592,6 @@ impl BrowserWindow {
         self.inner.add_tab(uri, select)
     }
 
-    pub fn tab_ids(&self) -> Vec<TabId> {
-        self.inner.tabs.borrow().iter().map(|t| t.id).collect()
-    }
-
-    /// The WebView of a tab (tests and future extension APIs).
-    pub fn view(&self, id: TabId) -> Option<WebView> {
-        self.inner.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.view.clone())
-    }
-
     /// The window's tabs (a dragged tab is dropped into it).
     pub fn tab_view(&self) -> adw::TabView {
         self.inner.tab_view.clone()

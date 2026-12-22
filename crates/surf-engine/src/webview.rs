@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use cef::{ImplBrowser, ImplBrowserHost, ImplDictionaryValue, ImplFrame};
 use gtk::glib::subclass::Signal;
-use gtk::glib::translate::{FromGlib, IntoGlib};
+use gtk::glib::translate::IntoGlib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
@@ -1110,10 +1110,6 @@ impl WebView {
         self.cef_browser().is_some_and(|b| crate::extension_tabs::action_clicked(b.identifier(), extension_id))
     }
 
-    pub fn is_closed(&self) -> bool {
-        self.imp().closed.get()
-    }
-
     /// A page wants `uri` in a new tab: `select` it, or open it behind the
     /// current one (middle click, Ctrl+click).
     pub fn connect_new_tab_requested<F: Fn(&Self, &str, bool) + 'static>(&self, f: F) -> glib::SignalHandlerId {
@@ -2063,28 +2059,6 @@ impl WebView {
             0 => keys::windows_key_code(keyval.to_lower().into_glib()),
             vk => vk,
         }
-    }
-
-    /// Types `text` through the same path real key events take (tests).
-    #[doc(hidden)]
-    pub fn simulate_typing(&self, text: &str) {
-        for c in text.chars() {
-            // SAFETY: any u32 is a valid (possibly unknown) keysym.
-            let keyval = unsafe { gdk::Key::from_glib(gdk::unicode_to_keyval(c as u32)) };
-            self.key_press(keyval, 0, gdk::ModifierType::empty());
-            self.key_release(keyval, 0, gdk::ModifierType::empty());
-        }
-    }
-
-    /// Left click at widget coordinates (tests).
-    #[doc(hidden)]
-    pub fn simulate_click(&self, x: f64, y: f64) {
-        let Some(host) = self.host() else { return };
-        let left = cef::MouseButtonType::from(cef::sys::cef_mouse_button_type_t::MBT_LEFT);
-        let ev = self.mouse_event(x, y, gdk::ModifierType::empty());
-        host.send_mouse_move_event(Some(&ev), 0);
-        host.send_mouse_click_event(Some(&ev), left, 0, 1);
-        host.send_mouse_click_event(Some(&ev), left, 1, 1);
     }
 
     fn connect_input(&self) {

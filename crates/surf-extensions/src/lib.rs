@@ -122,11 +122,6 @@ impl Registry {
         self.list().into_iter().find(|e| e.id == id)
     }
 
-    /// The folders to load (enabled extensions).
-    pub fn load_paths(&self) -> Vec<PathBuf> {
-        self.list().into_iter().filter(|e| e.enabled).map(|e| e.dir).collect()
-    }
-
     /// Start-up housekeeping, before Chromium starts: staged updates are
     /// swapped in, and folders of removed extensions are deleted.
     pub fn prepare(&self) {
@@ -484,6 +479,10 @@ pub fn newer(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn enabled(root: &Path) -> Vec<PathBuf> {
+        Registry::open(root).list().into_iter().filter(|e| e.enabled).map(|e| e.dir).collect()
+    }
+
     #[test]
     fn drops_dynamic_resource_urls() {
         let dir = std::env::temp_dir().join(format!("surf-ext-fix-{}", std::process::id()));
@@ -525,7 +524,7 @@ mod tests {
         let mut reg = Registry::open(&root);
         let ext = reg.install_from_store(&id, &|_| Ok(crx1.clone())).unwrap();
         assert_eq!(ext.manifest.version, "1.0");
-        assert_eq!(Registry::open(&root).load_paths(), vec![root.join(&id).join("current")]);
+        assert_eq!(enabled(&root), vec![root.join(&id).join("current")]);
 
         // a reinstall of a loaded extension waits for the next start; the
         // package is signed by another key here, so it must be refused
@@ -542,7 +541,7 @@ mod tests {
         reg.set_pinned(&id, true).unwrap();
         assert!(Registry::open(&root).is_pinned(&id));
         reg.set_enabled(&id, false).unwrap();
-        assert!(Registry::open(&root).load_paths().is_empty());
+        assert!(enabled(&root).is_empty());
         reg.remove(&id).unwrap();
         assert!(root.join(&id).exists()); // still loaded until the next start
         Registry::open(&root).prepare();
@@ -588,7 +587,7 @@ mod tests {
         let mut reg = Registry::open(&root.join("reg"));
         let ext = reg.add_folder(&src).unwrap();
         assert_eq!(ext.id, crx::id_from_bytes(src.canonicalize().unwrap().as_os_str().as_encoded_bytes()));
-        assert_eq!(Registry::open(&root.join("reg")).load_paths(), vec![src.canonicalize().unwrap()]);
+        assert_eq!(enabled(&root.join("reg")), vec![src.canonicalize().unwrap()]);
         // a folder extension's files are not ours to delete
         reg.remove(&ext.id).unwrap();
         Registry::open(&root.join("reg")).prepare();

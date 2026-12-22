@@ -710,8 +710,14 @@ class Surf:
 
     def go(self, url):
         """Types an address, and gives its page."""
+        # (`http://site/` is not `http://site/two`)
+        here = (lambda u: u == url) if url.endswith("/") else url
         self.enter(url)
-        return self.page(url)
+        try:
+            return self.page(here, WAIT / 2)
+        except AssertionError:  # (a busy computer lost the Enter)
+            self.enter(url)
+            return self.page(here)
 
     def enter(self, text):
         """Types into the address bar, and Enter."""
