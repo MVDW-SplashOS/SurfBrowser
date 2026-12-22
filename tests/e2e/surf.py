@@ -5,6 +5,7 @@ library and GObject introspection; run.py sets up the display and the bus."""
 
 import base64
 import ctypes
+import hashlib
 import http.server
 import json
 import os
@@ -20,6 +21,7 @@ import time
 import unittest
 import urllib.parse
 import urllib.request
+import zipfile
 
 import gi
 
@@ -68,7 +70,7 @@ class Web:
     SITES = (
         "api.github.com", "github.com", "api.pwnedpasswords.com", "clients2.google.com", "ublockorigin.github.io",
         "raw.githubusercontent.com", "easylist.to", "malware-filter.gitlab.io", "curbengh.github.io", "gitlab.com",
-        "firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net", "secure.example",
+        "chromewebstore.google.com", "firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net", "secure.example",
     )  # fmt: skip
 
     def __init__(self):
@@ -436,7 +438,10 @@ class Input:
 # ---- the browser ----
 
 
-def binary():
+def binary(stock=False):
+    """The browser to test (`stock`: beside the CEF cargo build comes with)."""
+    if stock and "SURF_E2E_STOCK" in os.environ:
+        return os.environ["SURF_E2E_STOCK"]
     return os.environ.get("SURF_E2E_BINARY") or os.path.join(ROOT, "target/debug/surf-browser")
 
 
@@ -447,7 +452,9 @@ class Surf:
         self.home = home or tempfile.mkdtemp(prefix="surf-e2e-")
         self.keep = home is not None
         self.settings, self.extra, self.flags = dict(settings or {}), dict(env or {}), flags
-        self.process, self.port, self.input, self.web = None, None, input or Input(), web
+        self.process, self.port, self.web, self.stock = None, None, web, False
+        self.wayland = "WAYLAND_DISPLAY" in os.environ
+        self.input = input or (None if self.wayland else Input())
 
     def path(self, *parts):
         return os.path.join(self.home, *parts)
@@ -470,16 +477,17 @@ class Surf:
         # Chromium takes its proxy from these as well; not from a flag, which
         # would keep Tor windows from having theirs (no web server: nowhere)
         proxy = f"127.0.0.1:{self.web.port if self.web else 9}"
-        flags = f"password-store=basic remote-debugging-port={self.port} disable-gpu {self.flags}"
+        flags = f"password-store=basic remote-debugging-port={self.port} {'' if self.wayland else 'disable-gpu '}{self.flags}"
+        display = "wayland" if self.wayland else "x11"
         env = dict(os.environ)
         env.update(dict.fromkeys(("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"), f"http://{proxy}"))
         env.update(NO_PROXY="", no_proxy="", SURF_TEST_CA=self.web.certificate if self.web else "")
         env.update(
             HOME=self.home, XDG_DATA_HOME=self.path("data"), XDG_CONFIG_HOME=self.path("config"),
             XDG_CACHE_HOME=self.path("cache"), XDG_STATE_HOME=self.path("state"),
-            GDK_BACKEND="x11", GSK_RENDERER="cairo", GTK_A11Y="atspi", GDK_DEBUG="no-portals",
+            GDK_BACKEND=display, GSK_RENDERER="ngl" if self.wayland else "cairo", GTK_A11Y="atspi", GDK_DEBUG="no-portals",
             GTK_IM_MODULE="gtk-im-context-simple", LANG="C.UTF-8", LANGUAGE="en", PULSE_SERVER="unix:/nonexistent",
-            SURF_OZONE="x11", SURF_OS="other", SURF_CEF_FLAGS=flags, SURF_KEYRING="none",
+            SURF_OZONE=display, SURF_OS="other", SURF_CEF_FLAGS=flags, SURF_KEYRING="none",
             SURF_NO_WELCOME="1", SURF_NO_LIST_UPDATES="1", SURF_NO_EXTENSION_UPDATES="1",
         )  # fmt: skip
         for k, v in self.extra.items():
@@ -495,7 +503,7 @@ class Surf:
             self.port = s.getsockname()[1]
         self.log = open(self.path("output.log"), "ab")
         self.process = subprocess.Popen(
-            [binary(), *args], env=self.environment(), stdout=self.log, stderr=self.log, cwd=self.home, start_new_session=True
+            [binary(self.stock), *args], env=self.environment(), stdout=self.log, stderr=self.log, cwd=self.home, start_new_session=True
         )
         until("Surf's window", lambda: self.process.poll() is not None or self.windows(), 60)
         if self.process.poll() is not None:
@@ -506,7 +514,7 @@ class Surf:
     def launch(self, *args, wait=20):
         """Runs Surf again, as opening a link does: the running one gets it."""
         r = subprocess.run(
-            [binary(), *args], env=self.environment(), stdout=self.log, stderr=self.log, timeout=wait
+            [binary(self.stock), *args], env=self.environment(), stdout=self.log, stderr=self.log, timeout=wait
         )
         return r.returncode
 
@@ -739,10 +747,42 @@ class Surf:
         self.input.click(*self.spot(page, selector), button, times)
 
 
+def crx(files):
+    """An extension as the Web Store packs it (signed with a new key): its
+    id and the package."""
+    with tempfile.TemporaryDirectory() as folder:
+        def openssl(*args, text=None):
+            return subprocess.run(["openssl", *args], input=text, check=True, capture_output=True, cwd=folder).stdout
+
+        openssl("genrsa", "-out", "key", "2048")
+        key = openssl("rsa", "-in", "key", "-pubout", "-outform", "DER")
+        with zipfile.ZipFile(os.path.join(folder, "zip"), "w") as z:
+            for name, text in files.items():
+                z.writestr(name, text)
+        with open(os.path.join(folder, "zip"), "rb") as f:
+            packed = f.read()
+
+        def number(n):
+            out = b""
+            while n > 127:
+                n, out = n >> 7, out + bytes([n & 127 | 128])
+            return out + bytes([n])
+
+        field = lambda n, data: number(n << 3 | 2) + number(len(data)) + data  # noqa: E731
+        digest = hashlib.sha256(key).digest()[:16]
+        signed = field(1, digest)
+        text = b"CRX3 SignedData\0" + struct.pack("<I", len(signed)) + signed + packed
+        proof = field(1, key) + field(2, openssl("dgst", "-sha256", "-sign", "key", text=text))
+        header = field(2, proof) + field(10000, signed)
+        name = "".join(chr(97 + int(c, 16)) for c in digest.hex())
+        return name, b"Cr24" + struct.pack("<II", 3, len(header)) + header + packed
+
+
 class SurfTest(unittest.TestCase):
     """Tests sharing one Surf and one web server (`web.pages`)."""
 
     settings, env, flags, pages = {}, {}, "", {}
+    stock_cef = False  # never with Surf's own CEF
     wayland = False  # in a Wayland session: no keyboard and mouse there
     longMessage = True
 
@@ -752,6 +792,7 @@ class SurfTest(unittest.TestCase):
         cls.addClassCleanup(cls.web.close)
         cls.web.pages.update(cls.pages)
         cls.surf = Surf(settings=cls.settings, env=cls.env, flags=cls.flags, web=cls.web)
+        cls.surf.stock = cls.stock_cef
         cls.addClassCleanup(cls.surf.cleanup)
         cls.before()
         cls.surf.start()

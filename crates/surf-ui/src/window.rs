@@ -1575,7 +1575,7 @@ impl Inner {
         surf_engine::connect_gpu_frames_failed(glib::clone!(
             #[weak]
             gpu,
-            move || gpu.set_revealed(true)
+            move |failed| gpu.set_revealed(failed)
         ));
         if !self.private {
             self.toolbar.add_top_bar(&crate::update::banner());

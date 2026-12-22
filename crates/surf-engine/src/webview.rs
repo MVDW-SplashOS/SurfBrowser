@@ -51,21 +51,28 @@ const FULLSCREEN_WAIT: std::time::Duration = std::time::Duration::from_millis(40
 const EMPTY_CHECKS: u32 = 12;
 /// GPU frames that fail in a row before giving up on them.
 const FAILED_FRAMES: u32 = 5;
+/// … and for how long: around a sleep or a resize some fail as well.
+const FAILING_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 const NO_FRAMES_SECONDS: u32 = 4;
 
 /// GPU frames did not work in this process: new pages draw with CPU frames.
 static GPU_FRAMES_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A GPU frame with something in it was shown: what goes wrong with a page
+/// after that (a slow one, a blank one) is not the graphics card.
+static GPU_FRAMES_WORKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The GL renderer GPU frames are tried with (for the marker).
 static FAILED_RENDERER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 use std::sync::atomic::Ordering;
 
+type FailedListener = Rc<dyn Fn(bool)>;
+
 thread_local! {
-    static FAILED_LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = RefCell::default();
+    static FAILED_LISTENERS: RefCell<Vec<FailedListener>> = RefCell::default();
 }
 
-/// `f` runs once GPU frames have failed: pages open now draw with CPU
-/// frames only after a restart.
-pub fn connect_gpu_frames_failed(f: impl Fn() + 'static) {
+/// `f(true)` runs once GPU frames have failed: pages open now draw with CPU
+/// frames only after a restart. `f(false)`: they work after all.
+pub fn connect_gpu_frames_failed(f: impl Fn(bool) + 'static) {
     FAILED_LISTENERS.with_borrow_mut(|l| l.push(Rc::new(f)));
 }
 
@@ -141,21 +148,84 @@ pub fn choose_render_node(gtk: Option<String>) -> Option<String> {
     pick
 }
 
-/// GPU frames work: their render node goes first next time.
+/// A GPU frame with something in it: they work, whatever was thought before.
 fn gpu_frames_work() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let Some(node) = RENDER_NODE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        let path = good_node_file();
-        if std::fs::read_to_string(&path).is_ok_and(|n| n.trim() == node) {
-            return;
-        }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, &node);
-        log::info!("GPU frames work on {node}");
-    });
+    let worked = GPU_FRAMES_WORKED.swap(true, Ordering::Relaxed);
+    let failed = GPU_FRAMES_FAILED.swap(false, Ordering::Relaxed);
+    if worked && !failed {
+        return;
+    }
+    let node = RENDER_NODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if failed {
+        log::info!("GPU frames work after all");
+        let path = marker();
+        let left = std::fs::read_to_string(&path).ok().and_then(|m| marker_without(&m, node.as_deref()));
+        let _ = match left {
+            Some(text) => std::fs::write(&path, text),
+            None => std::fs::remove_file(&path),
+        };
+        tell_failed(false);
+    }
+    // their render node goes first next time
+    let Some(node) = node else { return };
+    let path = good_node_file();
+    if std::fs::read_to_string(&path).is_ok_and(|n| n.trim() == node) {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, &node);
+    log::info!("GPU frames work on {node}");
+}
+
+/// The marker when frames work on `node` after all; None: nothing is left.
+fn marker_without(marker: &str, node: Option<&str>) -> Option<String> {
+    let mut lines = marker.lines();
+    let (renderer, build) = (lines.next()?, lines.next()?);
+    let mut failed = failed_nodes(marker, build);
+    failed.retain(|n| Some(n.as_str()) != node);
+    (!failed.is_empty()).then(|| marker_text(renderer, build, &failed))
+}
+
+fn tell_failed(failed: bool) {
+    let listeners: Vec<_> = FAILED_LISTENERS.with_borrow(|l| l.clone());
+    for f in listeners {
+        f(failed);
+    }
+}
+
+/// What a page's GPU frames say about the graphics card.
+#[derive(Default)]
+pub(super) struct FrameJudge {
+    checked: u32,
+    empty: u32,
+    errors: u32,
+    failing_since: Option<Instant>,
+}
+
+impl FrameJudge {
+    /// Whether to look into the next frame: a page's first ones, and all
+    /// while the card is thought not to work.
+    fn wants_check(&self) -> bool {
+        self.checked < EMPTY_CHECKS || GPU_FRAMES_FAILED.load(Ordering::Relaxed)
+    }
+
+    /// A frame came; `empty` if it was looked into. True: all were empty.
+    fn frame(&mut self, empty: Option<bool>) -> bool {
+        (self.errors, self.failing_since) = (0, None);
+        let Some(empty) = empty else { return false };
+        self.checked += 1;
+        self.empty += u32::from(empty);
+        self.checked == EMPTY_CHECKS && self.empty == EMPTY_CHECKS
+    }
+
+    /// A frame failed. True: they have for long enough.
+    fn error(&mut self, now: Instant) -> bool {
+        self.errors += 1;
+        let since = *self.failing_since.get_or_insert(now);
+        self.errors >= FAILED_FRAMES && now.duration_since(since) >= FAILING_FOR
+    }
 }
 
 /// SURF_TEST_NO_FRAMES: frames are dropped while GPU frames are tried, as
@@ -216,10 +286,7 @@ fn gpu_frames_failed(reason: &str) {
     if let Err(e) = std::fs::write(&path, marker_text(&renderer, &build, &failed)) {
         log::warn!("cannot write {}: {e}", path.display());
     }
-    let listeners: Vec<_> = FAILED_LISTENERS.with_borrow(|l| l.clone());
-    for f in listeners {
-        f();
-    }
+    tell_failed(true);
 }
 
 mod imp {
@@ -346,10 +413,7 @@ mod imp {
         pub(super) planes: RefCell<Vec<InPlane>>,
         pub(super) cpu_stats: RefCell<Stats>,
         pub(super) dmabuf_stats: RefCell<Stats>,
-        /// GPU frames checked for emptiness, found empty, failed in a row.
-        pub(super) frame_checks: Cell<u32>,
-        pub(super) empty_frames: Cell<u32>,
-        pub(super) frame_errors: Cell<u32>,
+        pub(super) judge: RefCell<FrameJudge>,
         /// Frame clock ticks: a window not drawn (hidden behind others, on
         /// another workspace) gets none, and then asks for no frames.
         pub(super) ticks: Cell<u64>,
@@ -1758,7 +1822,14 @@ impl WebView {
         let start = Instant::now();
         let texture = frames::cpu_texture(pixels, width, height);
         self.show_texture(popup, &texture);
-        self.imp().cpu_stats.borrow_mut().frame(start.elapsed());
+        let imp = self.imp();
+        let first = imp.cpu_stats.borrow().total == 0;
+        imp.cpu_stats.borrow_mut().frame(start.elapsed());
+        // the engine gave up on GPU frames by itself, if late: the pages
+        // open now are shown, without a restart
+        if first && imp.mode.get() == FrameMode::Dmabuf && GPU_FRAMES_FAILED.load(Ordering::Relaxed) {
+            tell_failed(false);
+        }
     }
 
     pub(crate) fn on_dmabuf_frame(&self, popup: bool, info: &cef::AcceleratedPaintInfo) {
@@ -1774,7 +1845,7 @@ impl WebView {
         }
         // the first frames of a page are checked: a GPU process that hands
         // over buffers it never drew into gives black pages
-        let check = !popup && imp.frame_checks.get() < EMPTY_CHECKS;
+        let check = !popup && imp.judge.borrow().wants_check();
         let result = {
             let mut blitter = imp.blitter.borrow_mut();
             let Some(blitter) = blitter.as_mut() else { return };
@@ -1782,26 +1853,19 @@ impl WebView {
         };
         match result {
             Ok(Some((texture, _, empty))) => {
-                imp.frame_errors.set(0);
                 self.show_texture(popup, &texture);
                 imp.dmabuf_stats.borrow_mut().frame(start.elapsed());
-                if check {
-                    imp.frame_checks.set(imp.frame_checks.get() + 1);
-                    imp.empty_frames.set(imp.empty_frames.get() + u32::from(empty));
-                    if imp.frame_checks.get() == EMPTY_CHECKS {
-                        if imp.empty_frames.get() == EMPTY_CHECKS {
-                            gpu_frames_failed(&format!("{EMPTY_CHECKS} empty frames ({frame:?})"));
-                        } else {
-                            gpu_frames_work();
-                        }
-                    }
+                let all_empty = imp.judge.borrow_mut().frame(check.then_some(empty));
+                if check && !empty {
+                    gpu_frames_work();
+                } else if all_empty && !GPU_FRAMES_WORKED.load(Ordering::Relaxed) {
+                    gpu_frames_failed(&format!("{EMPTY_CHECKS} empty frames ({frame:?})"));
                 }
             }
             Ok(None) => imp.dmabuf_stats.borrow_mut().dropped(),
             Err(e) => {
                 log::warn!("dmabuf frame failed: {e}");
-                imp.frame_errors.set(imp.frame_errors.get() + 1);
-                if imp.frame_errors.get() == FAILED_FRAMES {
+                if imp.judge.borrow_mut().error(start) {
                     gpu_frames_failed(&e);
                 }
             }
@@ -1848,13 +1912,14 @@ impl WebView {
                 glib::timeout_add_seconds_local(1, move || {
                     let Some(view) = weak.upgrade() else { return glib::ControlFlow::Break };
                     let imp = view.imp();
-                    if imp.dmabuf_stats.borrow().total > 0 || imp.cpu_stats.borrow().total > 0 {
+                    let frames = imp.dmabuf_stats.borrow().total > 0 || imp.cpu_stats.borrow().total > 0;
+                    if frames || GPU_FRAMES_WORKED.load(Ordering::Relaxed) {
                         return glib::ControlFlow::Break;
                     }
                     // only seconds in which the window was drawn (and so asked
-                    // for frames) count
+                    // for frames) count, and none of waiting for a slow site
                     let drawn = imp.ticks.get() > ticks.replace(imp.ticks.get()) + 10;
-                    if !drawn || !view.is_mapped() || view.host().is_none() {
+                    if !drawn || !view.is_mapped() || view.host().is_none() || view.is_loading() {
                         return glib::ControlFlow::Continue;
                     }
                     waited.set(waited.get() + 1);
@@ -2204,6 +2269,40 @@ mod tests {
         assert!(!failed_everywhere(gpu, gpu, &build, &one));
         assert!(!failed_everywhere(&now, "Mesa Intel(R) UHD Graphics 620", &build, &one));
         assert!(!build.starts_with("0 "));
+    }
+
+    #[test]
+    fn what_frames_say() {
+        use super::{EMPTY_CHECKS, FAILED_FRAMES, FAILING_FOR, FrameJudge};
+        let start = std::time::Instant::now();
+        // blank at first, then something: no failure
+        let mut page = FrameJudge::default();
+        assert!((1..EMPTY_CHECKS).all(|_| !page.frame(Some(true))) && !page.frame(Some(false)));
+        assert!(!page.wants_check() && !page.frame(None));
+        // never anything
+        let mut page = FrameJudge::default();
+        assert_eq!((0..EMPTY_CHECKS).filter(|_| page.frame(Some(true))).count(), 1);
+        // errors around a resize, all at once
+        let mut page = FrameJudge::default();
+        assert!((0..FAILED_FRAMES * 4).all(|_| !page.error(start)));
+        // (one that came through starts the count again)
+        page.frame(None);
+        assert!(!page.error(start + FAILING_FOR * 2));
+        // errors that stay
+        assert!((0..FAILED_FRAMES).any(|_| page.error(start + FAILING_FOR * 4)));
+    }
+
+    #[test]
+    fn a_failure_taken_back() {
+        use super::{marker_text, marker_without};
+        let nodes = ["/a".to_string(), "/b".to_string()];
+        assert_eq!(marker_without(&marker_text("gpu", "1 2", &[]), None), None);
+        assert_eq!(marker_without(&marker_text("gpu", "1 2", &nodes[..1]), Some("/a")), None);
+        assert_eq!(
+            marker_without(&marker_text("gpu", "1 2", &nodes), Some("/a")),
+            Some(marker_text("gpu", "1 2", &nodes[1..]))
+        );
+        assert_eq!(marker_without("", None), None);
     }
 
     #[test]

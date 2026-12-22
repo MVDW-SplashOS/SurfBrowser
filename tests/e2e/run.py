@@ -148,6 +148,7 @@ def main():
         folder = tempfile.mkdtemp(prefix="surf-app-")
         atexit.register(shutil.rmtree, folder, ignore_errors=True)
         built = os.environ.get("SURF_E2E_BINARY") or os.path.join(HERE, "../../target/debug/surf-browser")
+        os.environ["SURF_E2E_STOCK"] = os.path.realpath(built)
         os.environ["SURF_E2E_BINARY"] = with_cef(built, args.cef, os.path.join(folder, "app"))
         os.environ["SURF_E2E_OWN_CEF"] = "1"
     failed = []

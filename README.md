@@ -817,7 +817,7 @@ engine/README.md), `adblock` changes its matching between versions.
 - dmabuf (GPU) frames are tested on one real GPU, a Radeon 890M; elsewhere
   only software GL was available (a VM: CPU frames from the start). On a GPU
   whose pages come out empty, no frames arrive while the window is drawn, or
-  frames fail to copy, Surf switches to CPU frames for new pages, shows a
+  frames fail to copy (and none ever worked), Surf switches to CPU frames for new pages, shows a
   banner to restart for the open ones, and remembers that for this build of
   Surf (`$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; a new build tries
   again). With two GPUs the engine's frame buffers go on one of them
