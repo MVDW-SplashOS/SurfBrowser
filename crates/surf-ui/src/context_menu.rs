@@ -205,7 +205,7 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
 
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("ctx", Some(&actions));
-    popover.set_parent(view);
+    crate::ui::hang_from(&popover, view);
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
     popover.set_position(gtk::PositionType::Bottom);
@@ -213,10 +213,7 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
     popover.connect_closed(glib::clone!(
         #[weak]
         view,
-        move |p| {
-            // after the chosen action has run
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.unparent());
+        move |_| {
             view.grab_focus();
         }
     ));

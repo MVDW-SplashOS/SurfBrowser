@@ -1234,7 +1234,7 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     static STYLED: std::sync::Once = std::sync::Once::new();
     STYLED.call_once(|| crate::ui::style("popover.extension-popup > contents { padding: 0; }"));
     let popover = gtk::Popover::builder().child(&frame).css_classes(["extension-popup"]).build();
-    popover.set_parent(button);
+    crate::ui::hang_from(&popover, button);
     // shown once the page has its size and has drawn at it: before, the
     // popup grew from a dot and showed stretched frames
     popover.set_opacity(0.0);
@@ -1285,7 +1285,7 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     });
     let v = view.downgrade();
     let (b, no_tooltip) = (button.downgrade(), RefCell::new(Some(no_tooltip)));
-    popover.connect_closed(move |p| {
+    popover.connect_closed(move |_| {
         log::debug!("extension popup closed");
         if let Some(view) = v.upgrade() {
             view.close();
@@ -1294,8 +1294,6 @@ fn show_popup(button: &gtk::Widget, url: &str) {
             b.disconnect(id);
             b.set_has_tooltip(b.tooltip_text().is_some());
         }
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
     });
     // Escape closes it, as in Chrome (the page would keep the key)
     let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();

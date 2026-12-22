@@ -226,6 +226,73 @@ class ChromiumImportTest(SurfTest):
         surf.containing("c.example")
 
 
+def chromium(surf, bookmarks, **files):
+    """A Chromium profile with these files; its folder."""
+    folder = surf.path(".config/chromium/Default")
+    os.makedirs(folder)
+    with open(surf.path(".config/chromium/Local State"), "w") as f:
+        json.dump({"profile": {"info_cache": {"Default": {"name": "Person 1"}}}}, f)
+    for name, text in {"Preferences": "{}", "Bookmarks": bookmarks, **files}.items():
+        with open(os.path.join(folder, name), "w") as f:
+            f.write(text)
+
+
+class NoOtherBrowserTest(SurfTest):
+    def test_it_says_so(self):
+        self.surf.do("win.import")
+        self.surf.find("No Other Browsers Found")
+
+
+class BrokenImportTest(SurfTest):
+    @classmethod
+    def before(cls):
+        chromium(cls.surf, "{broken")
+
+    def test_it_cannot_be_read(self):
+        surf = self.surf
+        surf.do("win.import")
+        surf.find("Could not be read")
+        self.assertFalse(surf.find("Import", "button").enabled)
+
+
+class ImportAgainTest(SurfTest):
+    """An extension that is being made comes along, and Surf becomes the default browser."""
+
+    @classmethod
+    def before(cls):
+        surf = cls.surf
+        folder = surf.path("mine")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "manifest.json"), "w") as f:
+            json.dump({"manifest_version": 3, "name": "Mine", "version": "1"}, f)
+        mark = {"type": "url", "name": "From Chromium", "url": "https://c.example/"}
+        settings = {"a" * 32: {"location": 4, "path": folder, "manifest": {"name": "Mine"}}}
+        chromium(surf, json.dumps({"roots": {"other": {"type": "folder", "name": "Other", "children": [mark]}}}),
+                 Preferences=json.dumps({"extensions": {"settings": settings}}))  # fmt: skip
+        os.makedirs(surf.path("data/applications"), exist_ok=True)
+        with open(surf.path("data/applications/com.splashos.Surf.desktop"), "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Surf\nExec=true %U\nMimeType=x-scheme-handler/https;\n")
+
+    def test_twice(self):
+        surf = self.surf
+        for text in ("Imported 1 bookmark", "was here already"):
+            surf.do("win.import")
+            surf.find("Mine")
+            surf.click("Import", "button")
+            surf.containing(text)
+            if "already" in text:
+                break
+            row = surf.find("Make Surf the Default Browser")
+            for _ in range(2):  # (off, and on again)
+                surf.point(row, dy=8)
+                time.sleep(0.3)
+            surf.click("Start Browsing", "button")
+            until("the default", lambda: "com.splashos.Surf.desktop" in open(surf.path("config/mimeapps.list")).read())
+            surf.do("win.extensions")
+            surf.find("Mine")
+            surf.keys("Esc")
+
+
 class OldBrowserTest(SurfTest):
     """The files of SplashBrowser, as Surf was called."""
 
@@ -261,9 +328,10 @@ class ManyProfilesTest(SurfTest):
         surf = self.surf
         surf.app_do("add-profile")
         surf.find("Add a Profile")
-        surf.fields("Name")[-1].write("Second One")
+        surf.point(surf.fields("Name")[-1], dy=14)
+        surf.type("Second One")
         # (the new one's Surf cannot have our debugging port: it runs without)
-        surf.click("Add", "button")
+        surf.keys("Enter")
         folder = os.path.join(surf.data, "profiles")
         until("its folder", lambda: os.path.isdir(folder) and os.listdir(folder), 20)
         until("its window", lambda: subprocess.run(["pgrep", "-f", "--", "surf-browser --profile="]).returncode == 0)

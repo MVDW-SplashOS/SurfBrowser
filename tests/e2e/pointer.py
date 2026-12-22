@@ -51,6 +51,20 @@ class WaylandInput:
         self.send(4, 9, struct.pack("<ii", int(x * 256), int(y * 256)))
         time.sleep(0.05)
 
+    def touch(self, id, places):
+        """A finger put down at the first of these, moved over the others and
+        (unless the last is None: the compositor takes it) lifted."""
+        for i, at in enumerate(places):
+            if at is None:
+                self.send(4, 7, b"")
+                return
+            self.send(4, 5 if i else 4, struct.pack("<Iii", id, int(at[0] * 256), int(at[1] * 256)))
+            self.send(4, 8, b"")
+            time.sleep(0.03)
+        self.send(4, 6, struct.pack("<I", id))
+        self.send(4, 8, b"")
+        time.sleep(0.05)
+
     def key(self, name):
         for down in (1, 0):
             self.send(4, 10, struct.pack("<II", KEYS[name], down))

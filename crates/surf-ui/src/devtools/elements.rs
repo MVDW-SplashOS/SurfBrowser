@@ -432,13 +432,9 @@ impl Elements {
         danger.append_item(&item("Delete Element", "el.delete"));
         menu.append_section(None, &danger);
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.set_parent(at);
+        crate::ui::hang_from(&popover, at);
         popover.set_has_arrow(false);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        popover.connect_closed(|p| {
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.unparent());
-        });
         crate::ui::arrows_stay_in(&popover);
         popover.popup();
     }

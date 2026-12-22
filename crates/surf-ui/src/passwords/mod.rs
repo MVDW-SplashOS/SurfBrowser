@@ -479,7 +479,7 @@ pub(crate) fn show_choices(
     });
     rows.append(&manage);
     popover.set_child(Some(&rows));
-    popover.set_parent(view);
+    crate::ui::hang_from(&popover, view);
     let (x, y, w, h) = at.unwrap_or((view.width() / 2 - 120, 0, 240, 1));
     // left edges aligned: the popover centers on a 1px wide spot otherwise
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, w.max(1), h.max(1))));
@@ -492,12 +492,10 @@ pub(crate) fn show_choices(
         }
     });
     let (v, unmap) = (view.downgrade(), Cell::new(Some(unmap)));
-    popover.connect_closed(move |p| {
+    popover.connect_closed(move |_| {
         if let (Some(v), Some(id)) = (v.upgrade(), unmap.take()) {
             v.disconnect(id);
         }
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
     });
     popover.popup();
     state().list.replace(Some(popover));

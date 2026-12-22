@@ -283,10 +283,6 @@ pub fn show_circuit(anchor: &impl IsA<gtk::Widget>, view: &WebView, new_circuit:
         }
     });
 
-    popover.set_parent(anchor);
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
+    crate::ui::hang_from(&popover, anchor);
     popover.popup();
 }

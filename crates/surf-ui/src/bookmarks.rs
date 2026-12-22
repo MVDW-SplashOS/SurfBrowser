@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio};
 use serde_json::{Value, json};
 
 use crate::{favicons, ui};
@@ -381,7 +381,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
     content.append(&folder.widget);
     content.append(&buttons);
     let popover = gtk::Popover::builder().child(&content).build();
-    popover.set_parent(parent);
+    crate::ui::hang_from(&popover, parent);
     popover.set_pointing_to(Some(&rect));
 
     let url = url.to_string();
@@ -396,7 +396,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
     done.connect_clicked(move |_| p.popdown());
     let p = popover.clone();
     name.connect_activate(move |_| p.popdown());
-    popover.connect_closed(move |p| {
+    popover.connect_closed(move |_| {
         if !removed.get() {
             let store = store();
             if store.contains(&url) {
@@ -404,8 +404,6 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
                 store.move_to(&url, &folder.selected());
             }
         }
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
     });
     popover.popup();
     content.grab_focus();

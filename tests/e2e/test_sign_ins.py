@@ -84,6 +84,41 @@ class PasswordsTest(SurfTest):
         os.remove(file)
 
 
+class OtherAddressTest(SurfTest):
+    """A password of another address of the same site."""
+
+    pages = {"https://secure.example/login": LOGIN, "https://secure.example/in": "<title>In</title>"}
+    flags = "ignore-certificate-errors"
+
+    def test_it_is_offered_with_where_it_is_from(self):
+        surf = self.surf
+        with open(surf.path("file.csv"), "w") as f:
+            f.write("name,url,username,password\na,https://login.secure.example/,ann,first\n")
+        surf.do("win.passwords")
+        surf.do("passwords.import", surf.dialog("Passwords"))
+        surf.choose_file(surf.path("file.csv"))
+        surf.answer("1 password imported", "Close")
+        surf.close("Passwords")
+        page = surf.go("https://secure.example/login")
+        surf.press(page, "#user")
+        surf.find("saved for login.secure.example")
+        surf.click(lambda n: n.startswith("Manage Passwords"), "button")
+        surf.close("Passwords")
+        surf.press(page, "#pass")
+        surf.press(page, "#user")
+        surf.find("saved for login.secure.example")
+        # (the list goes with its tab)
+        surf.keys("Ctrl+t")
+        surf.gone("saved for login.secure.example")
+        surf.keys("Ctrl+w")
+        # closed with the list open: it goes with the page
+        for _ in range(3):
+            page = surf.go("https://secure.example/login")
+            surf.press(page, "#user")
+            surf.find("saved for login.secure.example")
+            surf.restart()
+
+
 class ManagerTest(SurfTest):
     """The Passwords dialog: copying, changing, and files it cannot import."""
 

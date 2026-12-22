@@ -77,6 +77,48 @@ class ClosedKeyringTest(SurfTest):
         surf.click("ann", "button")
         until("it filled in", lambda: page.js("pass.value") == "Long-Secret-77")
 
+    def test_2_it_fails(self):
+        """Each thing says so, and works again after."""
+        surf = self.surf
+        self.say("break")
+        page = surf.go(self.web.url("/login"))
+        surf.press(page, "#user")
+        surf.click("ann", "button")
+        time.sleep(1)
+        self.assertEqual(page.js("pass.value"), "")
+        surf.keys("Esc")
+        for field, text in (("user", "bob"), ("pass", "Other-Secret-78")):
+            surf.press(page, "#" + field)
+            surf.type(text)
+        surf.press(page, "#go")
+        surf.click("Save", "button")
+        surf.answer("Could Not Save the Password", "Close")
+        surf.do("win.passwords")
+        dialog = surf.dialog("Passwords")
+        with open(surf.path("more.csv"), "w") as f:
+            f.write("name,url,username,password\na,https://a.example/,cid,first\n")
+        surf.do("passwords.import", dialog)
+        surf.choose_file(surf.path("more.csv"))
+        surf.answer("Could Not Import the Passwords", "Close")
+        surf.point(surf.find(lambda n: n.startswith("localhost"), "label"), dy=8)
+        surf.answer("Could Not Read the Password", "Close")
+        self.say("mend")
+        for _ in range(2):
+            surf.point(surf.find(lambda n: n.startswith("localhost"), "label"), dy=8)
+            time.sleep(1)
+        until("it can be changed", lambda: surf.fields("Password")[-1].enabled)
+        self.say("break")
+        surf.secret("Password", "changed")
+        surf.keys("Enter")
+        surf.answer("Could Not Save the Password", "Close")
+        surf.point(surf.find(lambda n: n.startswith("localhost"), "label"), dy=8)
+        surf.answer("Could Not Read the Password", "Close")
+        surf.point(surf.find("Delete…"))
+        surf.answer("Delete This Password?", "Delete")
+        surf.answer("Could Not Delete the Password", "Close")
+        self.say("mend")
+        surf.close("Passwords")
+
     def test_3_closed_again(self):
         surf = self.surf
         self.say("lock")

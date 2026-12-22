@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -555,6 +556,9 @@ class Surf:
         known = code == -signal.SIGSEGV and "g_variant_new_object_path" in self.output()[-600:]
         if code and not known:
             raise AssertionError(f"Surf ended with {code}:\n{self.output()[-3000:]}")
+        # (what a freed widget still had crashes sooner or later)
+        if left := re.search(r"Finalizing .*children left:\n.*", self.output()):
+            raise AssertionError(left[0])
         if known:
             print("--- GTK's known crash at the end")
 

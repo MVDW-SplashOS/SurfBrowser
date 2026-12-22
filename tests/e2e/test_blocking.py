@@ -1,5 +1,6 @@
 """Content blocking, dangerous sites, and HTTPS."""
 
+import json
 import os
 import time
 
@@ -124,6 +125,34 @@ class ListUpdatesTest(SurfTest):
     def test_they_are_asked_for(self):
         until("the requests", lambda: any("malware-filter" in u for _, u in self.web.requests), 40)
         until("the lists", lambda: any("easylist" in u or "uBlock" in u or "ublock" in u for _, u in self.web.requests), 40)
+
+
+NAMED = "https://github.com/MVDW-SplashOS/SurfBrowser/releases/download/adblock-resources/resources.json"
+
+
+class FreshListsTest(SurfTest):
+    """The lists that came are used at once, without a new start."""
+
+    env = {"SURF_NO_LIST_UPDATES": None}
+    pages = {
+        "https://easylist.to/easylist/easylist.txt": "[Adblock Plus 2.0]\n||surf-fresh.net^\n" + "".join(f"||ads{i}.example^\n" for i in range(20)),
+        NAMED: json.dumps([{"name": f"none{i}.js", "aliases": [], "kind": {"mime": "application/javascript"}, "content": ""} for i in range(20)]),
+        "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains.txt": "nothing here",
+        "https://curbengh.github.io/malware-filter/urlhaus-filter-domains.txt": "surf-danger.net\n" + "".join(f"bad{i}.example\n" for i in range(120)),
+        "/": "<title>Page</title>",
+        "http://surf-fresh.net/a.js": "window.came = 1",
+    }  # fmt: skip
+
+    def test_they_block(self):
+        surf = self.surf
+        until("the lists", lambda: "adblock: updated [\"easylist.txt\"]" in surf.output(), 40)
+        until("the scriptlets", lambda: "updated the scriptlets" in surf.output())
+        until("the dangerous sites", lambda: "121 dangerous sites listed" in surf.output())
+        page = surf.go(self.web.url("/"))
+        load = "new Promise(r => { const s = document.createElement('script'); s.src = 'http://surf-fresh.net/a.js?' + Math.random(); s.onload = () => r('came'); s.onerror = () => r('blocked'); document.head.append(s) })"
+        until("it to be blocked", lambda: page.js(load) == "blocked")
+        surf.enter("http://surf-danger.net/")
+        surf.find("Dangerous Site Ahead")
 
 
 def banner(html, title="Shop"):

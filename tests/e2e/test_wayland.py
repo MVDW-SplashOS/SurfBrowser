@@ -165,3 +165,36 @@ class MenuKeysTest(Wayland):
             self.assertEqual(len(set(seen)), 3)
             mouse.key("Escape")
             time.sleep(0.5)
+
+
+class TouchscreenTest(Wayland):
+    """Fingers as the compositor reports them."""
+
+    env = {"RUST_LOG": "info"}
+    pages = {"/": "<title>Touch</title><body style='height:5000px'><script>window.seen = []; for (const t of ['touchstart',"
+             " 'touchmove', 'touchend', 'touchcancel', 'click']) document.addEventListener(t, e => seen.push(t), {passive: true})"
+             "</script>touch"}  # fmt: skip
+
+    def test_tap_scroll_and_taken_away(self):
+        surf = self.surf
+        self.open("/")
+        until("it", lambda: "Touch" in surf.tabs())
+        time.sleep(3)
+        page = surf.page(self.web.url("/"))
+        finger = WaylandInput()
+        # (Surf hears of a touchscreen when it is first used)
+        finger.touch(0, [(500, 500)])
+        time.sleep(1)
+        page.js("seen = []; 0")
+        finger.touch(0, [(500, 500)])
+        until("the tap", lambda: page.js("seen.join()") == "touchstart,touchend,click")
+        finger.touch(0, [(500, 600 - 20 * i) for i in range(15)])
+        until("it to scroll", lambda: page.js("scrollY") > 100)
+        page.js("seen = []; 0")
+        finger.touch(0, [(500, 400), (500, 401), None])
+        until("the end", lambda: "touchcancel" in page.js("seen.join()"))
+        # (one that began on the toolbar is not the page's)
+        page.js("seen = []; 0")
+        finger.touch(0, [(300, 70), (300, 300), (300, 400)])
+        time.sleep(0.5)
+        self.assertNotIn("touchstart", page.js("seen.join()"))

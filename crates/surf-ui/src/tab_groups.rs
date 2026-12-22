@@ -229,15 +229,13 @@ pub fn editor(chip: &gtk::Widget, group: &Group, on: Rc<dyn Fn(Edit)>) {
     });
     let (on2, n) = (on.clone(), name.clone());
     let before = group.name.clone();
-    popover.connect_closed(move |p| {
+    popover.connect_closed(move |_| {
         let text = n.text().trim().to_string();
         if text != before {
             on2(Edit::Rename(text));
         }
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
     });
-    popover.set_parent(chip);
+    crate::ui::hang_from(&popover, chip);
     popover.popup();
     name.grab_focus();
 }

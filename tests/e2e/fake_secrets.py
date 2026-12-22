@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stands in for the desktop's keyring (the Secret Service), closed at first.
 A line on stdin says what its next question is answered with (`yes` or `no`),
-or closes it again (`lock`)."""
+closes it again (`lock`), or has it fail from then on (`break`, `mend`)."""
 
 import sys
 
@@ -23,7 +23,7 @@ XML = f"""<node><interface name="{SERVICE}">
 </interface><interface name="{PROMPT}"><method name="Prompt"><arg type="s"/></method></interface></node>"""
 KINDS = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(XML).interfaces}
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-state = {"open": False, "made": False, "answer": True, "count": 0}
+state = {"open": False, "made": False, "answer": True, "count": 0, "broken": False}
 items = {}  # path: (attributes, secret, registration)
 
 
@@ -44,6 +44,8 @@ def prompt(then):
 
 def called(_, sender, path, iface, method, args, invocation):
     a, v = args.unpack(), GLib.Variant
+    if state["broken"] and method in ("GetSecrets", "CreateItem", "Delete"):
+        return invocation.return_dbus_error("org.example.Broken", "it is broken")
     if method == "OpenSession":
         out = v("(vo)", (v("s", ""), ROOT + "/session/s"))
     elif method == "SearchItems":
@@ -80,6 +82,8 @@ def told(channel, _):
     word = channel.readline().strip()
     if word == "lock":
         state["open"] = False
+    elif word in ("break", "mend"):
+        state["broken"] = word == "break"
     elif word:
         state["answer"] = word == "yes"
     return bool(word)

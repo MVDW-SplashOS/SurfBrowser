@@ -116,15 +116,36 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).build()
 }
 
+/// Makes `popover` a child of `parent`, until it closes. A parent that goes
+/// first (its tab or window closes) takes it along: GTK leaves that to us,
+/// and a popover whose parent is gone crashes.
+pub(crate) fn hang_from(popover: &impl IsA<gtk::Popover>, parent: &impl IsA<gtk::Widget>) {
+    let (popover, parent) = (popover.as_ref(), parent.as_ref());
+    popover.set_parent(parent);
+    let p = popover.downgrade();
+    let gone = parent.connect_destroy(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.unparent();
+        }
+    });
+    let (parent, gone) = (parent.downgrade(), std::cell::Cell::new(Some(gone)));
+    popover.connect_closed(move |p| {
+        // (after the chosen action has run)
+        let (p, parent, gone) = (p.clone(), parent.clone(), gone.take());
+        glib::idle_add_local_once(move || {
+            p.unparent();
+            if let (Some(parent), Some(gone)) = (parent.upgrade(), gone) {
+                parent.disconnect(gone);
+            }
+        });
+    });
+}
+
 /// Shows a right-click menu at (`x`, `y`) in `parent`, until it closes.
 pub(crate) fn popup_at(popover: &gtk::PopoverMenu, parent: &gtk::Widget, x: f64, y: f64) {
-    popover.set_parent(parent);
+    hang_from(popover, parent);
     popover.set_has_arrow(false);
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
     arrows_stay_in(popover);
     popover.popup();
     // the parent (no menu button) does not lay the popover out again: once

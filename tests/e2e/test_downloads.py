@@ -34,13 +34,17 @@ def slow(request):
     return None
 
 
-def broken(request):
+def broken(request, kind="application/octet-stream"):
     request.send_response(200)
-    request.send_header("content-type", "application/octet-stream")
+    request.send_header("content-type", kind)
     request.send_header("content-length", "100000")
     request.end_headers()
     request.wfile.write(b"x" * 100)
     request.close_connection = True
+
+
+def broken_torrent(request):
+    broken(request, "application/x-bittorrent")
 
 
 PAGES = {
@@ -227,7 +231,7 @@ class CarriedOnTest(SurfTest):
 class SplashOSDownloadsTest(SurfTest):
     """On SplashOS its Downloads app keeps the list (here: fake_downloads.py)."""
 
-    pages = {**PAGES, "/x.torrent": ("application/x-bittorrent", b"d4:infod4:name1:xee")}
+    pages = {**PAGES, "/x.torrent": ("application/x-bittorrent", b"d4:infod4:name1:xee"), "/broken.torrent": broken_torrent}
     env = {"SURF_OS": "splashos"}
 
     @classmethod
@@ -315,6 +319,30 @@ class SplashOSDownloadsTest(SurfTest):
         self.say("Detect")
         self.save("b.png")
         until("the other", lambda: os.path.getsize(os.path.join(self.folder, "b.png")) == len(PNG))
+
+    def test_v_carried_on_there(self):
+        """A download Surf no longer knows, and requests it cannot follow."""
+        surf = self.surf
+        surf.restart()
+        time.sleep(1)
+        file = os.path.join(self.folder, "small2.txt")
+        for path in ("not/absolute", file):
+            print("Resume", self.web.url("/small.txt"), path, 5, file=self.service.stdin)
+            time.sleep(0.5)
+        until("the file", lambda: os.path.getsize(file) == 5)
+        for word in ("Pause", "Cancel"):  # (it is done)
+            print(word, file=self.service.stdin)
+            time.sleep(0.5)
+
+    def test_w_what_cannot_be_done(self):
+        surf = self.surf
+        surf.enter(self.web.url("/broken.torrent"))
+        until("the log", lambda: "the torrent file: Failed" in surf.output())
+        surf.go(self.web.url("/"))
+        self.say("Detect page mhtml")
+        os.makedirs(os.path.join(self.folder, "shut"), 0o555)
+        self.save("shut/p.mhtml")
+        until("the log", lambda: "cannot save" in surf.output())
 
     def test_x_cancelled_there(self):
         surf = self.surf

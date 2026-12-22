@@ -102,11 +102,7 @@ pub fn show(entry: &gtk::Entry, rect: gdk::Rectangle, view: &WebView) {
         });
         content.append(&revoke);
     }
-    popover.set_parent(entry);
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
+    crate::ui::hang_from(&popover, entry);
     popover.popup();
 }
 
