@@ -3231,11 +3231,15 @@ impl Inner {
             self.groups.borrow_mut().push(Group { id: group.id, name: group.name.clone(), color, collapsed: None });
             self.groups_made.set(self.groups_made.get() + 1);
         }
+        // (all of them before groups_changed(), which drops the empty groups)
         for (page, _, tab) in &pages {
-            if let Some(id) = tab.group.filter(|id| saved.groups.iter().any(|g| g.id == *id)) {
-                self.place_in_group(page, Some(id));
+            let group = tab.group.filter(|id| saved.groups.iter().any(|g| g.id == *id));
+            if let Some(t) = self.tabs.borrow_mut().iter_mut().find(|t| &t.page == page) {
+                t.group = group;
             }
         }
+        pages.iter().for_each(|(page, ..)| self.sync_indicator(page));
+        self.groups_changed();
         for group in saved.groups.iter().filter(|g| g.collapsed) {
             self.collapse(group.id);
         }
