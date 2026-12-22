@@ -53,7 +53,8 @@ class DevicesTest(SurfTest):
         for name in ("passkey", "new"):
             with self.subTest(name):
                 page = self.press(name)
-                # (the first request waits for a D-Bus service that may not be there: 25 s)
+                # (25 s where BlueZ is installed without an adapter, up to CEF
+                # 158.0.7.16: engine/patches/splash/bluetooth-chromium.patch)
                 until("its dialog", lambda: [d for d in surf.all(role="dialog") if d.showing], 40)
                 time.sleep(1)
                 rows = [r for r in surf.all(role="list item") if r.showing and r.name]

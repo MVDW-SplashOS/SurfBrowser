@@ -1,0 +1,28 @@
+--- a/device/bluetooth/dbus/bluez_dbus_manager.cc
++++ b/device/bluetooth/dbus/bluez_dbus_manager.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "device/bluetooth/dbus/bluez_dbus_manager.h"
+ 
++#include <unistd.h>
++
+ #include <memory>
+ #include <utility>
+ 
+@@ -74,6 +76,16 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  // Surf: a computer without a Bluetooth adapter. BlueZ, where it is
++  // installed, does not start there (its unit's condition), and D-Bus says so
++  // only after 25 s; the first passkey request's dialog waited for that.
++  if (access("/sys/class/bluetooth", F_OK) != 0) {
++    object_manager_support_known_ = true;
++    return;
++  }
++#endif  // BUILDFLAG(IS_LINUX)
++
+   CHECK(GetSystemBus()) << "Can't initialize real clients without DBus.";
+   dbus::MethodCall method_call(dbus::kObjectManagerInterface,
+                                dbus::kObjectManagerGetManagedObjects);
