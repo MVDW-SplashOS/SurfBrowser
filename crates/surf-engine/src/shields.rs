@@ -225,18 +225,7 @@ pub(crate) fn on_context_created(browser: Option<&Browser>, frame: &Frame, conte
         return;
     }
     let Some(page) = cookie_rules().page(&top) else { return };
-    let code = surf_cookies::page_script(&page);
-    let (mut retval, mut exception) = (None, None);
-    context.eval(
-        Some(&code.as_str().into()),
-        Some(&"surf-cookie-banners".into()),
-        1,
-        Some(&mut retval),
-        Some(&mut exception),
-    );
-    if let Some(e) = exception {
-        log::warn!("cookie banners: {}", CefString::from(&e.message()));
-    }
+    crate::cookie_banners::attach(context, page);
 }
 
 #[cfg(test)]

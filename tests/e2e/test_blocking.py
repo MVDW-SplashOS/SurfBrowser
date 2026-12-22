@@ -1,6 +1,7 @@
 """Content blocking, dangerous sites, and HTTPS."""
 
 import os
+import time
 
 from surf import SurfTest, until
 
@@ -123,3 +124,95 @@ class ListUpdatesTest(SurfTest):
     def test_they_are_asked_for(self):
         until("the requests", lambda: any("malware-filter" in u for _, u in self.web.requests), 40)
         until("the lists", lambda: any("easylist" in u or "uBlock" in u or "ublock" in u for _, u in self.web.requests), 40)
+
+
+def banner(html, title="Shop"):
+    """A page that counts the clicks on its buttons."""
+    return (
+        f"<title>{title}</title><p>text</p>{html}<script>window.clicks = []; addEventListener('click', "
+        "e => clicks.push(e.composedPath()[0].id || e.composedPath()[0].textContent), true)</script>"
+    )
+
+
+class CookieBannersTest(SurfTest):
+    """Real sites' rules, on stand-ins for the sites."""
+
+    flags = "ignore-certificate-errors"
+
+    pages = {
+        # a site without a rule: a consent tool that comes late; no inline
+        # scripts allowed but its own
+        "https://unknown.example/": (
+            "text/html",
+            banner("")
+            + "<script>setTimeout(() => { document.body.insertAdjacentHTML('beforeend', '<div id=onetrust-consent-sdk>"
+            "<div id=onetrust-banner-sdk><button id=onetrust-reject-all-handler>No</button></div></div>') }, 800)</script>",
+        ),
+        # a rule: one button
+        "https://www.pentaxforum.nl/": banner("<div class=note><input id=ok type=button value='cookies accepteren'></div>"),
+        # two after another, the last to be waited for
+        "https://www.taxfix.de/": banner(
+            "<div class=ccb><button id=banner.customize onclick=\"setTimeout(() => document.body.insertAdjacentHTML("
+            "'beforeend', '<button id=overlay.saveSelection>Save</button>'), 500)\">More</button></div>"
+        ),
+        # an XPath
+        "https://www.iobroker.net/": banner("<div><div><p>This website uses cookies</p></div><button id=x>OK</button></div>"),
+        # in a shadow root
+        "https://winfuture.de/": banner(
+            "<div id=cmpwrapper></div><script>document.querySelector('#cmpwrapper').attachShadow({mode: 'open'})"
+            ".innerHTML = '<button id=yes class=cmpboxbtnyes>Yes</button>'</script>"
+        ),
+        # an event of its own instead of a click
+        "https://www.marokko.nl/": banner(
+            "<div class=cookiealert><button id=m class=button onmousedown='clicks.push(event.type)'>x</button></div>"
+        ),
+        "https://eqmac.app/": banner("<script>name += '.'</script>"),
+        "https://www.telecinco.es/": banner("<script>name += '.'</script>"),
+        # a player with its own banner, in a frame
+        "https://news.example/": banner("<iframe src=https://www.dailymotion.com/embed/1></iframe>")
+        + "<script>addEventListener('message', e => clicks.push(e.data))</script>",
+        "https://www.dailymotion.com/embed/1": "<button class=np_DialogConsent-accept "
+        "onclick=\"parent.postMessage('player', '*')\">OK</button>",
+        # changed objects of the page do no harm
+        "https://broken.example/": "<title>Broken</title><script>delete window.Reflect; document.querySelectorAll = null</script>",
+    }  # fmt: skip
+
+    def clicks(self, address, *wanted):
+        page = self.surf.go(address)
+        until(f"{wanted} at {address}", lambda: page.js("clicks") == list(wanted), 12)
+        return page
+
+    def test_a_site_without_a_rule(self):
+        page = self.surf.go("https://unknown.example/")
+        # (clicked twice, to be sure)
+        until("the clicks", lambda: page.js("clicks.length") == 2, 12)
+        self.assertEqual(page.js("clicks[0]"), "onetrust-reject-all-handler")
+        self.assertIn("display", page.js("document.querySelector('#surf-cookie-banners').textContent"))
+
+    def test_rules(self):
+        self.clicks("https://www.pentaxforum.nl/", "ok")
+        self.clicks("https://www.taxfix.de/", "banner.customize", "overlay.saveSelection")
+        self.clicks("https://www.iobroker.net/", "x")
+        self.clicks("https://winfuture.de/", "yes")
+        page = self.surf.go("https://www.marokko.nl/")
+        until("the event", lambda: "mousedown" in page.js("clicks"), 12)
+
+    def test_what_is_stored(self):
+        # (stored, and loaded again once)
+        for address, wanted in (
+            ("https://eqmac.app/", "localStorage.EQM_PRIVACY_CONSENT_CHOSEN == 'true'"),
+            ("https://www.telecinco.es/", "document.cookie.includes('ms_cookies_alert_accepted=true')"),
+        ):
+            page = self.surf.go(address)
+            page.js("0")
+            until("it", lambda: self.surf.page(address).js(wanted), 12)
+            time.sleep(1.5)
+            self.assertLessEqual(self.web.requests.count(("GET", address)), 3)
+
+    def test_a_player_in_a_frame(self):
+        self.clicks("https://news.example/", "player")
+
+    def test_a_page_with_changed_objects(self):
+        page = self.surf.go("https://broken.example/")
+        time.sleep(1)
+        self.assertEqual(page.js("document.title"), "Broken")

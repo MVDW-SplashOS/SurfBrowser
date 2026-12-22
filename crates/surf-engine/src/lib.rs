@@ -25,6 +25,7 @@ mod cast;
 mod cdp;
 mod clear;
 mod client;
+mod cookie_banners;
 mod cookies;
 mod copy_image;
 mod devices;

@@ -13,8 +13,9 @@ class TabMenuTest(SurfTest):
     def setUp(self):
         surf = self.surf
         while len(surf.tabs()) > 1:
+            n = len(surf.tabs())
             surf.keys("Ctrl+w")
-            until("a tab less", lambda n=len(surf.tabs()): len(surf.tabs()) < n)
+            until("a tab less", lambda n=n: len(surf.tabs()) < n)
         surf.go(self.web.url("/1"))
         for n in (2, 3):
             surf.keys("Ctrl+t")

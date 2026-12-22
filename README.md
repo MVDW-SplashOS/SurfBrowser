@@ -645,17 +645,19 @@ Settings is off in the menu too.
 Cookie consent banners are hidden or clicked away with the rules of
 [I Still Don't Care About Cookies](https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies)
 (ISDCAC, GPL-3.0; a fork of I don't care about cookies), on by default
-(Settings > Hide Cookie Banners). Its background script is Rust
-(`crates/surf-cookies`, used by the engine's `shields.rs`): consent tools'
-scripts, stylesheets and XHRs are left out by address; each page gets
-ISDCAC's common CSS (and its site's), and its click script (the site's
-handler, or the default that finds "accept"/"close" buttons) once the
-document is parsed, in frames too. The scripts are function literals in a
-function of their own, so sites whose CSP forbids `eval` get them, and the
-page's window sees none of their names.
+(Settings > Hide Cookie Banners). All of its code is Rust
+(`crates/surf-cookies`, used by the engine's `shields.rs` and
+`cookie_banners.rs`): consent tools' scripts, stylesheets and XHRs are left
+out by address; each page gets ISDCAC's common CSS (and its site's), and
+once the document is parsed, in frames too, its handler: the site's (what to
+click, or to store or set as a cookie), or the default that finds
+"accept"/"close" buttons. The handlers (`run.rs`) work on the page's own
+objects through V8; no script goes into the page.
 
 `crates/surf-cookies/isdcac/` is ISDCAC as imported (rules as JSON, the
-CSS, the click scripts, licence; the commit is in `rules.json`). To update:
+tables in its page scripts as `handlers.json`, the CSS, licence; the commit
+is in `rules.json`). To update (it stops at a rule it does not understand,
+and when the scripts' own code, which `run.rs` mirrors, changed):
 
 ```sh
 python3 -I crates/surf-cookies/tools/import_isdcac.py <I-Still-Dont-Care-About-Cookies> <commit>

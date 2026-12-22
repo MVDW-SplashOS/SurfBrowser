@@ -5,10 +5,14 @@
 //! ISDCAC's background script is Rust here ([`Rules`]): which consent
 //! scripts are never loaded (by address, for the page's site), and what a
 //! page gets: ISDCAC's common CSS that hides banners, the site's own CSS,
-//! and a script that clicks the banner away (the site's handler, or the
-//! default one that looks for "accept"/"close" buttons). The CSS and the
-//! click scripts are ISDCAC's, as imported into `isdcac/`
-//! (tools/import_isdcac.py).
+//! and a handler that clicks the banner away (the site's, or the default one
+//! that looks for "accept"/"close" buttons). So are its page scripts
+//! ([`Run`]). The CSS and the tables of what to click are ISDCAC's, as
+//! imported into `isdcac/` (tools/import_isdcac.py).
+
+mod run;
+
+pub use run::{Dom, Handler, Run, Value as PageValue};
 
 use std::collections::HashMap;
 
@@ -17,19 +21,6 @@ use serde_json::Value;
 /// The rules as imported.
 pub const RULES_JSON: &str = include_str!("../isdcac/rules.json");
 const COMMON_CSS: &str = include_str!("../isdcac/common.css");
-
-fn handler_code(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "0_defaultClickHandler" => include_str!("../isdcac/js/0_defaultClickHandler.js"),
-        "2_sessionStorageHandler" => include_str!("../isdcac/js/2_sessionStorageHandler.js"),
-        "3_localStorageHandler" => include_str!("../isdcac/js/3_localStorageHandler.js"),
-        "5_clickHandler" => include_str!("../isdcac/js/5_clickHandler.js"),
-        "6_cookieHandler" => include_str!("../isdcac/js/6_cookieHandler.js"),
-        "8_googleHandler" => include_str!("../isdcac/js/8_googleHandler.js"),
-        "embedsHandler" => include_str!("../isdcac/js/embedsHandler.js"),
-        _ => return None,
-    })
-}
 
 struct Block {
     /// Part of the address.
@@ -51,7 +42,7 @@ pub struct Rules {
     version: String,
     sites: HashMap<String, Site>,
     commons: HashMap<String, String>,
-    handlers: HashMap<String, String>,
+    handlers: HashMap<String, Handler>,
     common: Vec<Block>,
     groups: Vec<(String, Vec<Block>)>,
     specific: HashMap<String, Vec<String>>,
@@ -62,8 +53,9 @@ pub struct Rules {
 pub struct Page {
     /// Stylesheet that hides banners.
     pub css: String,
-    /// Scripts to run once the document is there, each on its own.
-    pub scripts: Vec<&'static str>,
+    /// What clicks them away, once the document is there. None: its CSS is
+    /// all the site needs (but for players in its frames).
+    pub handler: Option<Handler>,
 }
 
 /// A key that is a number or a string, as text.
@@ -95,15 +87,19 @@ pub fn site_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let authority = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
     let host = authority.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
-    // ^w{2,3}\d*\.
+    Some(without_www(&host).to_string())
+}
+
+/// `^w{2,3}\d*\.` off a host.
+fn without_www(host: &str) -> &str {
     let ws = host.bytes().take_while(|&b| b == b'w').count();
     if (2..=3).contains(&ws) {
         let digits = host[ws..].bytes().take_while(u8::is_ascii_digit).count();
         if host.as_bytes().get(ws + digits) == Some(&b'.') {
-            return Some(host[ws + digits + 1..].to_string());
+            return &host[ws + digits + 1..];
         }
     }
-    Some(host)
+    host
 }
 
 /// The host and the domains above it, down to two labels (`host_levels`).
@@ -151,7 +147,10 @@ impl Rules {
             version: v["version"].as_str().unwrap_or("0").to_string(),
             sites,
             commons: map(&v["commons"]),
-            handlers: map(&v["handlers"]),
+            handlers: map(&v["handlers"])
+                .into_iter()
+                .filter_map(|(k, name)| Some((k, Handler::named(&name)?)))
+                .collect(),
             common: blocks(&b["common"]),
             groups: b["common_groups"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), blocks(v))).collect(),
             specific: b["specific"]
@@ -206,74 +205,23 @@ impl Rules {
     pub fn page(&self, page_url: &str) -> Option<Page> {
         let host = site_host(page_url)?;
         let mut css = String::from(COMMON_CSS);
-        let mut scripts = vec![handler_code("embedsHandler")?];
         let site = levels(&host)
             .into_iter()
             .filter_map(|l| self.sites.get(l))
             .find(|s| s.css.is_some() || s.common.is_some() || s.handler.is_some());
-        match site {
+        let handler = match site {
             Some(site) => {
-                for extra in
-                    [site.css.as_deref(), site.common.as_ref().and_then(|c| self.commons.get(c)).map(String::as_str)]
-                        .into_iter()
-                        .flatten()
-                {
+                let common = site.common.as_ref().and_then(|c| self.commons.get(c)).map(String::as_str);
+                for extra in [site.css.as_deref(), common].into_iter().flatten() {
                     css.push('\n');
                     css.push_str(extra);
                 }
-                if let Some(code) =
-                    site.handler.as_ref().and_then(|j| self.handlers.get(j)).and_then(|n| handler_code(n))
-                {
-                    scripts.push(code);
-                }
+                site.handler.as_ref().and_then(|j| self.handlers.get(j)).copied()
             }
-            None => scripts.push(handler_code("0_defaultClickHandler")?),
-        }
-        Some(Page { css, scripts })
+            None => Some(Handler::Default),
+        };
+        Some(Page { css, handler })
     }
-}
-
-/// The page's part, to evaluate when the frame's script context is
-/// created: the stylesheet goes in as soon as there is a document, the
-/// scripts run once it is parsed, each in a function of its own (nothing on
-/// the page's window). The scripts are function literals, not `eval`: pages
-/// whose Content-Security-Policy forbids eval still get them.
-pub fn page_script(page: &Page) -> String {
-    let css = serde_json::to_string(&page.css).unwrap_or_default();
-    let mut scripts = String::new();
-    for code in &page.scripts {
-        scripts.push_str("function (chrome) {\n");
-        scripts.push_str(code);
-        scripts.push_str("\n},\n");
-    }
-    format!(
-        r#"(function () {{
-  const css = {css};
-  const scripts = [{scripts}];
-  const style = () => {{
-    const root = document.documentElement;
-    if (!root) return false;
-    const s = document.createElement('style');
-    s.id = 'surf-cookie-banners';
-    s.textContent = css;
-    (document.head || root).appendChild(s);
-    return true;
-  }};
-  if (!style()) {{
-    const o = new MutationObserver(() => {{ if (style()) o.disconnect(); }});
-    o.observe(document, {{ childList: true, subtree: true }});
-  }}
-  const run = () => {{
-    // what ISDCAC's scripts ask the extension (only for its badge)
-    const chrome = {{ runtime: {{ sendMessage() {{}} }} }};
-    for (const f of scripts) {{
-      try {{ f(chrome); }} catch (e) {{ console.warn('cookie banners:', e); }}
-    }}
-  }};
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run, {{ once: true }});
-  else run();
-}})();"#
-    )
 }
 
 #[cfg(test)]
@@ -294,10 +242,10 @@ mod tests {
         assert!(rules.len() > 10_000);
         let yt = rules.page("https://www.youtube.com/watch?v=x").unwrap();
         assert!(yt.css.contains("ytd-consent-bump-v2-lightbox"));
-        assert_eq!(yt.scripts.len(), 2);
+        assert!(yt.handler.is_some());
         // an unknown site: the common CSS and the default click handler
         let other = rules.page("https://unknown.example/").unwrap();
-        assert!(other.scripts[1].contains("searchLoop"));
+        assert_eq!(other.handler, Some(Handler::Default));
         assert!(rules.page("file:///x").is_none());
     }
 
