@@ -94,6 +94,9 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
         Some("text_input") => return crate::ime::on_text_input(&message),
         Some("cast_devices" | "cast_gone") => return crate::cast::on_message(&message),
         Some("webauthn" | "webauthn_gone") => return crate::webauthn::on_message(&message),
+        Some("passkey_offer" | "passkey_offer_gone") => return crate::webauthn::on_offer(&message),
+        Some("clipboard") => return crate::clipboard::on_message(&message),
+        Some("overscroll") => return crate::touch::on_message(&message),
         Some("device_chooser" | "device_chooser_gone") => return crate::devices::on_message(&message),
         Some("restart") => return crate::processes::on_restart(),
         Some("data_cleared") => return crate::clear::on_cleared(&message),
@@ -110,6 +113,11 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
 /// key or Bluetooth device. Not in release builds.
 #[cfg(debug_assertions)]
 pub fn receive_host_message(json: &str) {
+    if let Ok(message) = serde_json::from_str::<serde_json::Value>(json)
+        && message["type"] == "test_input"
+    {
+        return crate::touch::test_input(&message);
+    }
     if let Ok(json) = CString::new(json) {
         // SAFETY: a NUL-terminated string that lives for the call
         unsafe { on_host_message(json.as_ptr()) };
@@ -126,6 +134,8 @@ pub fn set_host_handler(handler: impl Fn(serde_json::Value) + 'static) -> bool {
     HOST.with_borrow_mut(|h| *h = Some(Rc::new(handler)));
     // SAFETY: on the CEF UI thread; the function stays valid
     unsafe { set(Some(on_host_message)) };
+    crate::clipboard::start();
+    crate::accessibility::start();
     true
 }
 

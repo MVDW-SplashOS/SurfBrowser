@@ -65,3 +65,15 @@ class DevToolsTest(SurfTest):
         surf.menu("ctx.inspect")
         surf.containing("color: red")
         surf.keys("F12")
+
+
+class ChromiumDevToolsTest(SurfTest):
+    pages = PAGES
+
+    def test_chromiums_own(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.keys("F12")
+        before = len(surf.targets("other")) + len(surf.targets("page"))
+        surf.click("All DevTools: Sources, Performance, Memory, Application…")
+        until("them", lambda: len(surf.targets("other")) + len(surf.targets("page")) > before)

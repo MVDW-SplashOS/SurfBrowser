@@ -1,5 +1,6 @@
 //! "Cast to a Device": where a page's video or presentation goes, asked when
-//! its cast button is clicked (surf-engine's cast.rs).
+//! its cast button is clicked, and where this tab or the screen goes, from
+//! the menu (surf-engine's cast.rs).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use surf_engine::{CastDevice, CastState, WebView};
+use surf_engine::{CastDevice, CastMode, CastState, WebView};
 
 /// After this long without a device, what may be the matter.
 const SLOW: Duration = Duration::from_secs(6);
@@ -17,6 +18,10 @@ struct Picker {
     dialog: adw::Dialog,
     list: gtk::ListBox,
     searching: gtk::Box,
+    /// What goes there, when there is a choice.
+    what: adw::ComboRow,
+    what_box: gtk::ListBox,
+    modes: RefCell<Vec<CastMode>>,
     devices: RefCell<Vec<CastDevice>>,
     /// The one picked here: once it is connected, the dialog is done.
     picked: RefCell<Option<String>>,
@@ -39,6 +44,16 @@ pub fn install() {
             (None, None) => {}
         }
     });
+}
+
+/// The menu's "Cast…", where this engine or page cannot.
+pub(crate) fn unavailable(view: &WebView) {
+    let alert = adw::AlertDialog::new(
+        Some("Cannot Cast from Here"),
+        Some("Casting needs an open page, and SplashOS’s build of the web engine."),
+    );
+    alert.add_response("ok", "OK");
+    alert.present(Some(view));
 }
 
 fn ask(view: &WebView, devices: Vec<CastDevice>) {
@@ -79,6 +94,15 @@ fn ask(view: &WebView, devices: Vec<CastDevice>) {
         .margin_start(18)
         .margin_end(18)
         .build();
+    let what = adw::ComboRow::builder().title("Show").build();
+    let what_box = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .margin_bottom(12)
+        .visible(false)
+        .build();
+    what_box.append(&what);
+    content.append(&what_box);
     content.append(&searching);
     content.append(&list);
     let scrolled = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&content).build();
@@ -97,9 +121,18 @@ fn ask(view: &WebView, devices: Vec<CastDevice>) {
         dialog,
         list,
         searching,
+        what,
+        what_box,
+        modes: RefCell::default(),
         devices: RefCell::default(),
         picked: RefCell::default(),
         done: Cell::new(false),
+    });
+    let weak = Rc::downgrade(&picker);
+    picker.what.connect_selected_notify(move |_| {
+        if let Some(picker) = weak.upgrade() {
+            picker.rows(&picker.devices.borrow());
+        }
     });
     let weak = Rc::downgrade(&picker);
     picker.dialog.connect_closed(move |_| {
@@ -136,6 +169,34 @@ impl Picker {
     }
 
     fn fill(self: &Rc<Self>, devices: &[CastDevice]) {
+        let modes: Vec<CastMode> = [CastMode::Page, CastMode::Tab, CastMode::Screen]
+            .into_iter()
+            .filter(|m| devices.iter().any(|d| d.modes.contains(m)))
+            .collect();
+        if *self.modes.borrow() != modes {
+            let now = self.mode();
+            let names: Vec<&str> = modes
+                .iter()
+                .map(|m| match m {
+                    CastMode::Page => "What the Page Offers",
+                    CastMode::Tab => "This Tab",
+                    CastMode::Screen => "The Whole Screen",
+                })
+                .collect();
+            let at = modes.iter().position(|m| *m == now).unwrap_or(0);
+            self.modes.replace(modes);
+            self.what.set_model(Some(&gtk::StringList::new(&names)));
+            self.what.set_selected(at as u32);
+        }
+        self.what_box.set_visible(self.modes.borrow().len() > 1);
+        self.rows(devices);
+    }
+
+    fn mode(&self) -> CastMode {
+        self.modes.borrow().get(self.what.selected() as usize).copied().unwrap_or(CastMode::Page)
+    }
+
+    fn rows(self: &Rc<Self>, devices: &[CastDevice]) {
         self.list.remove_all();
         self.list.set_visible(!devices.is_empty());
         self.searching.set_visible(devices.is_empty());
@@ -177,12 +238,13 @@ impl Picker {
             }
             CastState::Available => {
                 row.set_activatable(true);
+                row.set_sensitive(device.modes.contains(&self.mode()));
                 let (this, id) = (Rc::downgrade(self), device.id.clone());
                 row.connect_activated(move |_| {
                     let Some(this) = this.upgrade() else { return };
                     this.picked.replace(Some(id.clone()));
                     if let Some(view) = this.view.upgrade() {
-                        view.cast_to(&id);
+                        view.cast_to(&id, this.mode());
                     }
                 });
             }

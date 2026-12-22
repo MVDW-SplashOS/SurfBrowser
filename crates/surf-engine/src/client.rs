@@ -753,6 +753,31 @@ wrap_request_handler! {
             }
         }
 
+        /// Client certificates: the user picks one, or none.
+        fn on_select_client_certificate(
+            &self,
+            _browser: Option<&mut Browser>,
+            is_proxy: ::std::os::raw::c_int,
+            host: Option<&CefString>,
+            port: ::std::os::raw::c_int,
+            certificates: Option<&[Option<X509Certificate>]>,
+            callback: Option<&mut SelectClientCertificateCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(callback) = callback else { return 0 };
+            let list: Vec<X509Certificate> = certificates.unwrap_or_default().iter().flatten().cloned().collect();
+            let host = host.map(|h| h.to_string()).unwrap_or_default();
+            log::info!("{host} wants a client certificate: {} fit", list.len());
+            // one that tells who a Tor user is
+            let view = self.view.upgrade().filter(|v| !v.is_tor());
+            let request =
+                crate::prompts::ClientCertificateRequest::new(host, port, is_proxy != 0, list, callback.clone());
+            // without a page, or a certificate, dropping it goes on with none
+            if let Some(view) = view.filter(|_| !request.certificates.is_empty()) {
+                crate::prompts::send(Some(view), crate::prompts::PromptEvent::ClientCertificate(request));
+            }
+            1
+        }
+
         /// HTTP authentication. On the network thread: no view here.
         fn auth_credentials(
             &self,

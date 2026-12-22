@@ -23,11 +23,23 @@ pub enum CastState {
     Unavailable,
 }
 
+/// What goes to a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastMode {
+    /// What the page wants shown there: its video, its slides.
+    Page,
+    /// The whole tab as it looks here.
+    Tab,
+    Screen,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CastDevice {
     pub id: String,
     pub name: String,
     pub state: CastState,
+    /// What it can show.
+    pub modes: Vec<CastMode>,
     /// A speaker, or a group of them.
     pub audio: bool,
     /// What it shows now, for [`WebView::stop_casting`].
@@ -62,6 +74,19 @@ fn device(v: &Value) -> Option<CastDevice> {
             "disconnecting" => CastState::Disconnecting,
             _ => CastState::Unavailable,
         },
+        modes: match v["modes"].as_array() {
+            Some(modes) => modes
+                .iter()
+                .filter_map(|m| match m.as_str()? {
+                    "page" => Some(CastMode::Page),
+                    "tab" => Some(CastMode::Tab),
+                    "screen" => Some(CastMode::Screen),
+                    _ => None,
+                })
+                .collect(),
+            // (a CEF before 158.0.7.18)
+            None => vec![CastMode::Page],
+        },
         audio: v["audio"] == true,
         route: text("route"),
         playing: text("playing"),
@@ -94,9 +119,23 @@ impl WebView {
         }
     }
 
-    /// Shows what the page asked for on this device.
-    pub fn cast_to(&self, device: &str) {
-        self.cast("cast_start", "device", device);
+    /// Asks for a device for this tab or the screen, without the page having
+    /// asked; the handler hears of them. False when this CEF cannot.
+    pub fn open_cast(&self) -> bool {
+        !self.is_tor()
+            && self.browser_id().is_some_and(|id| post_host_message(&json!({"type": "cast_open", "browser": id})))
+    }
+
+    /// Shows `mode` on this device.
+    pub fn cast_to(&self, device: &str, mode: CastMode) {
+        let mode = match mode {
+            CastMode::Page => "page",
+            CastMode::Tab => "tab",
+            CastMode::Screen => "screen",
+        };
+        if let Some(id) = self.browser_id() {
+            post_host_message(&json!({"type": "cast_start", "browser": id, "device": device, "mode": mode}));
+        }
     }
 
     pub fn stop_casting(&self, route: &str) {
@@ -119,7 +158,9 @@ mod tests {
             "playing": ""}))
         .unwrap();
         assert_eq!((d.name.as_str(), d.state, d.route.as_deref()), ("TV", CastState::Connected, Some("r")));
-        assert_eq!((d.playing, d.issue), (None, None));
+        assert_eq!((d.playing, d.issue, d.modes), (None, None, vec![CastMode::Page]));
+        let d = device(&json!({"id": "1", "state": "available", "modes": ["tab", "screen", "?"]})).unwrap();
+        assert_eq!(d.modes, [CastMode::Tab, CastMode::Screen]);
         assert!(device(&json!({"name": "TV"})).is_none());
         for (name, state) in [
             ("available", CastState::Available),

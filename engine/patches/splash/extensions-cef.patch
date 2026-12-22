@@ -1,9 +1,11 @@
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -550,6 +550,9 @@
+@@ -550,6 +550,11 @@
      "libcef/browser/alloy/alloy_browser_host_impl.cc",
      "libcef/browser/alloy/alloy_browser_host_impl.h",
      "libcef/browser/alloy/alloy_tab_interface.cc",
++    "libcef/browser/alloy/splash_accessibility.cc",
++    "libcef/browser/alloy/splash_accessibility.h",
 +    "libcef/browser/alloy/splash_extension_functions.cc",
 +    "libcef/browser/alloy/splash_extension_host.cc",
 +    "libcef/browser/alloy/splash_extension_host.h",
@@ -643,6 +645,24 @@
    CefMediaAccessQuery query(browser, request, std::move(callback));
  
    if (CheckCommandLinePermission()) {
+--- a/libcef/browser/osr/browser_platform_delegate_osr.cc
++++ b/libcef/browser/osr/browser_platform_delegate_osr.cc
+@@ -10,6 +10,7 @@
+ #include "base/task/current_thread.h"
+ #include "cef/libcef/browser/browser_event_util.h"
+ #include "cef/libcef/browser/image_impl.h"
++#include "cef/libcef/browser/alloy/splash_accessibility.h"
+ #include "cef/libcef/browser/osr/osr_accessibility_util.h"
+ #include "cef/libcef/browser/osr/render_widget_host_view_osr.h"
+ #include "cef/libcef/browser/osr/touch_selection_controller_client_osr.h"
+@@ -672,6 +673,7 @@
+ 
+ void CefBrowserPlatformDelegateOsr::AccessibilityEventReceived(
+     const ui::AXUpdatesAndEvents& details) {
++  splash::AccessibilityChanged(browser_->GetIdentifier());
+   if (auto handler = browser_->client()->GetRenderHandler()) {
+     if (auto acc_handler = handler->GetAccessibilityHandler()) {
+       acc_handler->OnAccessibilityTreeChange(
 --- a/libcef/browser/osr/render_widget_host_view_osr.cc
 +++ b/libcef/browser/osr/render_widget_host_view_osr.cc
 @@ -15,10 +15,12 @@
@@ -658,7 +678,16 @@
  #include "cef/libcef/browser/osr/osr_util.h"
  #include "cef/libcef/browser/osr/synthetic_gesture_target_osr.h"
  #include "cef/libcef/browser/osr/touch_selection_controller_client_osr.h"
-@@ -56,6 +58,7 @@
+@@ -49,6 +51,8 @@
+ #include "content/public/common/content_switches.h"
+ #include "media/base/video_frame.h"
+ #include "media/capture/mojom/video_capture_buffer.mojom.h"
++#include "cef/libcef/browser/alloy/splash_accessibility.h"
++#include "ui/events/blink/did_overscroll_params.h"
+ #include "ui/base/ime/text_input_flags.h"
+ #include "ui/compositor/compositor.h"
+ #include "ui/events/blink/blink_event_util.h"
+@@ -56,6 +60,7 @@
  #include "ui/events/velocity_tracker/motion_event.h"
  #include "ui/gfx/geometry/dip_util.h"
  #include "ui/gfx/geometry/size_conversions.h"
@@ -666,7 +695,7 @@
  #include "ui/touch_selection/touch_selection_controller.h"
  
  namespace {
-@@ -126,6 +129,13 @@
+@@ -126,6 +131,13 @@
      return ids;
    }
  
@@ -680,7 +709,22 @@
    void InvalidateLocalSurfaceIdOnEviction() override {
      view_->InvalidateLocalSurfaceId();
    }
-@@ -1615,6 +1625,12 @@
+@@ -364,6 +376,14 @@
+   return gfx::NativeViewAccessible();
+ }
+ 
++gfx::NativeViewAccessible
++CefRenderWidgetHostViewOSR::AccessibilityGetNativeViewAccessible() {
++  return browser_impl_ && browser_impl_->GetBrowser()
++             ? splash::AccessibilityParent(
++                   browser_impl_->GetBrowser()->GetIdentifier())
++             : gfx::NativeViewAccessible();
++}
++
+ void CefRenderWidgetHostViewOSR::Focus() {
+   if (browser_impl_) {
+     // Let the client accept or cancel the request before focusing the widget.
+@@ -1615,6 +1635,12 @@
      state = text_input_manager->GetTextInputState();
    }
  
@@ -693,7 +737,7 @@
    if (state && !state->show_ime_if_needed) {
      return;
    }
-@@ -1635,6 +1651,42 @@
+@@ -1635,6 +1661,42 @@
    handler->OnVirtualKeyboardRequested(browser_impl_->GetBrowser(), mode);
  }
  
@@ -736,9 +780,39 @@
  void CefRenderWidgetHostViewOSR::ProcessAckedTouchEvent(
      const input::TouchEventWithLatencyInfo& touch,
      blink::mojom::InputEventResultState ack_result) {
+@@ -1653,6 +1715,21 @@
+   ForwardTouchpadZoomEventIfNecessary(event, ack_result);
+ }
+ 
++void CefRenderWidgetHostViewOSR::DidOverscroll(
++    const ui::DidOverscrollParams& params) {
++  // Sideways past the edge: going back or forward, unless the page keeps
++  // that to itself (overscroll-behavior-x).
++  if (!browser_impl_ || IsPopupWidget() ||
++      params.overscroll_behavior.x != cc::OverscrollBehavior::Type::kAuto ||
++      params.accumulated_overscroll.x() == 0 ||
++      std::abs(params.accumulated_overscroll.x()) <
++          std::abs(params.accumulated_overscroll.y())) {
++    return;
++  }
++  splash::Overscrolled(browser_impl_->GetBrowser()->GetIdentifier(),
++                       params.accumulated_overscroll.x());
++}
++
+ void CefRenderWidgetHostViewOSR::OnGestureEvent(
+     const ui::GestureEventData& gesture) {
+   if ((gesture.type() == ui::EventType::kGesturePinchBegin ||
 --- a/libcef/browser/osr/render_widget_host_view_osr.h
 +++ b/libcef/browser/osr/render_widget_host_view_osr.h
-@@ -243,6 +243,8 @@
+@@ -120,6 +120,7 @@
+   void SetBounds(const gfx::Rect& rect) override;
+   gfx::NativeView GetNativeView() override;
+   gfx::NativeViewAccessible GetNativeViewAccessible() override;
++  gfx::NativeViewAccessible AccessibilityGetNativeViewAccessible() override;
+   void Focus() override;
+   bool HasFocus() override;
+   uint32_t GetCaptureSequenceNumber() const;
+@@ -243,6 +244,8 @@
        bool character_bounds_changed) override;
    void OnTextSelectionChanged(content::TextInputManager* text_input_manager,
                                RenderWidgetHostViewBase* updated_view) override;
@@ -747,7 +821,15 @@
  
    // ui::GestureProviderClient implementation.
    void ProcessAckedTouchEvent(
-@@ -390,6 +392,11 @@
+@@ -252,6 +255,7 @@
+                        blink::mojom::InputEventResultSource ack_source,
+                        blink::mojom::InputEventResultState ack_result) override;
+   void OnGestureEvent(const ui::GestureEventData& gesture) override;
++  void DidOverscroll(const ui::DidOverscrollParams& params) override;
+ 
+   bool InstallTransparency();
+ 
+@@ -390,6 +394,11 @@
    // destroyed widget.
    base::WeakPtr<content::RenderWidgetHostImpl> selection_widget_;
    int selection_node_id_ = 0;
@@ -760,8 +842,225 @@
    gfx::Range selected_range_ = gfx::Range::InvalidRange();
  
 --- /dev/null
++++ b/libcef/browser/alloy/splash_accessibility.h
+@@ -0,0 +1,31 @@
++// SplashOS: pages for screen readers. A windowless page has no native window
++// for its accessibility tree to hang from; it hangs from an AtkPlug instead,
++// which Surf puts into its own window's tree (GtkAtSpiSocket).
++
++#ifndef CEF_LIBCEF_BROWSER_ALLOY_SPLASH_ACCESSIBILITY_H_
++#define CEF_LIBCEF_BROWSER_ALLOY_SPLASH_ACCESSIBILITY_H_
++#pragma once
++
++#include <string>
++
++#include "ui/gfx/native_ui_types.h"
++
++namespace splash {
++
++// Pages make accessibility trees from now on, or no longer.
++void SetAccessibility(bool on);
++
++// "bus name:object path" of the page's plug; empty while that is off.
++std::string AccessibilityPlugId(int browser_id);
++
++// What a page's tree hangs from.
++gfx::NativeViewAccessible AccessibilityParent(int browser_id);
++
++// A page's tree changed; its root may be another one.
++void AccessibilityChanged(int browser_id);
++
++void AccessibilityBrowserClosed(int browser_id);
++
++}  // namespace splash
++
++#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_ACCESSIBILITY_H_
+--- /dev/null
++++ b/libcef/browser/alloy/splash_accessibility.cc
+@@ -0,0 +1,180 @@
++#include "cef/libcef/browser/alloy/splash_accessibility.h"
++
++#include <atk/atk.h>
++
++#include <map>
++#include <memory>
++
++#include "base/environment.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#include "content/browser/web_contents/web_contents_impl.h"
++#include "content/public/browser/browser_accessibility_state.h"
++#include "content/public/browser/scoped_accessibility_mode.h"
++#include "ui/accessibility/ax_mode.h"
++#include "ui/accessibility/platform/atk_util_auralinux.h"
++#include "ui/accessibility/platform/browser_accessibility.h"
++#include "ui/accessibility/platform/browser_accessibility_manager.h"
++
++namespace splash {
++
++namespace {
++
++struct Plug {
++  // Both owned here.
++  AtkObject* object = nullptr;
++  // The page's root as last told.
++  AtkObject* root = nullptr;
++};
++
++std::map<int, Plug>& Plugs() {
++  static base::NoDestructor<std::map<int, Plug>> plugs;
++  return *plugs;
++}
++
++std::unique_ptr<content::ScopedAccessibilityMode>& Mode() {
++  static base::NoDestructor<std::unique_ptr<content::ScopedAccessibilityMode>>
++      mode;
++  return *mode;
++}
++
++AtkObject* RootOf(int browser_id) {
++  auto* contents = static_cast<content::WebContentsImpl*>(
++      ContentsOfBrowser(browser_id));
++  ui::BrowserAccessibilityManager* manager =
++      contents ? contents->GetRootBrowserAccessibilityManager() : nullptr;
++  ui::BrowserAccessibility* root =
++      manager ? manager->GetBrowserAccessibilityRoot() : nullptr;
++  return root ? root->GetNativeViewAccessible() : nullptr;
++}
++
++struct SplashPlug {
++  AtkPlug parent;
++  int browser_id;
++};
++
++struct SplashPlugClass {
++  AtkPlugClass parent_class;
++};
++
++G_DEFINE_TYPE(SplashPlug, splash_plug, ATK_TYPE_PLUG)
++
++int BrowserOf(AtkObject* plug) {
++  return reinterpret_cast<SplashPlug*>(plug)->browser_id;
++}
++
++gint PlugChildren(AtkObject* plug) {
++  return RootOf(BrowserOf(plug)) ? 1 : 0;
++}
++
++AtkObject* PlugChild(AtkObject* plug, gint index) {
++  AtkObject* root = index == 0 ? RootOf(BrowserOf(plug)) : nullptr;
++  return root ? ATK_OBJECT(g_object_ref(root)) : nullptr;
++}
++
++// AtkPlug has none (null) without a child of ATK's kind.
++AtkStateSet* PlugStates(AtkObject*) {
++  AtkStateSet* states = atk_state_set_new();
++  for (AtkStateType state : {ATK_STATE_ENABLED, ATK_STATE_SENSITIVE,
++                             ATK_STATE_VISIBLE, ATK_STATE_SHOWING}) {
++    atk_state_set_add_state(states, state);
++  }
++  return states;
++}
++
++void splash_plug_init(SplashPlug*) {}
++
++void splash_plug_class_init(SplashPlugClass* klass) {
++  AtkObjectClass* object = ATK_OBJECT_CLASS(klass);
++  object->get_n_children = PlugChildren;
++  object->ref_child = PlugChild;
++  object->ref_state_set = PlugStates;
++}
++
++void TellRoot(int browser_id) {
++  auto it = Plugs().find(browser_id);
++  if (it == Plugs().end()) {
++    return;
++  }
++  Plug& plug = it->second;
++  AtkObject* root = RootOf(browser_id);
++  if (root == plug.root) {
++    return;
++  }
++  AtkObject* old = plug.root;
++  plug.root = root ? ATK_OBJECT(g_object_ref(root)) : nullptr;
++  // (kept while `old` is told about)
++  AtkObject* object = ATK_OBJECT(g_object_ref(plug.object));
++  if (old) {
++    g_signal_emit_by_name(object, "children-changed::remove", 0, old);
++    g_object_unref(old);
++  }
++  if (root) {
++    g_signal_emit_by_name(object, "children-changed::add", 0, root);
++  }
++  g_object_unref(object);
++}
++
++}  // namespace
++
++void SetAccessibility(bool on) {
++  if (!on) {
++    Mode().reset();
++    return;
++  }
++  if (Mode()) {
++    return;
++  }
++  // Surf has seen that it is wanted: no second look.
++  base::Environment::Create()->SetVar("ACCESSIBILITY_ENABLED", "1");
++  ui::AtkUtilAuraLinux::GetInstance()->InitializeAsync();
++  Mode() = content::BrowserAccessibilityState::GetInstance()
++               ->CreateScopedModeForProcess(ui::kAXModeComplete);
++}
++
++std::string AccessibilityPlugId(int browser_id) {
++  if (!Mode() || !ContentsOfBrowser(browser_id)) {
++    return std::string();
++  }
++  Plug& plug = Plugs()[browser_id];
++  if (!plug.object) {
++    // (its class only after the bridge has put its hooks into AtkPlug's)
++    plug.object = ATK_OBJECT(g_object_new(splash_plug_get_type(), nullptr));
++    reinterpret_cast<SplashPlug*>(plug.object)->browser_id = browser_id;
++    atk_object_set_role(plug.object, ATK_ROLE_PANEL);
++  }
++  char* id = atk_plug_get_id(ATK_PLUG(plug.object));
++  const std::string result = id ? id : "";
++  g_free(id);
++  TellRoot(browser_id);
++  return result;
++}
++
++gfx::NativeViewAccessible AccessibilityParent(int browser_id) {
++  auto it = Plugs().find(browser_id);
++  return it == Plugs().end() ? nullptr : it->second.object;
++}
++
++void AccessibilityChanged(int browser_id) {
++  if (Plugs().contains(browser_id)) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&TellRoot, browser_id));
++  }
++}
++
++void AccessibilityBrowserClosed(int browser_id) {
++  auto it = Plugs().find(browser_id);
++  if (it == Plugs().end()) {
++    return;
++  }
++  const Plug plug = it->second;
++  Plugs().erase(it);
++  if (plug.root) {
++    g_object_unref(plug.root);
++  }
++  g_object_unref(plug.object);
++}
++
++}  // namespace splash
+--- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,186 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -782,6 +1081,8 @@
 +#include <string>
 +#include <vector>
 +
++#include "device/fido/discoverable_credential_metadata.h"
++#include "url/origin.h"
 +#include "base/files/file_path.h"
 +#include "base/functional/callback.h"
 +#include "base/values.h"
@@ -862,6 +1163,17 @@
 +    content::WebContents* contents,
 +    AuthenticatorRequestDialogModel* model);
 +
++// A page asks for a passkey in its sign-in field (conditional mediation):
++// Surf lists `credentials`, and "another device", under the field.
++void PasskeysOffered(
++    content::WebContents* contents,
++    const url::Origin& origin,
++    const std::vector<device::DiscoverableCredentialMetadata>& credentials);
++void PasskeyOfferEnded(content::WebContents* contents);
++
++// A page was scrolled sideways past its edge, `x` pixels so far.
++void Overscrolled(int browser_id, float x);
++
 +// The page wants to show something on a TV (`context`, null: its default).
 +// Surf gets the devices ("cast_devices", again when they change) until it
 +// answers "cast_close". False: not one of Surf's pages, `context` is kept.
@@ -937,10 +1249,11 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,2351 @@
+@@ -0,0 +1,2594 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#include "cef/libcef/browser/alloy/splash_accessibility.h"
 +
 +#include <algorithm>
 +#include <cstdlib>
@@ -1011,7 +1324,16 @@
 +#include "url/origin.h"
 +#include "extensions/browser/permissions/active_tab_permission_granter.h"
 +#include "extensions/common/api/extension_action/action_info.h"
++#include "base/auto_reset.h"
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
 +#include "ui/base/accelerators/command.h"
++#include "ui/base/clipboard/clipboard_data.h"
++#include "ui/base/clipboard/clipboard_monitor.h"
++#include "ui/base/clipboard/clipboard_non_backed.h"
++#include "ui/base/clipboard/clipboard_observer.h"
++#include "ui/base/clipboard/clipboard_util.h"
++#include "ui/base/clipboard/file_info.h"
 +#include "ui/gfx/codec/png_codec.h"
 +#include "ui/gfx/image/image_skia.h"
 +#include "ui/gfx/image/image_skia_rep.h"
@@ -1041,7 +1363,11 @@
 +#include "third_party/skia/include/core/SkColor.h"
 +#include "ui/gfx/image/image.h"
 +#include "chrome/browser/ui/webauthn/authenticator_request_dialog_view_controller.h"
++#include "chrome/browser/media/router/media_router_feature.h"
++#include "chrome/browser/webauthn/authenticator_request_dialog_controller.h"
 +#include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
++#include "chrome/browser/webauthn/authenticator_request_scheduler.h"
++#include "chrome/browser/webauthn/chrome_authenticator_request_delegate.h"
 +#include "device/fido/pin.h"
 +
 +namespace splash {
@@ -1933,6 +2259,18 @@
 +                 sink.icon_type == media_router::SinkIconType::CAST_AUDIO ||
 +                     sink.icon_type ==
 +                         media_router::SinkIconType::CAST_AUDIO_GROUP);
++      base::ListValue modes;
++      if (sink.cast_modes.contains(media_router::MediaCastMode::PRESENTATION)) {
++        modes.Append("page");
++      }
++      if (sink.cast_modes.contains(media_router::MediaCastMode::TAB_MIRROR)) {
++        modes.Append("tab");
++      }
++      if (sink.cast_modes.contains(
++              media_router::MediaCastMode::DESKTOP_MIRROR)) {
++        modes.Append("screen");
++      }
++      device.Set("modes", std::move(modes));
 +      if (sink.route) {
 +        device.Set("route", sink.route->media_route_id());
 +        device.Set("playing", sink.route->description());
@@ -2012,7 +2350,169 @@
 +    picker->ui()->StopCasting(target);
 +    return true;
 +  }
-+  picker->ui()->StartCasting(target, media_router::MediaCastMode::PRESENTATION);
++  // "mode": what goes there, "tab" and "screen" as one of the modes the
++  // device was listed with
++  const std::string* mode = m.FindString("mode");
++  picker->ui()->StartCasting(
++      target, mode && *mode == "tab" ? media_router::MediaCastMode::TAB_MIRROR
++              : mode && *mode == "screen"
++                  ? media_router::MediaCastMode::DESKTOP_MIRROR
++                  : media_router::MediaCastMode::PRESENTATION);
++  return true;
++}
++
++// Chromium's clipboard (in memory only, with the switch surf-clipboard) and
++// the desktop's: what pages copy goes to Surf as {"type":"clipboard","text",
++// "html","png"}, what other apps copy comes back as {"type":"clipboard_set",
++// ...}. The PNG in base64.
++class ClipboardBridge : public ui::ClipboardObserver {
++ public:
++  static bool Enabled() {
++    return base::CommandLine::ForCurrentProcess()->HasSwitch("surf-clipboard");
++  }
++
++  static ClipboardBridge& Get() {
++    static base::NoDestructor<ClipboardBridge> bridge;
++    return *bridge;
++  }
++
++  void Start() {
++    if (Enabled() && !started_) {
++      started_ = true;
++      ui::ClipboardMonitor::GetInstance()->AddObserver(this);
++    }
++  }
++
++  bool Set(const base::DictValue& m) {
++    if (!Enabled()) {
++      return false;
++    }
++    auto data = std::make_unique<ui::ClipboardData>();
++    if (const std::string* text = m.FindString("text")) {
++      data->set_text(*text);
++    }
++    if (const std::string* html = m.FindString("html")) {
++      data->set_markup_data(*html);
++    }
++    if (const std::string* png = m.FindString("png")) {
++      if (std::optional<std::vector<uint8_t>> bytes = base::Base64Decode(*png)) {
++        data->SetPngData(std::move(*bytes));
++      }
++    }
++    if (const base::ListValue* files = m.FindList("files")) {
++      std::vector<ui::FileInfo> infos;
++      for (const base::Value& file : *files) {
++        if (file.is_string()) {
++          const base::FilePath path =
++              base::FilePath::FromUTF8Unsafe(file.GetString());
++          infos.emplace_back(path, path.BaseName());
++        }
++      }
++      data->set_filenames(std::move(infos));
++    }
++    // (not back to the desktop)
++    base::AutoReset<bool> from_desktop(&from_desktop_, true);
++    ui::ClipboardNonBacked::GetForCurrentThread()->WriteClipboardData(
++        std::move(data));
++    return true;
++  }
++
++  // ui::ClipboardObserver:
++  void OnClipboardDataChanged() override {
++    if (from_desktop_) {
++      return;
++    }
++    // Once the page's whole write is in.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&ClipboardBridge::Tell,
++                                  base::Unretained(this)));
++  }
++
++ private:
++  friend class base::NoDestructor<ClipboardBridge>;
++  ClipboardBridge() = default;
++  ~ClipboardBridge() override = default;
++
++  void Tell() {
++    const ui::ClipboardData* data =
++        ui::ClipboardNonBacked::GetForCurrentThread()->GetClipboardData(
++            nullptr);
++    if (!data || data->sequence_number_token() == told_) {
++      return;
++    }
++    told_ = data->sequence_number_token();
++    base::DictValue message;
++    message.Set("type", "clipboard");
++    using Format = ui::ClipboardInternalFormat;
++    const auto has = [data](Format format) {
++      return (data->format() & static_cast<int>(format)) != 0;
++    };
++    if (has(Format::kText) && base::IsStringUTF8(data->text())) {
++      message.Set("text", data->text());
++    } else if (has(Format::kBookmark) &&
++               base::IsStringUTF8(data->bookmark_url())) {
++      message.Set("text", data->bookmark_url());
++    }
++    if (has(Format::kHtml) && base::IsStringUTF8(data->markup_data())) {
++      message.Set("html", data->markup_data());
++    }
++    if (data->maybe_png()) {
++      message.Set("png", base::Base64Encode(*data->maybe_png()));
++    } else if (std::optional<SkBitmap> bitmap =
++                   data->GetBitmapIfPngNotEncoded()) {
++      message.Set("png", base::Base64Encode(
++                             ui::clipboard_util::EncodeBitmapToPng(*bitmap)));
++    }
++    Send(message);
++  }
++
++  bool started_ = false;
++  bool from_desktop_ = false;
++  ui::ClipboardSequenceNumberToken told_;
++};
++
++// {"type":"cast_open","browser"}: the devices for this page, its tab or the
++// screen, asked from Surf's menu.
++bool OpenCast(const base::DictValue& m) {
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  if (!contents || !media_router::MediaRouterEnabled(
++                       contents->GetBrowserContext())) {
++    return false;
++  }
++  contents->RemoveUserData(CastPicker::UserDataKey());
++  CastPicker::CreateForWebContents(contents);
++  CastPicker::FromWebContents(contents)->Start(
++      media_router::MediaRouterUI::CreateWithDefaultMediaSourceAndMirroring(
++          contents));
++  return true;
++}
++
++// {"type":"passkey_use","browser","id"}: the passkey picked under the field;
++// without an id, one on another device (then Surf's dialog follows).
++bool UsePasskey(const base::DictValue& m) {
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  ChromeAuthenticatorRequestDelegate* request =
++      contents ? AuthenticatorRequestScheduler::GetRequestDelegate(contents)
++               : nullptr;
++  if (!request || !request->dialog_model() ||
++      request->dialog_model()->step() !=
++          AuthenticatorRequestDialogModel::Step::kPasskeyAutofill) {
++    return false;
++  }
++  const std::string* encoded = m.FindString("id");
++  if (!encoded) {
++    request->dialog_controller()->TransitionToModalWebAuthnRequest();
++    return true;
++  }
++  std::optional<std::vector<uint8_t>> id = base::Base64Decode(*encoded);
++  if (!id || !std::ranges::any_of(
++                 request->dialog_model()->creds,
++                 [&id](const auto& cred) { return cred.cred_id == *id; })) {
++    return false;
++  }
++  request->dialog_controller()->OnAccountPreselected(*id);
 +  return true;
 +}
 +
@@ -3038,6 +3538,47 @@
 +  Send(message);
 +}
 +
++void PasskeysOffered(
++    content::WebContents* contents,
++    const url::Origin& origin,
++    const std::vector<device::DiscoverableCredentialMetadata>& credentials) {
++  const int browser_id = BrowserIdOf(contents);
++  if (!browser_id) {
++    return;
++  }
++  base::DictValue message;
++  message.Set("type", "passkey_offer");
++  message.Set("browser", browser_id);
++  message.Set("origin", origin.Serialize());
++  base::ListValue passkeys;
++  for (const auto& credential : credentials) {
++    base::DictValue value;
++    value.Set("id", base::Base64Encode(credential.cred_id));
++    value.Set("name", credential.user.name.value_or(""));
++    value.Set("display_name", credential.user.display_name.value_or(""));
++    passkeys.Append(std::move(value));
++  }
++  message.Set("passkeys", std::move(passkeys));
++  Send(message);
++}
++
++void PasskeyOfferEnded(content::WebContents* contents) {
++  if (const int browser_id = BrowserIdOf(contents)) {
++    base::DictValue message;
++    message.Set("type", "passkey_offer_gone");
++    message.Set("browser", browser_id);
++    Send(message);
++  }
++}
++
++void Overscrolled(int browser_id, float x) {
++  base::DictValue message;
++  message.Set("type", "overscroll");
++  message.Set("browser", browser_id);
++  message.Set("x", x);
++  Send(message);
++}
++
 +bool PickCastDevice(
 +    content::WebContents* contents,
 +    std::unique_ptr<media_router::StartPresentationContext>& context) {
@@ -3165,6 +3706,7 @@
 +  if (CEF_CURRENTLY_ON_UIT()) {
 +    splash::g_handler = handler;
 +    splash::RegisterFunctions();
++    splash::ClipboardBridge::Get().Start();
 +  }
 +}
 +
@@ -3207,6 +3749,16 @@
 +  } else if (*type == "cast_start" || *type == "cast_stop" ||
 +             *type == "cast_close") {
 +    return splash::Cast(*type, *m);
++  } else if (*type == "accessibility") {
++    splash::SetAccessibility(m->FindBool("on").value_or(false));
++  } else if (*type == "accessibility_gone") {
++    splash::AccessibilityBrowserClosed(m->FindInt("browser").value_or(0));
++  } else if (*type == "clipboard_set") {
++    return splash::ClipboardBridge::Get().Set(*m);
++  } else if (*type == "cast_open") {
++    return splash::OpenCast(*m);
++  } else if (*type == "passkey_use") {
++    return splash::UsePasskey(*m);
 +  } else if (*type == "webauthn_action") {
 +    return splash::WebAuthnAction(*m);
 +  } else if (*type == "discard") {
@@ -3265,6 +3817,9 @@
 +    result = splash::ExtensionOptions(*m);
 +  } else if (type == "omnibox_default") {
 +    result = splash::OmniboxDefault(*m);
++  } else if (type == "accessibility_plug") {
++    result.Set("plug", splash::AccessibilityPlugId(
++                           m->FindInt("browser").value_or(0)));
 +  } else if (type == "processes") {
 +    result = splash::Processes();
 +  } else if (type == "extension_runtime") {

@@ -362,6 +362,10 @@ impl BrowserWindow {
         if !private && crate::profiles::current().is_none() {
             more.append(Some("Install as App…"), Some("win.install-app"));
         }
+        // (TVs and speakers tell who a Tor user is)
+        if session != Session::Tor {
+            more.append(Some("Cast…"), Some("win.cast"));
+        }
         more.append(Some("Task Manager"), Some("win.task-manager"));
         more.append(Some("Developer Tools"), Some("win.devtools"));
         page.append_submenu(Some("More Tools"), &more);
@@ -1218,6 +1222,20 @@ impl Inner {
                 }
             });
         }
+        ui::action(
+            app,
+            w,
+            "win",
+            "cast",
+            &[],
+            with(|s| {
+                if let Some(v) = s.current()
+                    && !v.open_cast()
+                {
+                    crate::cast::unavailable(&v);
+                }
+            }),
+        );
         ui::action(
             app,
             w,
@@ -2619,6 +2637,7 @@ impl Inner {
             }
         });
         let wrapped = crate::error_page::wrap(&view, search);
+        crate::swipe::attach(&wrapped, &view);
         // DevTools docks beside the page (devtools::show)
         let dock = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)

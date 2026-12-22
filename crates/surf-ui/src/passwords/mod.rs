@@ -1,6 +1,7 @@
 //! Saved passwords: in a sign-in field, a list of the site's accounts to
 //! pick from; after signing in with a new one, a question whether to save
-//! it; and the Passwords window to see, copy, change and delete them.
+//! it; and the Passwords window to see, copy, change and delete them. The
+//! list also has the passkeys the page would take instead.
 //!
 //! Passwords go to a page only when the user picks an account there, and
 //! only on the site they were saved for, or (https only) another address
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use surf_engine::{LoginEvent, WebView};
+use surf_engine::{LoginEvent, PasskeyOffer, WebView};
 
 use crate::db;
 use crate::prefs::Prefs;
@@ -50,7 +51,13 @@ struct State {
     /// Counts the fields entered: an answer for an earlier one is late.
     field: Cell<u32>,
     listeners: RefCell<Vec<std::rc::Weak<dyn Fn()>>>,
+    /// Pages that take a passkey in their sign-in field.
+    passkeys: RefCell<Vec<(glib::WeakRef<WebView>, PasskeyOffer)>>,
+    /// The sign-in field the user is in.
+    at: RefCell<Option<(glib::WeakRef<WebView>, String, Place)>>,
 }
+
+type Place = Option<(i32, i32, i32, i32)>;
 
 thread_local! {
     static STATE: Rc<State> = Rc::default();
@@ -66,6 +73,25 @@ pub fn install() {
         let view = view.clone();
         glib::idle_add_local_once(move || on_event(&view, event));
     });
+    surf_engine::set_passkey_offer_handler(|view, offer| {
+        let s = state();
+        s.passkeys.borrow_mut().retain(|(v, _)| v.upgrade().is_some_and(|v| &v != view));
+        if let Some(offer) = offer {
+            s.passkeys.borrow_mut().push((view.downgrade(), offer));
+            // already in the field: the list gets them now
+            let at = s.at.borrow().clone();
+            if let Some((_, origin, at)) = at.filter(|(v, ..)| v.upgrade().as_ref() == Some(view)) {
+                on_event(view, LoginEvent::Field { origin, at });
+            }
+        }
+    });
+}
+
+/// What `view`'s page takes for a passkey, if its sign-in form is `origin`'s.
+fn offered(view: &WebView, origin: &str) -> Option<PasskeyOffer> {
+    let s = state();
+    let offers = s.passkeys.borrow();
+    offers.iter().find(|(v, o)| v.upgrade().as_ref() == Some(view) && o.origin == origin).map(|(_, o)| o.clone())
 }
 
 // ---- sites -----------------------------------------------------------------
@@ -183,8 +209,17 @@ pub(crate) fn import(mut logins: Vec<Login>, replace: bool, done: impl FnOnce(Re
 
 fn on_event(view: &WebView, event: LoginEvent) {
     let s = state();
+    if let LoginEvent::Field { origin, at } = &event {
+        s.at.replace(Some((view.downgrade(), origin.clone(), *at)));
+    } else if event == LoginEvent::Left {
+        s.at.replace(None);
+    }
     if !enabled() {
-        return hide_list();
+        // (passkeys are not Surf's to keep)
+        return match event {
+            LoginEvent::Field { origin, at } => show_list(view, &[], &origin, at),
+            _ => hide_list(),
+        };
     }
     match event {
         LoginEvent::Field { origin, at } => {
@@ -192,9 +227,9 @@ fn on_event(view: &WebView, event: LoginEvent) {
             s.field.set(field);
             let view = view.downgrade();
             with_loaded(false, move |loaded| {
-                let (Some(view), Ok(loaded)) = (view.upgrade(), loaded) else { return };
+                let Some(view) = view.upgrade() else { return };
                 if state().field.get() == field && view.is_mapped() {
-                    show_list(&view, &loaded.entries, &origin, at);
+                    show_list(&view, loaded.as_ref().map_or(&[], |l| l.entries.as_slice()), &origin, at);
                 }
             });
         }
@@ -315,8 +350,37 @@ fn name_of(username: &str) -> &str {
     if username.is_empty() { "No user name" } else { username }
 }
 
-fn show_list(view: &WebView, entries: &[Entry], origin: &str, at: Option<(i32, i32, i32, i32)>) {
-    let rows = matching(entries, origin).into_iter().map(|entry| {
+/// The passkeys a page takes, and "from another device".
+fn passkey_choices(view: &WebView, origin: &str) -> Vec<Choice> {
+    let Some(offer) = offered(view, origin) else { return Vec::new() };
+    let choice = |title: String, subtitle: Option<&str>, id: Option<String>| {
+        let view = view.downgrade();
+        Choice {
+            icon: "channel-secure-symbolic",
+            title,
+            subtitle: subtitle.map(str::to_string),
+            chosen: Box::new(move || {
+                if let Some(view) = view.upgrade() {
+                    view.use_passkey(id.as_deref());
+                }
+            }),
+        }
+    };
+    let mut rows: Vec<Choice> = offer
+        .passkeys
+        .into_iter()
+        .map(|p| {
+            let name = if p.name.is_empty() { &p.display_name } else { &p.name };
+            choice(name_of(name).to_string(), Some("Passkey"), Some(p.id.clone()))
+        })
+        .collect();
+    let title = if rows.is_empty() { "Use a Passkey…" } else { "Use Another Passkey…" };
+    rows.push(choice(title.into(), Some("From a phone, tablet or security key"), None));
+    rows
+}
+
+fn show_list(view: &WebView, entries: &[Entry], origin: &str, at: Place) {
+    let passwords = matching(entries, origin).into_iter().map(|entry| {
         let other = (entry.origin != origin).then(|| format!("saved for {}", host(&entry.origin)));
         let (view, entry, origin) = (view.downgrade(), entry.clone(), origin.to_string());
         Choice {
@@ -339,8 +403,10 @@ fn show_list(view: &WebView, entries: &[Entry], origin: &str, at: Option<(i32, i
             }),
         }
     });
+    let mut rows: Vec<Choice> = passwords.collect();
+    rows.extend(passkey_choices(view, origin));
     // (the window's action: its passwords dialog opens sites in it)
-    show_choices(view, at, rows.collect(), "Manage Passwords…", |view| {
+    show_choices(view, at, rows, "Manage Passwords…", |view| {
         let _ = WidgetExt::activate_action(view, "win.passwords", None);
     });
 }

@@ -154,6 +154,7 @@ fn main() -> ExitCode {
     surf_ui::translate::install();
     surf_ui::cast::install();
     surf_ui::webauthn::install();
+    surf_ui::swipe::install();
     surf_ui::devices::install();
     surf_ui::profiles_ui::install(&app);
     // chrome://flags' Relaunch
@@ -173,6 +174,7 @@ fn main() -> ExitCode {
     surf_engine::set_content_blocking(prefs.block_ads());
     surf_engine::set_https_first(prefs.https_first());
     surf_engine::set_safe_browsing(prefs.safe_browsing());
+    surf_engine::set_secure_dns(&prefs.secure_dns());
     surf_engine::set_spelling(prefs.spelling());
     let (zoom, font_size) = prefs.page_look();
     surf_engine::set_page_look(zoom, font_size);
@@ -187,6 +189,7 @@ fn main() -> ExitCode {
     prefs.connect_changed(|prefs| {
         surf_engine::set_https_first(prefs.https_first());
         surf_engine::set_safe_browsing(prefs.safe_browsing());
+        surf_engine::set_secure_dns(&prefs.secure_dns());
         surf_engine::set_spelling(prefs.spelling());
         let (zoom, font_size) = prefs.page_look();
         surf_engine::set_page_look(zoom, font_size);

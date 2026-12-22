@@ -255,6 +255,30 @@
           "default": true
         },
         {
+          "key": "secure-dns",
+          "type": "choice",
+          "title": "Secure DNS",
+          "subtitle": "Look up sites’ addresses encrypted, so that the network does not see them. Automatic does so when the system’s DNS server can; with another server only that one is asked",
+          "default": "automatic",
+          "choices": [
+            { "value": "automatic", "title": "Automatic" },
+            { "value": "off", "title": "Off" },
+            { "value": "quad9", "title": "Quad9" },
+            { "value": "mullvad", "title": "Mullvad" },
+            { "value": "cloudflare", "title": "Cloudflare" },
+            { "value": "custom", "title": "Another Server" }
+          ]
+        },
+        {
+          "key": "secure-dns-server",
+          "type": "text",
+          "title": "Server Address (https://…)",
+          "default": "",
+          "enabled_when": {
+            "secure-dns": "custom"
+          }
+        },
+        {
           "key": "safe-browsing",
           "type": "switch",
           "title": "Warn About Dangerous Sites",

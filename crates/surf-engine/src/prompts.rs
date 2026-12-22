@@ -315,6 +315,69 @@ pub(crate) fn sign_in_wanted(
     });
 }
 
+/// A certificate the user can show a site: who they are, from the system's
+/// NSS database (`~/.pki/nssdb`) or a smart card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientCertificate {
+    pub name: String,
+    pub issuer: String,
+    /// Its serial number, in hexadecimal: two of one name differ in it.
+    pub serial: String,
+}
+
+/// A server wants to know who the user is by certificate: answer it once,
+/// or, dropped, it gets none.
+pub struct ClientCertificateRequest {
+    /// `example.com`, with the port when it is not the usual one.
+    pub host: String,
+    pub proxy: bool,
+    pub certificates: Vec<ClientCertificate>,
+    raw: Vec<X509Certificate>,
+    callback: Option<SelectClientCertificateCallback>,
+}
+
+impl ClientCertificateRequest {
+    pub(crate) fn new(
+        host: String,
+        port: i32,
+        proxy: bool,
+        raw: Vec<X509Certificate>,
+        callback: SelectClientCertificateCallback,
+    ) -> Self {
+        let name = |p: Option<X509CertPrincipal>| {
+            let Some(p) = p else { return String::new() };
+            let common = CefString::from(&p.common_name()).to_string();
+            if common.is_empty() { CefString::from(&p.display_name()).to_string() } else { common }
+        };
+        let certificates = raw
+            .iter()
+            .map(|c| ClientCertificate {
+                name: name(c.subject()),
+                issuer: name(c.issuer()),
+                serial: crate::security::hex(&crate::security::bytes(c.serial_number())),
+            })
+            .collect();
+        let host = if port == 443 { host } else { format!("{host}:{port}") };
+        Self { host, proxy, certificates, raw, callback: Some(callback) }
+    }
+
+    /// Shows the site the certificate at `index`. Chromium does so again
+    /// until the browser closes.
+    pub fn answer(mut self, index: usize) {
+        if let Some(c) = self.callback.take() {
+            c.select(self.raw.get_mut(index));
+        }
+    }
+}
+
+impl Drop for ClientCertificateRequest {
+    fn drop(&mut self) {
+        if let Some(c) = self.callback.take() {
+            c.select(None);
+        }
+    }
+}
+
 /// A page that does not answer: wait for it, or stop it (it then counts as
 /// crashed).
 pub struct HungPage(UnresponsiveProcessCallback);
@@ -337,6 +400,8 @@ pub enum PromptEvent {
     JsDialog(JsDialog),
     /// HTTP authentication.
     SignIn(SignInRequest),
+    /// A server wants a client certificate.
+    ClientCertificate(ClientCertificateRequest),
     Hung(HungPage),
     /// The page that hung answers again.
     Responsive,

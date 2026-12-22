@@ -184,6 +184,28 @@ class HardwareTest(SurfTest):
         surf.gone("The TV")
 
     @own_cef
+    def test_casting_the_tab(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.do("win.cast")
+        surf.find("Looking for devices…")
+        surf.keys("Esc")
+        surf.gone("Looking for devices…")
+        tv = {"id": "tv", "name": "The TV", "state": "available", "audio": False, "modes": ["tab", "screen"]}
+        speaker = dict(tv, id="sp", name="Speaker", audio=True, modes=["tab"])
+        self.tell(type="cast_devices", devices=[tv, speaker])
+        surf.find("This Tab")
+        self.assertTrue(surf.find("Speaker", "list item").enabled)
+        surf.point(surf.find("Show"))
+        time.sleep(0.5)
+        surf.keys("Down")
+        surf.keys("Enter")
+        surf.find("The Whole Screen")
+        until("no screen for the speaker", lambda: not surf.find("Speaker", "list item").enabled)
+        surf.keys("Esc")
+        surf.gone("The TV")
+
+    @own_cef
     def test_an_extension_that_records(self):
         surf = self.surf
         self.surf.app_do("test-message", GLib.Variant("s", json.dumps(

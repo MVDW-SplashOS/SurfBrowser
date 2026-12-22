@@ -21,6 +21,8 @@ type Listener = Rc<dyn Fn(&str, &Value)>;
 thread_local! {
     /// Message ids of all sessions (above the ones downloads use).
     static NEXT_ID: Cell<i32> = const { Cell::new(0x10_0000) };
+    /// Chromium's own DevTools windows.
+    static WINDOWS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Inner {
@@ -169,6 +171,52 @@ impl WebView {
     pub fn show_chromium_devtools(&self) {
         let Some(host) = self.host() else { return };
         let info = WindowInfo { runtime_style: RuntimeStyle::CHROME, ..Default::default() };
-        host.show_dev_tools(Some(&info), None, Some(&BrowserSettings::default()), None);
+        let mut client = WindowClient::new(WindowLife::new());
+        host.show_dev_tools(Some(&info), Some(&mut client), Some(&BrowserSettings::default()), None);
+    }
+}
+
+wrap_client! {
+    struct WindowClient {
+        life: LifeSpanHandler,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life.clone()) }
+    }
+}
+
+wrap_life_span_handler! {
+    struct WindowLife {}
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                WINDOWS.with_borrow_mut(|w| w.push(browser.clone()));
+            }
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                let id = browser.identifier();
+                WINDOWS.with_borrow_mut(|w| w.retain(|b| b.identifier() != id));
+            }
+        }
+    }
+}
+
+/// Before CEF shuts down: Chromium's DevTools windows still open close (CEF
+/// crashes with a browser left).
+pub(crate) fn shutdown() {
+    let open = WINDOWS.with_borrow(Clone::clone);
+    for host in open.iter().filter_map(|b| b.host()) {
+        host.close_browser(1);
+    }
+    drop(open);
+    let context = gtk::glib::MainContext::default();
+    let start = std::time::Instant::now();
+    while WINDOWS.with_borrow(|w| !w.is_empty()) && start.elapsed() < std::time::Duration::from_secs(5) {
+        context.iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }

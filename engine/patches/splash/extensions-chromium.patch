@@ -1276,6 +1276,44 @@
    DCHECK(!tab_object.discarded ||
           tab_object.status == api::tabs::TabStatus::kUnloaded);
    tab_object.auto_discardable =
+--- a/chrome/browser/media/webrtc/desktop_media_picker_controller.cc
++++ b/chrome/browser/media/webrtc/desktop_media_picker_controller.cc
+@@ -14,6 +14,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/types/expected.h"
+ #include "build/build_config.h"
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
+ #include "chrome/browser/media/webrtc/capture_policy_utils.h"
+ #include "chrome/browser/media/webrtc/desktop_media_picker.h"
+ #include "chrome/browser/media/webrtc/desktop_media_picker_factory_impl.h"
+@@ -29,6 +30,7 @@
+ #include "media/audio/audio_features.h"
+ #include "media/base/media_switches.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
++#include "third_party/webrtc/modules/desktop_capture/desktop_capture_types.h"
+ #include "ui/base/l10n/l10n_util.h"
+ 
+ using ::content::DesktopMediaID;
+@@ -62,6 +64,19 @@
+ 
+   Observe(params.web_contents);
+ 
++  // SplashOS: casting the screen from Surf. There is no window for Chrome's
++  // picker; the desktop's own (the portal's) asks which screen.
++  if (params.request_source == Params::RequestSource::kCast &&
++      splash::BrowserIdOf(params.web_contents)) {
++    DesktopMediaID screen(DesktopMediaID::TYPE_SCREEN,
++                          webrtc::kFullDesktopScreenId);
++    screen.audio_share =
++        params.request_audio &&
++        IsSystemAudioCaptureSupported(params.request_source);
++    OnPickerDialogResults({}, screen);
++    return;
++  }
++
+ #if BUILDFLAG(IS_ANDROID)
+   // Android does not use DesktopMediaList. See
+   // DesktopMediaPickerFactoryImpl::CreateMediaList.
 --- a/chrome/browser/notifications/notification_platform_bridge_linux.cc
 +++ b/chrome/browser/notifications/notification_platform_bridge_linux.cc
 @@ -861,7 +861,10 @@
@@ -1473,6 +1511,58 @@
 +  }
    chrome::AttemptRestart();
  }
+ 
+--- a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
++++ b/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
+ #include "chrome/browser/webauthn/authenticator_request_dialog_controller.h"
+ 
+ #include <algorithm>
+@@ -652,6 +653,7 @@
+     auto* web_contents =
+         content::WebContents::FromRenderFrameHost(render_frame_host);
+     if (web_contents) {
++      splash::PasskeyOfferEnded(web_contents);
+       ChromeWebAuthnCredentialsDelegate* delegate =
+           ChromeWebAuthnCredentialsDelegateFactory::GetFactory(web_contents)
+               ->GetDelegateForFrame(render_frame_host);
+@@ -1874,6 +1876,10 @@
+     }
+   }
+   ReportConditionalUiPasskeyCount(credentials.size());
++  // SplashOS: Surf offers them in its own list under the field.
++  splash::PasskeysOffered(web_contents,
++                          render_frame_host->GetLastCommittedOrigin(),
++                          model_->creds);
+ 
+   if (ui_presentation() == UIPresentation::kAmbient &&
+       (!credentials.empty() || !passwords_.empty())) {
+--- a/components/gcm_driver/gcm_client_impl.cc
++++ b/components/gcm_driver/gcm_client_impl.cc
+@@ -206,9 +206,6 @@
+ }
+ 
+ void GCMClientImpl::Start(StartMode start_mode) {
+-  // Disable GCM to avoid DEPRECATED_ENDPOINT errors.
+-  return;
+-
+   DCHECK_NE(UNINITIALIZED, state_);
+   DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
+ 
+@@ -666,10 +663,6 @@
+ 
+ void GCMClientImpl::Register(
+     scoped_refptr<RegistrationInfo> registration_info) {
+-  // Disable GCM to avoid DEPRECATED_ENDPOINT errors.
+-  delegate_->OnRegisterFinished(registration_info, std::string(), GCM_DISABLED);
+-  return;
+-
+   DCHECK_EQ(state_, READY);
+   DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
  
 --- a/components/system_media_controls/linux/system_media_controls_linux.cc
 +++ b/components/system_media_controls/linux/system_media_controls_linux.cc
@@ -1834,6 +1924,52 @@
  }
  
  // static
+--- a/ui/accessibility/platform/atk_util_auralinux.cc
++++ b/ui/accessibility/platform/atk_util_auralinux.cc
+@@ -58,7 +58,15 @@
+   if (application) {
+     return application->GetNativeViewAccessible();
+   }
+-  return nullptr;
++  // SplashOS: Surf has no window of Chromium's, and the bridge does nothing
++  // without a root. The pages are in Surf's own windows (AtkPlug).
++  static AtkObject* pages = [] {
++    AtkObject* object = ATK_OBJECT(g_object_new(ATK_TYPE_OBJECT, nullptr));
++    atk_object_set_role(object, ATK_ROLE_APPLICATION);
++    atk_object_set_name(object, "Surf Pages");
++    return object;
++  }();
++  return pages;
+ }
+ 
+ using KeySnoopFuncMap = std::map<guint, std::pair<AtkKeySnoopFunc, gpointer>>;
+--- a/ui/accessibility/platform/ax_platform_node_auralinux.cc
++++ b/ui/accessibility/platform/ax_platform_node_auralinux.cc
+@@ -4378,7 +4378,8 @@
+ 
+   const AXPlatformNode* parent_node =
+       AXPlatformNode::FromNativeViewAccessible(parent);
+-  if (!parent)
++  // (a plug, of an embedder's window, is none of ours)
++  if (!parent_node)
+     return gfx::Vector2d();
+ 
+   return parent_node->GetDelegate()
+--- a/ui/base/clipboard/clipboard_factory_ozone.cc
++++ b/ui/base/clipboard/clipboard_factory_ozone.cc
+@@ -30,6 +30,12 @@
+   }
+   return clipboard;
+ #else
++  // SplashOS: Surf's pages have no window of their own, and Wayland gives the
++  // clipboard only to the window with the keyboard. Chromium keeps its own;
++  // Surf passes it on to the desktop's, and the desktop's to this one.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("surf-clipboard")) {
++    return new ClipboardNonBacked;
++  }
+   // On Linux Desktop, Ozone's Clipboard impl is always used.
+   if (OzonePlatform::GetInstance()->GetPlatformClipboard()) {
+     return new ClipboardOzone;
 --- /dev/null
 +++ b/extensions/browser/splash_private.h
 @@ -0,0 +1,26 @@

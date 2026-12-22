@@ -48,6 +48,35 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   (Ctrl+Shift+R, Shift+F5: nothing from the cache) and Empty Cache and Hard
   Reload (the cache of all sites; cookies and site data stay).
 
+### Touch, copying, screen readers
+
+- **Touchscreens and touchpads** (`surf-engine/src/touch.rs`,
+  `surf-ui/src/swipe.rs`): tap, drag to scroll with momentum, pinch to zoom,
+  and two fingers sideways (one on a touchscreen) for back and forward, with
+  an arrow that shows when letting go does it.
+- **Copying from pages** (`clipboard.rs`): what a page copies itself (a site's
+  Copy button, YouTube's "Copy video URL at current time") goes to the
+  desktop's clipboard, and pages paste text, HTML, images and files from it.
+  Chromium's own Wayland clipboard only works in a window of its own with the
+  keyboard in it, which a windowless page never has; our CEF keeps the pages'
+  clipboard itself and Surf passes it to and from GTK's.
+- **Screen readers** (`accessibility.rs`): with a screen reader on, pages are
+  part of Surf's window for it (AT-SPI): headings, links, tables, form fields,
+  what is typed, live regions, and pressing buttons. Off otherwise, as it costs
+  time in every page; `SURF_ACCESSIBILITY=0` or `1` decides instead.
+- **Reading aloud** (`speechSynthesis`): the voices of Speech Dispatcher, when
+  the system has it.
+- **Push notifications** arrive through Google's push service, as in Chromium;
+  Surf connects to it only once a site you allowed asks for them.
+
+Swiping back and forward, copying, screen readers and push need SplashOS's CEF.
+
+### Secure DNS
+
+Settings → Secure DNS looks addresses up over HTTPS (`dns.rs`): automatic (when
+the system's DNS server can), off, or always, with a provider or a server of
+your own. Tor windows are not affected: Tor looks theirs up.
+
 ### Crashes, sign-in dialogs, clearing data
 
 - A page whose process crashed, or ran out of memory, says so, with Reload;
@@ -55,6 +84,8 @@ collapse it), and Chrome extensions from the Chrome Web Store.
 - **Sign-in dialogs** (HTTP authentication: routers, NAS boxes, proxies) show
   which site asks, fill in the saved password and offer to save a new one.
   Extensions answer first, as in Chrome (`webRequest.onAuthRequired`).
+- **Client certificates**: a site that wants one gets a dialog with those that
+  fit, from the NSS database (`~/.pki/nssdb`), or goes on without.
 - **Clear Browsing Data** (Ctrl+Shift+Delete, main menu): the history,
   cookies and site data, the cache and the list of downloads, of the last
   hour up to all of it. The padlock clears one site
@@ -97,8 +128,9 @@ touching the key, its PIN, which account, and what went wrong. A phone or
 tablet scans the QR code shown and is reached over Bluetooth (Chromium's
 hybrid transport; not tested yet, as the test machine has no Bluetooth). Chromium does the
 work; with SplashOS's CEF it reports each step to Surf (`surf-engine/src/webauthn.rs`,
-`surf-ui/src/webauthn.rs`). Passkeys offered in a form field's suggestions
-(conditional mediation) are not shown: such sites also have a button.
+`surf-ui/src/webauthn.rs`). Sites that offer passkeys in a sign-in field
+(conditional mediation) get them in the list of accounts there: "Use a
+Passkey…".
 
 ### Devices, task manager, memory saver, reader view
 
@@ -185,8 +217,9 @@ window, and on another site the title shows which. Removing the launcher, or
 A page's cast button (YouTube's, a video's own) opens Surf's "Cast to a
 Device" with the Chromecasts and DIAL TVs on the network, also when one is
 busy, with a button to stop it (`surf-engine/src/cast.rs`, `surf-ui/src/cast.rs`).
-Chromium finds and drives them. Sending a whole tab or the screen is not
-there, and Tor windows never cast.
+Chromium finds and drives them. "Cast…" under More Tools does it for any page,
+and "Show" chooses what: what the page offers, the tab, or the whole screen
+(the desktop asks which). Tor windows never cast.
 
 ### Updates of the AppImage
 
@@ -299,7 +332,7 @@ Chrome:
 - **Sharing and recording.** `desktopCapture` asks what to share: a screen or
   window (the system's picker follows), or a tab. `tabCapture` records the
   tab its button was clicked on.
-- **DevTools panels.** Chromium's DevTools show them: the puzzle button in
+- **DevTools panels.** Chromium's DevTools show them: "All DevTools" in
   Surf's DevTools opens those, in a window of their own.
 - **Popup windows.** `windows.create({type: "popup"})` opens a window with
   only a title.
@@ -806,10 +839,13 @@ engine/README.md), `adblock` changes its matching between versions.
 - Profiles: Tor windows of two profiles at once share one Tor (its folder
   is the user's): the second profile's cannot start theirs while the first
   runs. Websites install as apps from the first profile only.
-- Casting sends what a page's cast button offers (YouTube, a video); not a
-  whole tab or the screen. Tested with emulated TVs only.
-- Passkeys are not offered in a form field's suggestions (conditional
-  mediation); Google Password Manager's passkeys need Chrome's Google sign-in.
+- Casting is tested with emulated TVs only.
+- Google Password Manager's passkeys need Chrome's Google sign-in.
+- Video decoding on the GPU (VA-API) is Chromium's, built in and on by default;
+  it needs GPU frames, `libva` and the GPU's driver with the codecs. Not tested
+  yet: no machine so far had all of it. On NVIDIA it is off, as in Chromium
+  (feature `VaapiOnNvidiaGPUs`).
+- Screen readers: tested over AT-SPI, not yet with Orca by someone who uses it.
 - Dangerous site warnings know the sites on malware-filter's lists only
   (tens of thousands; Google's lists are larger and also cover single pages
   of otherwise good sites). Downloads are not scanned.
@@ -823,9 +859,9 @@ engine/README.md), `adblock` changes its matching between versions.
   build with them (release `cef-158.0.7.17`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- DevTools (Surf's own) has Elements, Console and Network, not Chrome's
-  Sources (debugger), Performance, Memory or Application panels; styles are
-  shown, not edited. Extensions' DevTools panels open in Chromium's DevTools.
+- DevTools (Surf's own) has Elements, Console and Network; styles are shown,
+  not edited. The button "All DevTools" opens Chromium's in a window, with
+  Sources (debugger), Performance, Memory, Application and extensions' panels.
 - Content blocking: uBO's isolated-world scriptlets run in the page's world
   (see `spikes/adblock`); procedural filters work in the page itself, so
   `:remove-attr` and the like are applied just after the page changes, not

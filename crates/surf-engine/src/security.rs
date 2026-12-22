@@ -48,14 +48,14 @@ fn unix(t: cef::Basetime) -> i64 {
     t.val / 1_000_000 - 11_644_473_600
 }
 
-fn bytes(v: Option<cef::BinaryValue>) -> Vec<u8> {
+pub(crate) fn bytes(v: Option<cef::BinaryValue>) -> Vec<u8> {
     let Some(v) = v else { return Vec::new() };
     let mut buf = vec![0u8; v.size()];
     v.data(Some(&mut buf), 0);
     buf
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 

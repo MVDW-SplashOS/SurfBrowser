@@ -278,7 +278,7 @@ class Widget:
                 if fits and (role is None or w.role == role):
                     found.append(w)
                 kids = list(w.children())
-            except GLib.Error:
+            except (GLib.Error, RuntimeError):
                 return  # it went away meanwhile
             for k in kids:
                 look(k)
@@ -551,7 +551,8 @@ class Surf:
         desktop = Atspi.get_desktop(0)
         for i in range(desktop.get_child_count()):
             a = desktop.get_child_at_index(i)
-            if a is not None and a.get_process_id() == self.process.pid:
+            # (Chromium's bridge is an application of its own, with no windows)
+            if a is not None and a.get_process_id() == self.process.pid and a.get_toolkit_name() == "GTK":
                 return Widget(a)
         return None
 

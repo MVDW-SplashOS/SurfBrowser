@@ -20,17 +20,20 @@
 //! (dmabuf even with software GL),
 //! `SURF_BEGIN_FRAME=cef` (CEF times frames), `SURF_SYNC=flush`.
 
+mod accessibility;
 mod adblock;
 mod cast;
 mod cdp;
 mod clear;
 mod client;
+mod clipboard;
 mod cookie_banners;
 mod cookies;
 mod copy_image;
 mod devices;
 mod devtools;
 mod dnd;
+mod dns;
 mod downloads;
 mod egl;
 mod extension_tabs;
@@ -60,6 +63,7 @@ mod shields;
 mod spelling;
 mod store;
 mod tor;
+mod touch;
 mod translate;
 mod video_area;
 mod web_app;
@@ -67,12 +71,13 @@ mod webauthn;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
-pub use cast::{CastDevice, CastState, set_cast_handler};
+pub use cast::{CastDevice, CastMode, CastState, set_cast_handler};
 pub use clear::{ClearData, can_clear_data, clear_data};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
 pub use cookies::{ImportedCookie, import_cookies};
 pub use devices::{Device, DeviceChooser, device_chooser_action, set_device_chooser_handler};
 pub use devtools::{DevTools, ListenerId};
+pub use dns::{SecureDns, set_secure_dns};
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, continue_download, pause_download,
     resume_download, set_download_handler, set_download_observer, set_scheme_handler,
@@ -93,8 +98,8 @@ pub use paywall::{set_paywall_bypass, set_paywall_updates};
 pub use print::Paper;
 pub use processes::{ChildProcess, ProcessPage, child_processes, set_restart_handler};
 pub use prompts::{
-    HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, SignInRequest,
-    reset_site_permissions, set_prompts, set_site_permission, site_permissions,
+    ClientCertificate, ClientCertificateRequest, HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest,
+    PromptEvent, SignInRequest, reset_site_permissions, set_prompts, set_site_permission, site_permissions,
 };
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use safe_browsing::{DANGEROUS_MALWARE, DANGEROUS_PHISHING, set_safe_browsing, set_safe_browsing_lists};
@@ -107,8 +112,12 @@ pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
     start as retry_tor, tor_status,
 };
+pub use touch::{Phase, Swipe, set_swipe_handler};
 pub use translate::{TranslationEvent, TranslationModel, set_translation_handler, unpack};
 pub use web_app::WebAppInfo;
-pub use webauthn::{WebAuthnAccount, WebAuthnChoice, WebAuthnPin, WebAuthnStep, set_webauthn_handler};
+pub use webauthn::{
+    OfferedPasskey, PasskeyOffer, WebAuthnAccount, WebAuthnChoice, WebAuthnPin, WebAuthnStep,
+    set_passkey_offer_handler, set_webauthn_handler,
+};
 pub use webview::choose_render_node;
 pub use webview::{HoldOpen, PAGE_CRASHED, PAGE_OUT_OF_MEMORY, WebView, connect_gpu_frames_failed};

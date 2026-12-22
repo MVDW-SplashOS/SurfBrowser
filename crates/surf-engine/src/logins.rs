@@ -90,7 +90,7 @@ const WATCH_JS: &str = r#"(function (report) {
   const send = (kind, data) => report(JSON.stringify({ kind, ...data }));
   const isInput = e => e instanceof HTMLInputElement;
   // a user name asked for before the password's page
-  const firstStep = i => textual(i) && (/\busername\b/.test(auto(i))
+  const firstStep = i => textual(i) && (/\b(username|webauthn)\b/.test(auto(i))
     || (/user|mail|login/.test(hint(i)) && /log.?in|sign.?in|auth/i.test(location.pathname + ' ' + location.hostname)));
   const isField = i => {
     if (!isInput(i)) return false;

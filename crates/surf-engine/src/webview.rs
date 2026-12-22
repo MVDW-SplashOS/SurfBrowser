@@ -329,6 +329,9 @@ mod imp {
         pub(super) size: Cell<(i32, i32)>,
         pub(super) scale: Cell<f64>,
         /// Last pointer position; scroll events carry none.
+        pub(crate) fingers: crate::touch::Fingers,
+        /// Where the page's accessibility tree is, when someone reads it.
+        pub(crate) page_socket: RefCell<Option<gtk::Accessible>>,
         pub(crate) pointer: Cell<(f64, f64)>,
         pub(crate) dnd: crate::dnd::Target,
         pub(crate) ime: crate::ime::Ime,
@@ -357,10 +360,12 @@ mod imp {
         const NAME: &'static str = "SurfWebView";
         type Type = super::WebView;
         type ParentType = gtk::Widget;
+        type Interfaces = (gtk::Accessible,);
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_layout_manager_type::<gtk::BinLayout>();
             klass.set_css_name("webview");
+            klass.set_accessible_role(gtk::AccessibleRole::Group);
         }
     }
 
@@ -470,6 +475,13 @@ mod imp {
         }
     }
 
+    impl AccessibleImpl for WebView {
+        /// The page, for screen readers (accessibility.rs).
+        fn first_accessible_child(&self) -> Option<gtk::Accessible> {
+            self.page_socket.borrow().clone().or_else(|| self.parent_first_accessible_child())
+        }
+    }
+
     impl WidgetImpl for WebView {
         // A page not on screen is hidden to Chromium, as in Chrome: it stops
         // drawing, and media in a page never shown (a tab opened in the
@@ -523,6 +535,12 @@ impl Default for WebView {
 thread_local! {
     /// Every view with a browser, for messages to all pages.
     static VIEWS: RefCell<Vec<glib::WeakRef<WebView>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` for every view with a page.
+pub(crate) fn each_view(f: impl Fn(&WebView)) {
+    let views: Vec<WebView> = VIEWS.with_borrow(|v| v.iter().filter_map(|w| w.upgrade()).collect());
+    views.iter().for_each(f);
 }
 
 /// The view showing CEF's browser `id`.
@@ -641,16 +659,23 @@ impl WebView {
         }
     }
 
-    // Editing. Chromium's own clipboard does not reach the desktop's from
-    // a windowless browser, so copy and paste go through GTK's clipboard.
+    // Editing. With SplashOS's CEF the page copies and pastes itself
+    // (clipboard.rs); a stock one's clipboard does not reach the desktop's
+    // from a windowless browser: text then goes through GTK's here.
 
     /// Copies the selection to the clipboard.
     pub fn copy(&self) {
+        if crate::clipboard::ready() {
+            return self.focused_frame().iter().for_each(|f| f.copy());
+        }
         self.selection_to_clipboard(false);
     }
 
     /// Copies the selection to the clipboard and deletes it.
     pub fn cut(&self) {
+        if crate::clipboard::ready() {
+            return self.focused_frame().iter().for_each(|f| f.cut());
+        }
         self.selection_to_clipboard(true);
     }
 
@@ -671,6 +696,19 @@ impl WebView {
 
     /// Inserts the clipboard's text where the caret is.
     pub fn paste(&self) {
+        if crate::clipboard::ready() {
+            let view = self.downgrade();
+            return crate::clipboard::when_read(move || {
+                if let Some(frame) = view.upgrade().and_then(|v| v.focused_frame()) {
+                    frame.paste();
+                }
+            });
+        }
+        self.paste_text();
+    }
+
+    /// The clipboard's text without its looks.
+    fn paste_text(&self) {
         let weak = self.downgrade();
         WidgetExt::clipboard(self).read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
             let (Some(view), Ok(Some(text))) = (weak.upgrade(), text) else { return };
@@ -1402,6 +1440,12 @@ impl WebView {
         imp.requested.set(false);
         log::debug!("browser {} created, frame mode {:?}", browser.identifier(), imp.mode.get());
         let id = browser.identifier();
+        let view = self.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(view) = view.upgrade() {
+                view.plug_in_page();
+            }
+        });
         *imp.browser.borrow_mut() = Some(browser);
         if let Some((min, max)) = imp.auto_resize.get() {
             self.apply_auto_resize(min, max);
@@ -1437,6 +1481,7 @@ impl WebView {
     }
 
     pub(crate) fn browser_closed(&self) {
+        self.unplug_page();
         let imp = self.imp();
         imp.browser.borrow_mut().take();
         imp.login_frame.take();
@@ -1898,6 +1943,14 @@ impl WebView {
         if state.contains(gdk::ModifierType::ALT_MASK) {
             return false;
         }
+        if crate::clipboard::ready() {
+            // the page's own keys, but for "paste as plain text"
+            let plain = ctrl && shift && keyval.to_lower() == gdk::Key::v;
+            if plain {
+                self.paste_text();
+            }
+            return plain;
+        }
         match keyval.to_lower() {
             gdk::Key::v if ctrl => self.paste(),
             gdk::Key::Insert if shift && !ctrl => self.paste(),
@@ -1970,6 +2023,7 @@ impl WebView {
     }
 
     fn connect_input(&self) {
+        self.connect_touch();
         let motion = gtk::EventControllerMotion::new();
         motion.connect_motion(glib::clone!(
             #[weak(rename_to = view)]
@@ -2024,7 +2078,25 @@ impl WebView {
         ));
         self.add_controller(click);
 
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        // (kinetic: only touchpads report the speed the fingers leave with)
+        let scroll = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::BOTH_AXES | gtk::EventControllerScrollFlags::KINETIC,
+        );
+        scroll.connect_scroll_begin(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.scroll_begins()
+        ));
+        scroll.connect_scroll_end(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.scroll_ends(true)
+        ));
+        scroll.connect_decelerate(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |c, vx, vy| view.fling(vx, vy, c.current_event_state())
+        ));
         scroll.connect_scroll(glib::clone!(
             #[weak(rename_to = view)]
             self,
@@ -2038,6 +2110,7 @@ impl WebView {
                 let (x, y) = view.imp().pointer.get();
                 let ev = view.mouse_event(x, y, c.current_event_state());
                 host.send_mouse_wheel_event(Some(&ev), (-dx * step) as i32, (-dy * step) as i32);
+                view.scrolled(dx * step);
                 glib::Propagation::Stop
             }
         ));

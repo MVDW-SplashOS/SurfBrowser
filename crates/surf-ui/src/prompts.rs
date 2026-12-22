@@ -6,6 +6,7 @@
 //!   tab is in front.
 //! - A server's question for a name and password (HTTP authentication), as
 //!   a dialog with the saved one filled in.
+//! - A server's question for a client certificate: which one, or none.
 //! - A page that doesn't answer: wait, or stop it.
 //! - Permission requests as a popover from the address bar: "example.com
 //!   wants to: Use your camera", Block or Allow; closing it is "not now".
@@ -23,7 +24,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 use surf_engine::{
-    HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, SignInRequest, WebView,
+    ClientCertificateRequest, HungPage, JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent,
+    SignInRequest, WebView,
 };
 
 use crate::db;
@@ -44,6 +46,11 @@ pub fn install() {
         PromptEvent::SignIn(request) => {
             if let Some(view) = view {
                 sign_in(&view, request);
+            }
+        }
+        PromptEvent::ClientCertificate(request) => {
+            if let Some(view) = view {
+                client_certificate(&view, request);
             }
         }
         PromptEvent::Hung(page) => match view {
@@ -310,6 +317,82 @@ fn present_sign_in(view: &WebView, origin: String, proxy: bool, again: bool, wai
     handlers.borrow_mut().extend([view.connect_uri_notify(move |_| c()), view.connect_closed(move |_| close())]);
     alert.present(Some(view));
     user.grab_focus();
+}
+
+// ---- client certificates ----
+
+fn client_certificate(view: &WebView, request: ClientCertificateRequest) {
+    let weak = view.downgrade();
+    when_shown(view, move || {
+        if let Some(view) = weak.upgrade() {
+            present_client_certificate(&view, request);
+        }
+    });
+}
+
+fn present_client_certificate(view: &WebView, request: ClientCertificateRequest) {
+    let who = if request.proxy { "The proxy" } else { "The site" };
+    let alert = adw::AlertDialog::builder()
+        .heading("Identify Yourself with a Certificate?")
+        .body(format!(
+            "{who} {} asks for a certificate that says who you are. It then learns the name in it.",
+            request.host
+        ))
+        .body_use_markup(false)
+        .build();
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let mut group: Option<gtk::CheckButton> = None;
+    let mut checks = Vec::new();
+    for c in &request.certificates {
+        let check = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
+        check.set_group(group.as_ref());
+        check.set_active(group.is_none());
+        group.get_or_insert(check.clone());
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&c.name)
+            .subtitle(format!("From {}\nSerial number {}", c.issuer, c.serial))
+            .activatable_widget(&check)
+            .build();
+        row.add_prefix(&check);
+        list.append(&row);
+        checks.push(check);
+    }
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(280)
+        .child(&list)
+        .build();
+    alert.set_extra_child(Some(&scrolled));
+    alert.add_responses(&[("none", "Continue Without"), ("use", "Use Certificate")]);
+    alert.set_response_appearance("use", adw::ResponseAppearance::Suggested);
+    alert.set_default_response(Some("use"));
+    alert.set_close_response("none");
+    let request = Rc::new(RefCell::new(Some(request)));
+    let r = request.clone();
+    alert.connect_response(None, move |_, response| {
+        // (dropped: none)
+        let Some(request) = r.take() else { return };
+        if let Some(i) = checks.iter().position(|c| c.is_active()).filter(|_| response == "use") {
+            request.answer(i);
+        }
+    });
+    let (a, id) = (alert.downgrade(), Rc::new(RefCell::new(None)));
+    let held = id.clone();
+    *id.borrow_mut() = Some(view.connect_closed(move |view| {
+        let (a, r) = (a.clone(), request.clone());
+        if let Some(id) = held.take() {
+            view.disconnect(id);
+        }
+        glib::idle_add_local_once(move || {
+            drop(r.take());
+            if let Some(a) = a.upgrade() {
+                a.force_close();
+            }
+        });
+    }));
+    alert.present(Some(view));
 }
 
 // ---- pages that don't answer ----

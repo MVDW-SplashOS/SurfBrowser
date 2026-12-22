@@ -325,6 +325,24 @@ impl Prefs {
         (minutes > 0).then(|| std::time::Duration::from_secs(minutes * 60))
     }
 
+    /// Who looks up sites' addresses.
+    pub fn secure_dns(&self) -> surf_engine::SecureDns {
+        use surf_engine::SecureDns;
+        let server = match self.string("secure-dns").as_str() {
+            "off" => return SecureDns::Off,
+            "quad9" => "https://dns.quad9.net/dns-query".into(),
+            "mullvad" => "https://dns.mullvad.net/dns-query".into(),
+            "cloudflare" => "https://chrome.cloudflare-dns.com/dns-query".into(),
+            // (not one yet, or not an address: as if not chosen)
+            "custom" => self.string("secure-dns-server"),
+            _ => return SecureDns::Automatic,
+        };
+        match SecureDns::parse(&server) {
+            Some(dns @ SecureDns::Server(_)) => dns,
+            _ => SecureDns::Automatic,
+        }
+    }
+
     pub fn safe_browsing(&self) -> bool {
         self.get("safe-browsing").as_bool().unwrap_or(true)
     }
@@ -385,6 +403,7 @@ mod tests {
         assert_eq!(p.search_template(), DEFAULT_SEARCH);
         assert_eq!(p.start_page(), "about:blank");
         assert!(p.block_ads());
+        assert_eq!(p.secure_dns(), surf_engine::SecureDns::Automatic);
         // every engine of the declaration is known (or is "custom")
         let engines = declared().into_iter().find(|(k, _)| k == "search-engine").unwrap().1.choices.unwrap();
         for e in engines {

@@ -130,6 +130,7 @@ impl Runtime {
 
     pub fn shutdown(self) {
         crate::translate::shutdown();
+        crate::devtools::shutdown();
         crate::pump::stop();
         cef::shutdown();
     }
@@ -157,6 +158,9 @@ wrap_app! {
             switch("ozone-platform", Some(&shared.ozone));
             switch("no-startup-window", None);
             switch("noerrdialogs", None);
+            switch(crate::clipboard::SWITCH, None);
+            // speechSynthesis: the system's voices (Speech Dispatcher)
+            switch("enable-speech-dispatcher", None);
             switch("use-mock-keychain", None);
             // Chromium's HTTPS-Upgrades try http:// addresses over https://
             // first and, when that fails, need an interstitial page to fall

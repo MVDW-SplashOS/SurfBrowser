@@ -36,6 +36,7 @@ mod settings_dialog;
 pub mod shields;
 mod side_panel;
 mod site_info;
+pub mod swipe;
 mod tab_groups;
 mod tab_search;
 mod tor_page;
