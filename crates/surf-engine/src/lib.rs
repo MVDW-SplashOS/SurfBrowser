@@ -77,7 +77,7 @@ pub use app_links::{AppLink, set_app_link_handler};
 pub use cast::{CastDevice, CastMode, CastState, set_cast_handler};
 pub use clear::{ClearData, can_clear_data, clear_data};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
-pub use cookies::{ImportedCookie, import_cookies};
+pub use cookies::{ImportedCookie, SiteCookie, import_cookies, site_cookies};
 pub use devices::{Device, DeviceChooser, device_chooser_action, set_device_chooser_handler};
 pub use devtools::{DevTools, ListenerId};
 pub use dns::{SecureDns, set_secure_dns};

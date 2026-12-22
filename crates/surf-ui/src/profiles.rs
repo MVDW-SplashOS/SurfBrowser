@@ -21,11 +21,16 @@ use serde::{Deserialize, Serialize};
 static CURRENT: OnceLock<Option<String>> = OnceLock::new();
 
 const GUEST: &str = "guest";
+/// The sign-in window's (surf-browser's sign_in.rs): it never sees the
+/// person's own cookies, and is deleted when it closes.
+const SIGN_IN: &str = "signin";
 
 /// Reads `--profile=ID` or `--guest` from the arguments; before anything
 /// opens a profile's files.
 pub fn init(args: &[String]) {
-    let id = if args.iter().any(|a| a == "--guest") {
+    let id = if args.iter().any(|a| a.starts_with("--sign-in=")) {
+        Some(SIGN_IN.to_string())
+    } else if args.iter().any(|a| a == "--guest") {
         Some(GUEST.to_string())
     } else {
         args.iter().find_map(|a| a.strip_prefix("--profile=")).filter(|id| valid_id(id)).map(str::to_string)
@@ -35,11 +40,17 @@ pub fn init(args: &[String]) {
         // a guest starts empty
         remove_guest();
     }
+    // (one that crashed left it)
+    end_sign_in();
 }
 
 /// An id is a folder name and a part of the application id.
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric()) && id != "default"
+    !id.is_empty()
+        && id.len() <= 32
+        && id.chars().all(|c| c.is_ascii_alphanumeric())
+        && id != "default"
+        && id != SIGN_IN
 }
 
 /// This process's profile id (None: the first profile).
@@ -64,6 +75,7 @@ pub fn data_dir() -> PathBuf {
     match current() {
         None => shared_data_dir(),
         Some(GUEST) => shared_cache_dir().join("guest/data"),
+        Some(SIGN_IN) => shared_cache_dir().join("sign-in/data"),
         Some(id) => shared_data_dir().join("profiles").join(id),
     }
 }
@@ -73,6 +85,7 @@ pub fn cache_dir() -> PathBuf {
     match current() {
         None => shared_cache_dir(),
         Some(GUEST) => shared_cache_dir().join("guest/cache"),
+        Some(SIGN_IN) => shared_cache_dir().join("sign-in/cache"),
         Some(id) => shared_cache_dir().join("profiles").join(id),
     }
 }
@@ -120,7 +133,18 @@ pub fn keyring_search(schema: &str) -> Vec<(&str, &str)> {
 }
 
 fn remove_guest() {
-    let dir = shared_cache_dir().join(GUEST);
+    remove_temporary(GUEST);
+}
+
+/// The sign-in window closed: its profile goes.
+pub fn end_sign_in() {
+    if current() == Some(SIGN_IN) {
+        remove_temporary("sign-in");
+    }
+}
+
+fn remove_temporary(name: &str) {
+    let dir = shared_cache_dir().join(name);
     if let Err(e) = std::fs::remove_dir_all(&dir)
         && e.kind() != std::io::ErrorKind::NotFound
     {

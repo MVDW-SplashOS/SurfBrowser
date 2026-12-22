@@ -3,7 +3,7 @@
 import os
 import time
 
-from surf import SurfTest, until
+from surf import Surf, SurfTest, Web, until
 
 LOGIN = """<title>Login</title><form action=/in method=post><input id=user name=user autocomplete=username>
 <input id=pass name=pass type=password><button id=go>go</button></form>"""
@@ -106,3 +106,74 @@ class FormsTest(SurfTest):
         surf.click("Save", "button")
         surf.containing("1111")
         surf.close("Addresses and Cards")
+
+
+GOOGLE = """<title>Sign in - Google Accounts</title><form action=/in method=post>
+<input id=user name=user><button id=go>Next</button></form>"""
+
+
+GOOGLE_COOKIE = "SID=mail-too; Domain=.google.com; Path=/; Secure; HttpOnly"
+
+
+class SignInWindowTest(SurfTest):
+    """surf-browser --sign-in=FILE, for SplashOS Settings."""
+
+    pages = {
+        "https://accounts.google.com/ServiceLogin": GOOGLE,
+        "https://accounts.google.com/in": (
+            302, {"location": "https://www.youtube.com/signin?next=%2F", "set-cookie": GOOGLE_COOKIE}, "",
+        ),
+        "https://www.youtube.com/signin": (
+            302, {"location": "/", "set-cookie": "LOGIN_INFO=me:1; Domain=.youtube.com; Path=/; Secure; HttpOnly"}, "",
+        ),
+        "https://www.youtube.com/": (
+            200, {"set-cookie": "SAPISID=key; Domain=.youtube.com; Path=/; Secure; Max-Age=9000"}, "<title>YouTube</title>",
+        ),
+    }  # fmt: skip
+
+    @classmethod
+    def setUpClass(cls):
+        cls.web = Web()
+        cls.addClassCleanup(cls.web.close)
+        cls.web.pages.update(cls.pages)
+
+    @classmethod
+    def tearDownClass(cls):
+        pass
+
+    def setUp(self):
+        self.surf = Surf(web=self.web, flags="ignore-certificate-errors")
+        self.addCleanup(self.surf.cleanup)
+
+    def tearDown(self):
+        bad = [line for line in self.surf.output().splitlines() if "panic: " in line or "CRITICAL" in line]
+        self.assertEqual(bad, [])
+
+    def test_signing_in(self):
+        surf = self.surf
+        file = surf.path("data", "accounts", "google.cookies")
+        surf.start(f"--sign-in={file}")
+        surf.find("https://accounts.google.com")
+        page = surf.page("https://accounts.google.com/ServiceLogin")
+        surf.press(page, "#user")
+        surf.type("ann")
+        surf.press(page, "#go")
+        self.assertEqual(surf.process.wait(30), 0, surf.output()[-2000:])
+        surf.process = None
+        text = open(file).read()
+        self.assertIn("#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tme:1\n", text)
+        self.assertIn("\tSAPISID\tkey\n", text)
+        self.assertNotIn("mail-too", text)
+        self.assertEqual(os.stat(file).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(file)).st_mode & 0o777, 0o700)
+        self.assertFalse(os.path.exists(surf.path("cache", "surf-browser", "sign-in")))
+        self.assertFalse(os.path.exists(os.path.join(surf.data, "profile")), "the person's own profile")
+
+    def test_closing_it(self):
+        surf = self.surf
+        file = surf.path("data", "accounts", "google.cookies")
+        surf.start(f"--sign-in={file}")
+        surf.find("https://accounts.google.com")
+        self.assertEqual(surf.stop(), 2, surf.output()[-2000:])
+        self.assertFalse(os.path.exists(file))
+        self.assertFalse(os.path.exists(surf.path("cache", "surf-browser", "sign-in")))

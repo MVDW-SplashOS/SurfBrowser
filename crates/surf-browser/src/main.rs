@@ -1,6 +1,7 @@
 //! SurfBrowser.
 //!
 //!   surf-browser [URL or search ...]
+//!   surf-browser --sign-in=FILE         signs in to YouTube, see sign_in.rs
 //!   surf-browser --selftest-dmabuf     checks the GPU frame path (no CEF)
 //!
 //! One process per user session: a second launch hands its URLs to the
@@ -15,6 +16,7 @@
 //! RUST_LOG; engine knobs are listed in surf-engine.
 
 mod migrate;
+mod sign_in;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -79,6 +81,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest-dmabuf") {
         return surf_engine::selftest_dmabuf();
+    }
+    if let Some(file) = args.iter().find_map(|a| a.strip_prefix("--sign-in=")) {
+        return sign_in::run(PathBuf::from(file));
     }
     // The user's settings (SplashOS Settings → Apps → Browser).
     let prefs = Prefs::load();
@@ -768,6 +773,24 @@ fn load_blocker() -> Result<Option<surf_adblock::Blocker>, String> {
 }
 
 fn engine_config() -> surf_engine::Config {
+    let mut config = plain_engine_config();
+    config.adblock = match load_blocker() {
+        Ok(Some(blocker)) => Some(blocker),
+        Ok(None) => {
+            // the update fetches them for the next start
+            log::warn!("no filter lists in {}: content blocking off", adblock_dirs()[0].join("lists").display());
+            None
+        }
+        Err(e) => {
+            log::warn!("content blocking off: {e}");
+            None
+        }
+    };
+    config
+}
+
+/// Without content blocking.
+fn plain_engine_config() -> surf_engine::Config {
     let mut config = surf_engine::Config::new(data_dir("SURF_PROFILE_DIR", "profile"));
     if let Ok(ozone) = std::env::var("SURF_OZONE") {
         config.ozone = ozone;
@@ -786,18 +809,6 @@ fn engine_config() -> surf_engine::Config {
             config.switches.push(format!("render-node-override={node}"));
         }
     }
-    config.adblock = match load_blocker() {
-        Ok(Some(blocker)) => Some(blocker),
-        Ok(None) => {
-            // the update fetches them for the next start
-            log::warn!("no filter lists in {}: content blocking off", adblock_dirs()[0].join("lists").display());
-            None
-        }
-        Err(e) => {
-            log::warn!("content blocking off: {e}");
-            None
-        }
-    };
     config
 }
 

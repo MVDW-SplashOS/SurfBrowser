@@ -812,6 +812,11 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_TEST_NO_FRAMES` | drop frames while GPU frames are tried (tests the fallback) |
 | `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |
 
+`surf-browser --sign-in=FILE` is the sign-in window of SplashOS Settings →
+Accounts: Google's own page in a profile that is deleted afterwards; YouTube's
+cookies (not Google's) go to FILE. `tests/e2e/test_sign_ins.py` tests it with a
+stand-in for Google.
+
 `surf-browser --selftest-dmabuf` checks the GPU frame path without CEF.
 
 ### End-to-end tests

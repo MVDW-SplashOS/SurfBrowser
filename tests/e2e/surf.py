@@ -70,7 +70,7 @@ class Web:
     SITES = (
         "api.github.com", "github.com", "api.pwnedpasswords.com", "clients2.google.com", "ublockorigin.github.io",
         "raw.githubusercontent.com", "easylist.to", "malware-filter.gitlab.io", "curbengh.github.io", "gitlab.com",
-        "chromewebstore.google.com", "firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net", "secure.example",
+        "chromewebstore.google.com", "accounts.google.com", "www.youtube.com", "firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net", "secure.example",
     )  # fmt: skip
 
     def __init__(self):
