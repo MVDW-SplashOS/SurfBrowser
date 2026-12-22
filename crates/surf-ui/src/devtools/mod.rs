@@ -73,7 +73,7 @@ fn style() {
             ".devtools-console row.error-row { background: alpha(@error_color, 0.08); color: @error_color; }
              .devtools-console row.warning-row { background: alpha(@warning_color, 0.1); }
              .devtools-console row { border-bottom: 1px solid alpha(currentColor, 0.06); }
-             .devtools-network row.error { color: @error_color; }
+             .devtools-network row { min-height: 0; padding: 0; } .devtools-network .error { color: @error_color; }
              .devtools-prompt { border-radius: 0; box-shadow: none; }
              .devtools-rule { padding: 0; }
              .devtools-elements row { min-height: 0; padding-top: 1px; padding-bottom: 1px; }",

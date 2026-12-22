@@ -55,7 +55,13 @@ def control(c):
                     f'{i} BUILT {path} PURPOSE={"HS_CLIENT_REND" if s.endswith(".onion") else "GENERAL"} TIME_CREATED=2026-01-01T00:00:0{i} SOCKS_USERNAME="{s}" SOCKS_PASSWORD="0"'
                     for i, s in enumerate(dict.fromkeys(sites), 1)
                 ]
+                # (a site on the ordinary web: two routes at once)
+                both = [x.replace("PURPOSE=GENERAL", f"PURPOSE=CONFLUX_LINKED CONFLUX_ID=AB CONFLUX_RTT={n}") for x in lines if "GENERAL" in x for n in (10, 20)]
+                lines = [x for x in lines if "GENERAL" not in x] + both
                 answer = "\r\n".join(["250+circuit-status=", *lines, ".", "250 OK"])
+            elif command.startswith("CLOSECIRCUIT"):
+                sites.clear()
+                answer = "250 OK"
             elif command.startswith("GETINFO ns/id/"):
                 answer = f"250+{command[8:]}=\r\nr relay AAAA BBBB 2026-01-01 00:00:00 10.0.0.1 9001 0\r\n.\r\n250 OK"
             elif command.startswith("GETINFO ip-to-country/"):

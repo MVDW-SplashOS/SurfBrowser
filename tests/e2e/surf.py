@@ -690,6 +690,8 @@ class Surf:
         fields = until("its field", lambda: [w for w in self.windows()[-1].all(role="text")])
         fields[0].write(path)
         self.keys("Enter")
+        # (GTK crashes when it is asked about the dialog just as that goes)
+        time.sleep(1.5)
         gone = lambda: not [w for w in self.windows() if w.role in ("dialog", "file chooser")]  # noqa: E731
         try:
             until("it to close", gone, 4)

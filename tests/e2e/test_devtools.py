@@ -64,7 +64,7 @@ class DevToolsTest(SurfTest):
         surf.keys("F12")
         surf.point(surf.find("Network", "page tab"))
         self.page.js("fetch('/data').then(r => r.json()); 0")
-        surf.point(surf.containing("/data", "list item"))
+        surf.point(surf.containing("/data", "list item"), dy=14)
         surf.containing("application/json")
         surf.fields("Filter")[0].write("nosuchthing")
         until("nothing", lambda: not surf.all(lambda n: "/data" in n, "list item"))
@@ -218,7 +218,7 @@ class RequestsTest(SurfTest):
         "/a.svg": ("image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='3'/>"),
         "/broken.png": ("image/png", b"no picture"),
         "/cached": (200, {"cache-control": "max-age=1000"}, ("text/plain", "kept")),
-        "/slow": lambda request: time.sleep(20) or "late",
+        "/slow": lambda request: time.sleep(5) or "late",
     }
 
     def setUp(self):
@@ -247,7 +247,7 @@ class RequestsTest(SurfTest):
     def response(self, path, *texts):
         surf = self.surf
         self.ask(f"fetch('{path}').then(r => r.arrayBuffer())")
-        surf.point(self.row(path, "200"))
+        surf.point(self.row(path, "200"), dy=14)
         surf.point(surf.find("Response", "page tab"))
         for text in texts:
             surf.containing(text)
@@ -271,9 +271,44 @@ class RequestsTest(SurfTest):
         self.ask(f"new WebSocket('ws://localhost:{self.web.port}/socket')")
         self.row("/socket")
 
+    def test_filtered_and_cleared(self):
+        surf = self.surf
+        self.ask("fetch('/json'); fetch('/empty'); fetch('data:text/plain,hello')")
+        self.row("/json", "200")
+        self.row("/empty", "200")
+        surf.fields("Filter")[-1].write("empty")
+        until("only it", lambda: not surf.all(lambda n: n.endswith("/json"), "list item"))
+        surf.fields("Filter")[-1].write("")
+        self.row("/json", "200")
+
     def test_responses(self):
         self.response("/empty", "This request has no response body")
         self.response("/broken.png", "This image cannot be shown")
         self.response("/a.svg")
         self.response("/json")
         self.response("/long")
+
+
+class ManyRequestsTest(SurfTest):
+    """A page that asks for more than the list keeps: Surf still answers (it
+    froze after a few hundred), and the oldest are gone."""
+
+    pages = {"/": "<title>Many</title>", "/oldest": ("text/plain", ""), "/empty": ("text/plain", "")}
+
+    def test_the_oldest_go(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/"))
+        surf.keys("F12")
+        surf.point(surf.find("Network", "page tab"))
+        page.js("fetch('/oldest'); 0")
+        surf.find(lambda n: n.endswith("/oldest"), "list item")
+        page.js("window.n = 0; (async () => { for (; n < 2050; n++) await fetch('/empty?' + n) })(); 0")
+        until("them", lambda: page.js("n") == 2050, 40)
+        surf.containing("2000 requests")
+        surf.fields("Filter")[-1].write("empty?2049")
+        surf.find(lambda n: n.endswith("/empty?2049"), "list item")
+        surf.containing("1 request ")
+        surf.fields("Filter")[-1].write("oldest")
+        surf.containing("0 requests")
+        surf.click("Clear", "button")
+        surf.containing("Requests show here")

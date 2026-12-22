@@ -33,17 +33,26 @@ class CheckupTest(SurfTest):
         surf = self.surf
         file = surf.path("passwords.csv")
         with open(file, "w") as f:
-            f.write("name,url,username,password\na,https://a.example/,ann,password1\nb,https://b.example/,bob,password1\n")
+            f.write("name,url,username,password\na,https://a.example/,ann,password1\nb,https://b.example/,bob,password1\nc,https://c.example/,cid,password1\nd,https://d.example/,dan,Long-and-Fine-9271\n")
+        # (at first the service does not answer)
+        service = f"https://api.pwnedpasswords.com/range/{self.leaked[:5]}"
+        page = self.web.pages.pop(service)
         surf.do("win.passwords")
         surf.do("passwords.import", surf.dialog("Passwords"))
         surf.choose_file(file)
-        surf.answer("2 passwords imported.", "Close")
+        surf.answer("4 passwords imported.", "Close")
         surf.do("passwords.checkup", surf.dialog("Passwords"))
         surf.click("Check Passwords", "button")
-        until(
-            "the request", lambda: any("pwnedpasswords.com/range/" + self.leaked[:5] in u for _, u in self.web.requests)
-        )
-        surf.containing("breach")
+        surf.answer("Could Not Check the Passwords", "Close")
+        self.assertTrue(any("pwnedpasswords.com/range/" in u for _, u in self.web.requests))
+        self.web.pages[service] = page
+        self.web.pages["https://api.pwnedpasswords.com/range/" + hashlib.sha1(b"Long-and-Fine-9271").hexdigest().upper()[:5]] = ("text/plain", "")
+        surf.click("Check Passwords", "button")
+        surf.containing("seen 1,234 times in leaks")
+        surf.containing("also used on 2 other sites")
+        self.assertTrue(any(u.endswith("/range/" + self.leaked[:5]) for _, u in self.web.requests))
+        surf.click("Change Password", "button")
+        surf.gone("Password Checkup", "dialog")
 
 
 class UpdateTest(SurfTest):

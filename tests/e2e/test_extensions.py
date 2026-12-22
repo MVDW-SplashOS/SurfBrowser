@@ -95,6 +95,20 @@ const RUN = {
     await chrome.windows.remove(back.window.id);
     return [g.color, t.url.endsWith('/new'), last.window.tabs.length].join();
   },
+  kinds: async () => {
+    const t = await chrome.tabs.create({url: 'about:blank'});
+    const p = await chrome.windows.create({tabId: t.id, type: 'popup'});
+    const q = await chrome.windows.create({url: 'about:blank', type: 'popup', width: 300, height: 200});
+    for (const state of ['minimized', 'normal', 'fullscreen', 'normal']) await chrome.windows.update(q.id, {state});
+    await chrome.windows.update(q.id, {focused: false});
+    const kinds = [p.type, q.type]; await chrome.windows.remove(p.id); await chrome.windows.remove(q.id);
+    return kinds.join();
+  },
+  there: async () => {
+    const t = await chrome.tabs.create({url: 'about:blank'}), w = await chrome.windows.create({url: 'about:blank'});
+    const id = await chrome.tabs.group({tabIds: [t.id], createProperties: {windowId: w.id}});
+    const g = await chrome.tabGroups.get(id); await chrome.windows.remove(w.id); return g.windowId === w.id;
+  },
   first: async () => { const t = await chrome.tabs.create({url: 'about:blank', index: 0, active: false}); await chrome.tabs.remove(t.id); return t.index },
   here: async () => {
     const t = await chrome.tabs.create({url: 'about:blank'});
@@ -199,7 +213,7 @@ class ExtensionsTest(SurfTest):
         until("it gone", lambda: "Closed" not in surf.tabs())
         for name, wanted in (
             ("group", "green"), ("move", 0), ("duplicate", "ok"), ("shut", "true,true"), ("first", 0),
-            ("sessions", True), ("windows", "ok"), ("here", "ok"), ("new", 1), ("apart", "red,true,1"),
+            ("sessions", True), ("windows", "ok"), ("kinds", "popup,popup"), ("there", True), ("here", "ok"), ("new", 1), ("apart", "red,true,1"),
             ("bookmarks", 1), ("search", "ok"), ("permission", False), ("panel", "ok"),
         ):  # fmt: skip
             with self.subTest(name):

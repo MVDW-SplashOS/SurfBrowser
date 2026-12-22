@@ -55,6 +55,62 @@ class BookmarksTest(SurfTest):
         surf.close("Bookmarks") if surf.all("Bookmarks", "dialog") else None
 
 
+class ManagerTest(SurfTest):
+    """The Bookmarks dialog: folders, menus, files it cannot read or write."""
+
+    pages = {"/": "<title>First</title>"}
+    pick, kept = BookmarksTest.pick, BookmarksTest.kept
+
+    @classmethod
+    def before(cls):
+        os.makedirs(cls.surf.data)
+        marks = [{"title": t, "url": f"https://{t.lower()}.example/", "folder": f} for t, f in (("One", ""), ("Two", "Fold"))]
+        with open(os.path.join(cls.surf.data, "bookmarks.json"), "w") as f:
+            json.dump({"bookmarks": marks, "folders": ["Fold"]}, f)
+
+    def test_1_files(self):
+        surf = self.surf
+        surf.do("win.bookmarks")
+        dialog = surf.dialog("Bookmarks")
+        file = surf.path("nothing.html")
+        with open(file, "w") as f:
+            f.write("nothing")
+        self.pick(dialog, "import")
+        surf.choose_file(file)
+        surf.answer("No Bookmarks in This File", "Close")
+        with open(file, "w") as f:
+            f.write('<A HREF="https://one.example/">One</A><A HREF="https://three.example/">Three</A>')
+        for text in ("1 bookmark added. 1 was already there.", "2 were already there"):
+            self.pick(dialog, "import")
+            surf.choose_file(file)
+            surf.answer(text, "Close")
+        surf.close("Bookmarks")
+
+    def test_2_folders(self):
+        surf = self.surf
+        surf.do("win.bookmarks")
+        dialog = surf.dialog("Bookmarks")
+        self.pick(dialog, "new-folder")
+        surf.fields("Name")[-1].write("Fresh")
+        surf.keys("Enter")
+        until("it", lambda: "Fresh" in self.kept())
+        surf.point(until("Fresh", lambda: dialog.all("Fresh", "label"))[0], dy=8)
+        surf.find("No Bookmarks")
+        surf.point(until("Fresh", lambda: dialog.all("Fresh", "label"))[0], 3, dy=8)
+        surf.menu("folder.delete", close=False)
+        until("it to go", lambda: "Fresh" not in self.kept())
+        surf.point(until("Fold", lambda: dialog.all("Fold", "label"))[0], dy=8)
+        until("Two", lambda: dialog.all("Two", "label"))[0]
+        surf.fields("Search Bookmarks")[0].write("two")
+        time.sleep(1)  # (the list is made again)
+        surf.point(until("Two", lambda: dialog.all("Two", "label"))[0], 3, dy=8)
+        surf.menu("bm.to-bar", close=False)
+        until("it on the bar", lambda: '"folder":"Fold"' not in self.kept().replace(" ", ""))
+        time.sleep(1)  # (the list is made again)
+        surf.point(until("Two", lambda: dialog.all("Two", "label"))[0], dy=8)
+        surf.gone("Bookmarks", "dialog")
+
+
 class BookmarksBarTest(SurfTest):
     pages = BookmarksTest.pages
     kept = BookmarksTest.kept

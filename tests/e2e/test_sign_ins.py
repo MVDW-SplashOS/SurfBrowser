@@ -201,6 +201,26 @@ class FormsTest(SurfTest):
         until("the new city", lambda: dialog.all(lambda n: "Lyon" in n))
         surf.close("Addresses and Cards")
 
+    def test_an_address_by_hand(self):
+        surf = self.surf
+        surf.do("win.forms")
+        surf.click("Add an Address", "button")
+        surf.find("City")
+        surf.click("Save", "button")
+        surf.find("Fill in something first")
+        surf.fields("Name")[-1].write("Bob Jones")
+        surf.fields("Street and House Number")[-1].write("Side 2")
+        surf.fields("Address, Second Line")[-1].write("Third floor")
+        surf.click("Save", "button")
+        surf.gone("Fill in something first")
+        surf.point(until("its row", lambda: surf.all(lambda n: "Bob Jones" in n, "list item"))[0])
+        surf.click("Cancel", "button")
+        time.sleep(1)
+        surf.point(surf.all(lambda n: "Bob Jones" in n, "list item")[0])
+        surf.point(surf.find("Delete"))
+        surf.gone(lambda n: "Bob Jones" in n)
+        surf.close("Addresses and Cards")
+
     def test_a_card(self):
         surf = self.surf
         surf.do("win.forms")
@@ -210,6 +230,8 @@ class FormsTest(SurfTest):
         time.sleep(1)  # (GTK clicks a moment later)
         surf.fields("Card Number")[-1].write("4111 1111 1111 1111")
         surf.fields("Name on the Card")[-1].write("Ann Smith")
+        surf.click("Save", "button")
+        surf.find("Enter the month and year, as 04/28")
         surf.fields("Expires (MM/YY)")[-1].write("12/39")
         surf.click("Save", "button")
         surf.containing("1111")

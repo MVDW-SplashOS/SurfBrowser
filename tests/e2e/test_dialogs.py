@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+from gi.repository import Atspi
 from surf import SurfTest, own_cef, until
 
 PAGES = {
@@ -155,6 +156,46 @@ class SettingsTest(SurfTest):
         was = self.file().get("spell-check", True)
         dialog.all(lambda n: n == "Check Spelling" or "pelling" in n, "check box")[0].click()
         until("the setting", lambda: self.file().get("spell-check") == (not was))
+        surf.close("Settings")
+
+    def test_a_folder_a_choice_and_text(self):
+        surf = self.surf
+        surf.keys("Ctrl+comma")
+        dialog = surf.dialog("Settings")
+        folder = surf.path("Elsewhere")
+        os.makedirs(folder)
+        self.show(dialog, "Save Files To")
+        surf.choose_file(folder)
+        until("the folder", lambda: folder in self.file().values())
+        self.show(dialog, "Search Engine")
+        surf.keys("Down")
+        surf.keys("Enter")
+        until("another engine", lambda: self.file().get("search-engine", "duckduckgo") != "duckduckgo")
+        surf.close("Settings")
+
+    def show(self, dialog, name):
+        """Turns the wheel until the row is in view, and clicks on it."""
+        surf = self.surf
+        surf.point(dialog)
+        row = until(name, lambda: dialog.all(name, "label", showing=False))[0]
+        bottom = surf.input.geometry(surf.input.windows()[-1])[3]
+        for _ in range(60):
+            if 120 < row.spot()[1] < bottom - 120:
+                break
+            wheel = 5 if row.spot()[1] > 120 else 4
+            surf.input.button(wheel, 1)
+            surf.input.button(wheel, 0)
+            time.sleep(0.05)
+        surf.point(row, dy=8)
+
+    def test_own_filters_are_kept(self):
+        surf = self.surf
+        surf.keys("Ctrl+comma")
+        dialog = surf.dialog("Settings")
+        text = next(w for w in dialog.all(showing=False) if w.has(Atspi.StateType.MULTI_LINE))
+        for rule in ("###one", "###two"):
+            text.write(rule)
+        until("them", lambda: "###two" in self.file().values())
         surf.close("Settings")
 
     def test_pages_follow_the_file(self):

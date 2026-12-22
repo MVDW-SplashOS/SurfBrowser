@@ -3,12 +3,13 @@
 //! Like Chrome it records from when it opens; a navigation starts a new
 //! list (keeping the new page's own requests).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
@@ -76,23 +77,25 @@ struct Request {
     failed: Option<String>,
 }
 
-struct Entry {
-    request: Request,
-    row: gtk::ListBoxRow,
-    status: gtk::Label,
-    kind: gtk::Label,
-    size: gtk::Label,
-    time: gtk::Label,
-    name: gtk::Label,
+/// The request a list item stands for.
+fn request_in(item: &glib::Object) -> Ref<'_, Request> {
+    item.downcast_ref::<glib::BoxedAnyObject>().expect("a request").borrow()
 }
 
 pub(crate) struct Network {
     pub root: gtk::Box,
-    list: gtk::ListBox,
+    /// The requests, oldest first, and those the filters let through.
+    store: gio::ListStore,
+    filter: gtk::CustomFilter,
+    filtered: gtk::FilterListModel,
+    selection: gtk::SingleSelection,
+    rows: Rows,
     session: Rc<DevTools>,
-    entries: RefCell<Vec<Entry>>,
-    /// requestId → index in `entries` of its latest request (redirects add rows).
-    by_id: RefCell<HashMap<String, usize>>,
+    /// requestId → number of its latest request (redirects add rows), and the
+    /// number of the first one still in `store`.
+    numbers: RefCell<HashMap<String, usize>>,
+    first: Cell<usize>,
+    summary_due: Cell<bool>,
     search: gtk::SearchEntry,
     types: gtk::DropDown,
     summary: gtk::Label,
@@ -105,7 +108,6 @@ pub(crate) struct Network {
     /// The body shown is the selected request's.
     body_for: Rc<RefCell<Option<String>>>,
     reload: gtk::Button,
-    first_start: Cell<f64>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -191,6 +193,63 @@ fn columns(
     row
 }
 
+/// The rows in view.
+type Rows = Rc<RefCell<Vec<gtk::ListItem>>>;
+
+/// The rows: made once for each place in view, filled for the request there.
+fn row_factory(rows: &Rows) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let (name, status, kind, size, time) =
+            (cell(80, 0.0), cell(46, 1.0), cell(70, 0.0), cell(62, 1.0), cell(56, 1.0));
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        item.set_child(Some(&columns(&name, &status, &kind, &size, &time)));
+    });
+    let r = rows.clone();
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        r.borrow_mut().push(item.clone());
+        fill_row(item);
+    });
+    let r = rows.clone();
+    factory.connect_unbind(move |_, item| r.borrow_mut().retain(|i| i.upcast_ref::<glib::Object>() != item));
+    factory
+}
+
+fn fill_row(item: &gtk::ListItem) {
+    let (Some(request), Some(row)) = (item.item(), item.child()) else { return };
+    let r = &*request_in(&request);
+    let status = match (&r.failed, r.status) {
+        (Some(_), _) => "failed".to_string(),
+        (None, Some(status)) => status.to_string(),
+        (None, None) => "…".to_string(),
+    };
+    let size = match (r.from_cache, r.size) {
+        (true, _) => "cache".to_string(),
+        (false, Some(s)) => size_text(s),
+        _ => String::new(),
+    };
+    let time = r.end.map(|end| time_text(end - r.start)).unwrap_or_default();
+    let texts = [name_of(&r.url), status, short_type(&r.kind).to_string(), size, time];
+    item.set_accessible_label(&r.url);
+    let mut label = row.first_child();
+    for (i, text) in texts.iter().enumerate() {
+        let Some(l) = label.and_downcast::<gtk::Label>() else { return };
+        l.set_label(text);
+        if i == 1 {
+            l.set_tooltip_text(r.failed.as_deref());
+        }
+        label = l.next_sibling();
+    }
+    row.set_tooltip_text(Some(&r.url));
+    if r.failed.is_some() || r.status.is_some_and(|s| s >= 400) {
+        row.add_css_class("error");
+    } else {
+        row.remove_css_class("error");
+    }
+}
+
 impl Network {
     pub fn new(session: Rc<DevTools>, reload_page: impl Fn() + 'static) -> Rc<Self> {
         let search = gtk::SearchEntry::builder().placeholder_text("Filter").hexpand(true).build();
@@ -217,8 +276,21 @@ impl Network {
             &heading("Size", 62, 1.0),
             &heading("Time", 56, 1.0),
         );
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Single)
+        // (only the rows in view are made: a page easily asks for hundreds
+        // of things, and all of Surf waited for their widgets)
+        let rows = Rows::default();
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let filter = gtk::CustomFilter::new(|_| true);
+        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+        let selection = gtk::SingleSelection::builder()
+            .model(&filtered)
+            .autoselect(false)
+            .can_unselect(true)
+            .selected(gtk::INVALID_LIST_POSITION)
+            .build();
+        let list = gtk::ListView::builder()
+            .model(&selection)
+            .factory(&row_factory(&rows))
             .css_classes(["devtools-network"])
             .build();
         let reload = gtk::Button::builder().label("Reload Page").halign(gtk::Align::Center).build();
@@ -307,10 +379,15 @@ impl Network {
 
         let network = Rc::new(Self {
             root,
-            list,
+            store,
+            filter,
+            filtered,
+            selection,
+            rows,
             session,
-            entries: RefCell::default(),
-            by_id: RefCell::default(),
+            numbers: RefCell::default(),
+            first: Cell::new(0),
+            summary_due: Cell::new(false),
             search,
             types,
             summary,
@@ -322,7 +399,6 @@ impl Network {
             selected: RefCell::default(),
             body_for: Rc::default(),
             reload,
-            first_start: Cell::new(0.0),
         });
         network.reload.connect_clicked(move |_| reload_page());
         let weak = Rc::downgrade(&network);
@@ -334,23 +410,23 @@ impl Network {
         let weak = Rc::downgrade(&network);
         network.search.connect_search_changed(move |_| {
             if let Some(n) = weak.upgrade() {
-                n.list.invalidate_filter();
+                n.filter.changed(gtk::FilterChange::Different);
                 n.update_summary();
             }
         });
         let weak = Rc::downgrade(&network);
         network.types.connect_selected_notify(move |_| {
             if let Some(n) = weak.upgrade() {
-                n.list.invalidate_filter();
+                n.filter.changed(gtk::FilterChange::Different);
                 n.update_summary();
             }
         });
         let weak = Rc::downgrade(&network);
-        network.list.set_filter_func(move |row| weak.upgrade().is_none_or(|n| n.shown(row)));
+        network.filter.set_filter_func(move |item| weak.upgrade().is_none_or(|n| n.shown(&request_in(item))));
         let weak = Rc::downgrade(&network);
-        network.list.connect_row_selected(move |_, row| {
+        network.selection.connect_selected_item_notify(move |selection| {
             let Some(n) = weak.upgrade() else { return };
-            let id = row.map(|r| r.widget_name().to_string());
+            let id = selection.selected_item().map(|item| request_in(&item).id.clone());
             *n.selected.borrow_mut() = id.clone();
             n.details.set_visible(id.is_some());
             n.show_details();
@@ -358,7 +434,7 @@ impl Network {
         let weak = Rc::downgrade(&network);
         close.connect_clicked(move |_| {
             if let Some(n) = weak.upgrade() {
-                n.list.unselect_all();
+                n.selection.set_selected(gtk::INVALID_LIST_POSITION);
             }
         });
         let weak = Rc::downgrade(&network);
@@ -380,129 +456,107 @@ impl Network {
         network
     }
 
-    /// Whether a row passes the search and type filters.
-    fn shown(&self, row: &gtk::ListBoxRow) -> bool {
-        let entries = self.entries.borrow();
-        let Some(e) = entries.iter().find(|e| e.row == *row) else { return true };
+    /// Whether a request passes the search and type filters.
+    fn shown(&self, r: &Request) -> bool {
         let words = self.search.text().to_lowercase();
-        if !words.is_empty() && !e.request.url.to_lowercase().contains(&words) {
+        if !words.is_empty() && !r.url.to_lowercase().contains(&words) {
             return false;
         }
         let (_, kinds) = TYPES[(self.types.selected() as usize).min(TYPES.len() - 1)];
-        kinds.is_empty() || kinds.contains(&e.request.kind.as_str())
+        kinds.is_empty() || kinds.contains(&r.kind.as_str())
     }
 
-    fn update_summary(&self) {
-        let entries = self.entries.borrow();
-        let shown: Vec<&Entry> = entries.iter().filter(|e| e.row.is_child_visible()).collect();
-        let bytes: f64 = shown.iter().filter_map(|e| e.request.size).sum();
-        let end = shown.iter().filter_map(|e| e.request.end).fold(0.0f64, f64::max);
-        let mut text = format!(
-            "{} request{} · {} transferred",
-            shown.len(),
-            if shown.len() == 1 { "" } else { "s" },
-            size_text(bytes)
-        );
-        if end > 0.0 && self.first_start.get() > 0.0 {
-            text.push_str(&format!(" · finished in {}", time_text(end - self.first_start.get())));
+    /// The line at the bottom, a moment from now: once for all that comes
+    /// until then.
+    fn update_summary(self: &Rc<Self>) {
+        self.empty.set_visible(self.store.n_items() == 0);
+        if self.summary_due.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(100), move || {
+            if let Some(n) = weak.upgrade() {
+                n.summary_due.set(false);
+                n.show_summary();
+            }
+        });
+    }
+
+    fn show_summary(&self) {
+        let count = self.filtered.n_items();
+        let (mut bytes, mut end) = (0.0, 0.0f64);
+        for item in self.filtered.iter::<glib::Object>().flatten() {
+            let r = request_in(&item);
+            bytes += r.size.unwrap_or_default();
+            end = end.max(r.end.unwrap_or_default());
+        }
+        let mut text =
+            format!("{count} request{} · {} transferred", if count == 1 { "" } else { "s" }, size_text(bytes));
+        let start = self.request(0).map_or(0.0, |item| request_in(&item).start);
+        if end > 0.0 && start > 0.0 {
+            text.push_str(&format!(" · finished in {}", time_text(end - start)));
         }
         self.summary.set_label(&text);
-        self.empty.set_visible(entries.is_empty());
     }
 
     /// Empties the list; `keep_loader` keeps that navigation's requests.
-    pub fn clear(&self, keep_loader: Option<&str>) {
-        let mut entries = self.entries.borrow_mut();
-        let old = std::mem::take(&mut *entries);
-        for e in old {
-            if keep_loader.is_some_and(|l| !l.is_empty() && l == e.request.loader) {
-                entries.push(e);
-            } else {
-                self.list.remove(&e.row);
-            }
-        }
-        let mut by_id = self.by_id.borrow_mut();
-        by_id.clear();
-        for (i, e) in entries.iter().enumerate() {
-            by_id.insert(e.request.id.clone(), i);
-        }
-        self.first_start.set(entries.first().map_or(0.0, |e| e.request.start));
-        drop((entries, by_id));
+    pub fn clear(self: &Rc<Self>, keep_loader: Option<&str>) {
+        let kept: Vec<glib::Object> = self
+            .store
+            .iter::<glib::Object>()
+            .flatten()
+            .filter(|item| keep_loader.is_some_and(|l| !l.is_empty() && l == request_in(item).loader))
+            .collect();
+        self.first.set(0);
+        let numbers = kept.iter().enumerate().map(|(i, item)| (request_in(item).id.clone(), i)).collect();
+        self.numbers.replace(numbers);
+        self.store.splice(0, self.store.n_items(), &kept);
         self.update_summary();
     }
 
-    fn refresh(&self, index: usize) {
-        let entries = self.entries.borrow();
-        let Some(e) = entries.get(index) else { return };
-        let r = &e.request;
-        e.name.set_label(&name_of(&r.url));
-        e.row.set_tooltip_text(Some(&r.url));
-        e.kind.set_label(short_type(&r.kind));
-        match (&r.failed, r.status) {
-            (Some(error), _) => {
-                e.status.set_label("failed");
-                e.status.set_tooltip_text(Some(error));
-                e.row.add_css_class("error");
-            }
-            (None, Some(status)) => {
-                e.status.set_label(&status.to_string());
-                if status >= 400 {
-                    e.row.add_css_class("error");
-                }
-            }
-            (None, None) => e.status.set_label("…"),
-        }
-        e.size.set_label(&match (r.from_cache, r.size) {
-            (true, _) => "cache".to_string(),
-            (false, Some(s)) => size_text(s),
-            _ => String::new(),
-        });
-        e.time.set_label(&r.end.map(|end| time_text(end - r.start)).unwrap_or_default());
+    fn request(&self, index: usize) -> Option<glib::Object> {
+        self.store.item(index as u32)
     }
 
-    fn add(&self, request: Request) -> usize {
-        let (name, status, kind, size, time) =
-            (cell(80, 0.0), cell(46, 1.0), cell(70, 0.0), cell(62, 1.0), cell(56, 1.0));
-        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let row = gtk::ListBoxRow::builder().child(&columns(&name, &status, &kind, &size, &time)).build();
-        row.set_widget_name(&request.id);
-        if self.entries.borrow().is_empty() {
-            self.first_start.set(request.start);
-        }
-        self.list.append(&row);
-        let mut entries = self.entries.borrow_mut();
-        let id = request.id.clone();
-        entries.push(Entry { request, row, status, kind, size, time, name });
-        let index = entries.len() - 1;
-        self.by_id.borrow_mut().insert(id, index);
-        drop(entries);
-        if self.entries.borrow().len() > MAX_REQUESTS {
-            let first = self.entries.borrow_mut().remove(0);
-            self.list.remove(&first.row);
-            let mut by_id = self.by_id.borrow_mut();
-            by_id.clear();
-            for (i, e) in self.entries.borrow().iter().enumerate() {
-                by_id.insert(e.request.id.clone(), i);
-            }
-            return index - 1;
-        }
-        index
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.numbers.borrow().get(id)?.checked_sub(self.first.get())
     }
 
-    fn with_request(&self, id: &str, f: impl FnOnce(&mut Request)) {
-        let Some(index) = self.by_id.borrow().get(id).copied() else { return };
-        if let Some(e) = self.entries.borrow_mut().get_mut(index) {
-            f(&mut e.request);
+    fn add(self: &Rc<Self>, request: Request) {
+        let number = self.first.get() + self.store.n_items() as usize;
+        self.numbers.borrow_mut().insert(request.id.clone(), number);
+        self.store.append(&glib::BoxedAnyObject::new(request));
+        if self.store.n_items() as usize > MAX_REQUESTS {
+            let oldest = self.request(0).map(|item| request_in(&item).id.clone()).unwrap_or_default();
+            // (a redirect has its request's id: the newest has the number)
+            if self.index_of(&oldest) == Some(0) {
+                self.numbers.borrow_mut().remove(&oldest);
+            }
+            self.first.set(self.first.get() + 1);
+            self.store.remove(0);
         }
-        self.refresh(index);
-        self.list.invalidate_filter();
+        self.update_summary();
+    }
+
+    fn with_request(self: &Rc<Self>, id: &str, f: impl FnOnce(&mut Request)) {
+        let Some((index, item)) = self.index_of(id).and_then(|i| Some((i, self.request(i)?))) else { return };
+        if let Some(item) = item.downcast_ref::<glib::BoxedAnyObject>() {
+            f(&mut item.borrow_mut::<Request>());
+        }
+        // filtered by what it is now, and its row filled again (GTK does not
+        // for an item it has already)
+        self.store.items_changed(index as u32, 1, 1);
+        let row = self.rows.borrow().iter().find(|row| row.item().as_ref() == Some(&item)).cloned();
+        if let Some(row) = row {
+            fill_row(&row);
+        }
         self.update_summary();
         if self.selected.borrow().as_deref() == Some(id) {
             self.show_headers();
         }
     }
 
-    pub fn on_event(&self, method: &str, p: &Value) {
+    pub fn on_event(self: &Rc<Self>, method: &str, p: &Value) {
         let id = str_of(p, "requestId").to_string();
         match method {
             "Network.requestWillBeSent" => {
@@ -526,10 +580,7 @@ impl Network {
                     start: p.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0),
                     ..Default::default()
                 };
-                let index = self.add(r);
-                self.refresh(index);
-                self.list.invalidate_filter();
-                self.update_summary();
+                self.add(r);
             }
             "Network.requestServedFromCache" => self.with_request(&id, |r| r.from_cache = true),
             "Network.responseReceived" => {
@@ -576,9 +627,7 @@ impl Network {
                     kind: "WebSocket".into(),
                     ..Default::default()
                 };
-                let index = self.add(r);
-                self.refresh(index);
-                self.update_summary();
+                self.add(r);
             }
             "Network.webSocketHandshakeResponseReceived" => self.with_request(&id, |r| {
                 r.status = p.pointer("/response/status").and_then(Value::as_i64);
@@ -588,9 +637,8 @@ impl Network {
         }
     }
 
-    fn selected_index(&self) -> Option<usize> {
-        let id = self.selected.borrow().clone()?;
-        self.by_id.borrow().get(&id).copied()
+    fn selected_request(&self) -> Option<glib::Object> {
+        self.request(self.index_of(self.selected.borrow().as_deref()?)?)
     }
 
     fn show_details(&self) {
@@ -603,9 +651,8 @@ impl Network {
         while let Some(c) = self.headers.first_child() {
             self.headers.remove(&c);
         }
-        let Some(index) = self.selected_index() else { return };
-        let entries = self.entries.borrow();
-        let r = &entries[index].request;
+        let Some(item) = self.selected_request() else { return };
+        let r = request_in(&item);
         let section = |title: &str| {
             self.headers
                 .append(&gtk::Label::builder().label(title).xalign(0.0).margin_top(8).css_classes(["heading"]).build());
@@ -679,7 +726,7 @@ impl Network {
         while let Some(c) = self.body.first_child() {
             self.body.remove(&c);
         }
-        let mime = self.selected_index().map(|i| self.entries.borrow()[i].request.mime.clone()).unwrap_or_default();
+        let mime = self.selected_request().map(|item| request_in(&item).mime.clone()).unwrap_or_default();
         let body = self.body.clone();
         let wanted = id.clone();
         let selected = Rc::downgrade(&self.body_for);

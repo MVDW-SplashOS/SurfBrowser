@@ -25,10 +25,21 @@ class TorTest(SurfTest):
         until("the page", lambda: "Hidden" in surf.tabs())
         surf.click("Tor Circuit for This Site", "button")
         surf.containing("Germany")
-        surf.click("New Circuit for This Site")
+        surf.click("New Circuit for This Site", "button")
+        until("a new one", lambda: "new Tor circuit for surfhidden.onion: yes" in surf.output())
         surf.page("http://surfhidden.onion/")
+        surf.do("win.new-site-circuit")
+        surf.page("http://surfhidden.onion/")
+        # one of the ordinary web, over two routes
+        surf.enter("http://surfplain.net/")
+        surf.click("Continue to HTTP Site", "button")
+        surf.page("http://surfplain.net/")
+        surf.click("Tor Circuit for This Site", "button")
+        surf.containing("Exit")
+        surf.containing("a second route to the same exit")
+        surf.keys("Esc")
         surf.do("win.new-tor-circuits")
-        surf.page("http://surfhidden.onion/")
+        surf.page("http://surfplain.net/")
         for w in surf.windows():
             if "win.new-tor-circuits" in w.actions():
                 surf.do("win.close-tab", w)
