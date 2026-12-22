@@ -1015,4 +1015,79 @@ mod tests {
         run.step();
         assert_eq!(page.state.borrow().log.iter().filter(|l| l.ends_with(".click()")).count(), 2);
     }
+
+    /// What `play` finds on a page: not everything, and some of it late,
+    /// but always the same for a `seed`.
+    fn mix(text: &str, seed: u32) -> u32 {
+        let h =
+            format!("{seed}:{text}").encode_utf16().fold(2166136261u32, |h, c| (h ^ c as u32).wrapping_mul(16777619));
+        h ^ (h >> 15)
+    }
+
+    /// Every path a rule asks about, in front and in the middle.
+    fn paths(rule: &Json, into: &mut Vec<String>) {
+        if let Some(list) = rule.as_array() {
+            if let (Some("path-starts" | "path-has"), Some(p)) = (rule[0].as_str(), rule[1].as_str()) {
+                into.push(p.to_string());
+            }
+            list.iter().for_each(|r| paths(r, into));
+        } else if let Some(map) = rule.as_object() {
+            map.values().for_each(|r| paths(r, into));
+        }
+    }
+
+    /// Every rule does what it did when it was compared with the scripts it
+    /// comes from (played.txt: a hash of all steps, on four pages).
+    /// After an import, or a change that is meant: look at what is different,
+    /// then run with SURF_PLAYED=write.
+    #[test]
+    fn every_rule_does_what_it_did() {
+        let mut played = String::new();
+        let mut all = |kind: &str, host: &str, rule: &Json, handler: fn() -> Handler| {
+            let mut on = vec!["/".to_string()];
+            paths(rule, &mut on);
+            let mut hash = 0;
+            for path in on {
+                for seed in 0..4 {
+                    let mut page = Fake::new(host);
+                    page.path = path.clone();
+                    page.found = Box::new(move |id, asked| match seed {
+                        0 => false,
+                        1 => true,
+                        _ => {
+                            let m = mix(id, seed);
+                            !m.is_multiple_of(4) && asked > (m >> 8) as usize % 9
+                        }
+                    });
+                    page.odd = Box::new(move |what| seed > 0 && mix(what, seed).is_multiple_of(3));
+                    hash = mix(&play(page, handler()).join("\n"), hash);
+                }
+            }
+            played += &format!("{kind} {host} {hash:08x}\n");
+        };
+        for table in ["parts", "hosts"] {
+            for (host, rule) in data()["clicks"][table].as_object().unwrap() {
+                let host = if table == "parts" { format!("{host}.example") } else { host.clone() };
+                all("click", &host, rule, || Handler::Click);
+            }
+        }
+        for (kind, table, handler) in [
+            ("session", "session", (|| Handler::SessionStorage) as fn() -> Handler),
+            ("local", "local", || Handler::LocalStorage),
+            ("cookies", "cookies", || Handler::Cookies),
+        ] {
+            for host in data()[table].as_object().unwrap().keys() {
+                all(kind, host, &Json::Null, handler);
+            }
+        }
+        all("google", "consent.google.com", &Json::Null, || Handler::Google);
+        all("default", "unknown.example", &Json::Null, || Handler::Default);
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/played.txt");
+        if std::env::var("SURF_PLAYED").is_ok_and(|v| v == "write") {
+            std::fs::write(file, &played).unwrap();
+        }
+        let before = std::fs::read_to_string(file).unwrap();
+        let different: Vec<_> = played.lines().filter(|l| !before.lines().any(|b| b == *l)).take(20).collect();
+        assert!(different.is_empty() && before.lines().count() == played.lines().count(), "{different:#?}");
+    }
 }

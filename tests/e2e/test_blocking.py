@@ -173,6 +173,8 @@ class CookieBannersTest(SurfTest):
         + "<script>addEventListener('message', e => clicks.push(e.data))</script>",
         "https://www.dailymotion.com/embed/1": "<button class=np_DialogConsent-accept "
         "onclick=\"parent.postMessage('player', '*')\">OK</button>",
+        # left before its banner is there
+        "https://www.bol.example/": "<title>Next</title>",
         # changed objects of the page do no harm
         "https://broken.example/": "<title>Broken</title><script>delete window.Reflect; document.querySelectorAll = null</script>",
     }  # fmt: skip
@@ -208,6 +210,20 @@ class CookieBannersTest(SurfTest):
             until("it", lambda: self.surf.page(address).js(wanted), 12)
             time.sleep(1.5)
             self.assertLessEqual(self.web.requests.count(("GET", address)), 3)
+
+    def test_a_page_gone_back_to(self):
+        surf, address = self.surf, "https://www.pentaxforum.nl/late"
+        self.web.pages[address] = banner(
+            "<script>addEventListener('pageshow', e => { if (e.persisted) { window.kept = true; setTimeout(() => "
+            "document.body.insertAdjacentHTML('beforeend', '<div class=note><input id=ok type=button "
+            "value=\"cookies accepteren\"></div>'), 1500) } })</script>"
+        )
+        surf.go(address)
+        surf.go("https://www.bol.example/")
+        time.sleep(0.5)
+        surf.keys("Alt+Left")
+        until("the page again", lambda: surf.page(address).js("window.kept"))
+        until("its banner clicked", lambda: surf.page(address).js("clicks") == ["ok"], 12)
 
     def test_a_player_in_a_frame(self):
         self.clicks("https://news.example/", "player")

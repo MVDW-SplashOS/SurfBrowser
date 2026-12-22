@@ -132,6 +132,9 @@ struct Work {
     page: Page,
     /// Once the document is there.
     run: Option<Run<V8Dom>>,
+    /// Which [`Step`] is the next. None while the page is left, but kept
+    /// for going back to it.
+    turn: Option<u64>,
 }
 
 thread_local! {
@@ -158,20 +161,26 @@ fn with(id: u64, f: impl FnOnce(&mut Work)) {
 }
 
 /// The next step, when it is due.
-fn schedule(id: u64, work: &Work) {
+fn schedule(id: u64, work: &mut Work) {
+    let Some(turn) = &mut work.turn else { return };
     if let Some(after) = work.run.as_ref().and_then(Run::next) {
-        post_delayed_task(ThreadId::RENDERER, Some(&mut Step::new(id)), after as i64);
+        *turn = LAST.replace(LAST.get() + 1);
+        post_delayed_task(ThreadId::RENDERER, Some(&mut Step::new(id, *turn)), after as i64);
     }
 }
 
 wrap_task! {
     struct Step {
         id: u64,
+        turn: u64,
     }
 
     impl Task {
         fn execute(&self) {
             with(self.id, |work| {
+                if work.turn != Some(self.turn) {
+                    return;
+                }
                 if let Some(run) = &mut work.run {
                     run.step();
                 }
@@ -188,6 +197,8 @@ enum When {
     Changed,
     Loaded,
     Left,
+    /// Shown, also when gone back to.
+    Shown,
 }
 
 wrap_v8_handler! {
@@ -216,8 +227,21 @@ wrap_v8_handler! {
                 }),
                 When::Loaded => with(self.id, |work| start(self.id, work)),
                 When::Left => {
-                    WORK.with_borrow_mut(|w| w.remove(&self.id));
+                    let event = arguments.and_then(|a| a.first()?.as_ref());
+                    let kept = event.and_then(|e| get(e, "persisted")).is_some_and(|p| p.bool_value() == 1);
+                    WORK.with_borrow_mut(|w| match w.get_mut(&self.id) {
+                        Some(work) if kept => work.turn = None,
+                        _ => {
+                            w.remove(&self.id);
+                        }
+                    });
                 }
+                When::Shown => with(self.id, |work| {
+                    if work.turn.is_none() {
+                        work.turn = Some(0);
+                        schedule(self.id, work);
+                    }
+                }),
             }
             1
         }
@@ -258,7 +282,7 @@ pub(crate) fn attach(context: &V8Context, page: Page) {
             call(&observer, "observe", &[Some(document.clone()), options]);
         }
     }
-    let mut work = Work { context: context.clone(), dom: dom.clone(), page, run: None };
+    let mut work = Work { context: context.clone(), dom: dom.clone(), page, run: None, turn: Some(0) };
     let loading = matches!(dom.get(&document, "readyState"), PageValue::Text(t) if t == "loading");
     if loading {
         call(&document, "addEventListener", &[text("DOMContentLoaded"), listener(id, When::Loaded)]);
@@ -266,6 +290,7 @@ pub(crate) fn attach(context: &V8Context, page: Page) {
         start(id, &mut work);
     }
     call(&dom.window, "addEventListener", &[text("pagehide"), listener(id, When::Left)]);
+    call(&dom.window, "addEventListener", &[text("pageshow"), listener(id, When::Shown)]);
     WORK.with_borrow_mut(|w| {
         // (of documents that are gone)
         w.retain(|_, work| work.context.is_valid() == 1);
