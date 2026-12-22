@@ -127,6 +127,19 @@ class TabStripTest(SurfTest):
         # (the pointer still where the tab was)
         until("the button beside the last tab", lambda: self.plus() < before - 150)
 
+    def test_the_mouses_back_button(self):
+        surf = self.surf
+        self.web.pages.update({"/before": "<title>Before</title>", "/after": "<title>After</title>"})
+        surf.go(self.web.url("/before"))
+        surf.go(self.web.url("/after"))
+        self.press(600, 500, 8)
+        time.sleep(0.5)
+        self.assertIn("After", surf.tabs())
+        self.release(8)
+        until("the page before", lambda: "Before" in surf.tabs())
+        surf.input.click(600, 500, 9)
+        until("the page after", lambda: "After" in surf.tabs())
+
     def test_a_press_counts_when_let_go(self):
         surf = self.surf
         tabs = len(surf.tabs())
@@ -144,3 +157,23 @@ class TabStripTest(SurfTest):
         self.assertEqual(len(surf.tabs()), tabs + 1)
         self.release(2)
         until("the tab gone", lambda: len(surf.tabs()) == tabs)
+
+
+class NewTabPageTest(SurfTest):
+    pages = {"/": "<title>Often Seen</title>"}
+
+    def test_a_tiles_middle_click(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.keys("Ctrl+t")
+        # (named by its letter and title)
+        until("the tile", lambda: surf.all("L Often Seen", "button"))
+        x, y = surf.find("L Often Seen", "button").spot()
+        surf.input.move(x, y)
+        time.sleep(0.4)
+        surf.input.button(2, 1)
+        time.sleep(0.5)
+        self.assertEqual(len(surf.tabs()), 2)
+        surf.input.button(2, 0)
+        until("its page in a new tab", lambda: len(surf.tabs()) == 3)
+        until("it loaded", lambda: surf.tabs().count("Often Seen") == 2)

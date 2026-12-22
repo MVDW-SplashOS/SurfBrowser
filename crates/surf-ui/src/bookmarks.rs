@@ -782,21 +782,14 @@ fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
     button.connect_clicked(move |_| o(&url, Target::Here));
     drag_source(&button, &b.url);
     // middle click: a new tab; right click: the bookmark's menu
-    let click = gtk::GestureClick::builder().button(0).build();
+    let (o, url) = (open.clone(), b.url.clone());
+    crate::ui::on_middle_click(&button, move || o(&url, Target::NewTab));
+    let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
     let url = b.url.clone();
     click.connect_pressed(move |g, _, x, y| {
         let Some(button) = g.widget() else { return };
-        match g.current_button() {
-            2 => {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                open(&url, Target::NewTab);
-            }
-            3 => {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                bookmark_menu(&button, x, y, &url, open.clone(), private);
-            }
-            _ => {}
-        }
+        g.set_state(gtk::EventSequenceState::Claimed);
+        bookmark_menu(&button, x, y, &url, open.clone(), private);
     });
     button.add_controller(click);
     button

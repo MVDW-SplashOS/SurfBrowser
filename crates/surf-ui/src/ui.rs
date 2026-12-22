@@ -179,3 +179,18 @@ pub(crate) fn popup_at(popover: &gtk::PopoverMenu, parent: &gtk::Widget, x: f64,
         }
     });
 }
+
+/// A click with the middle button on `widget`, as its own click: when it is
+/// let go there.
+pub fn on_middle_click(widget: &impl IsA<gtk::Widget>, f: impl Fn() + 'static) {
+    let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_MIDDLE).build();
+    click.connect_pressed(|g, _, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+    });
+    click.connect_released(move |g, _, x, y| {
+        if g.widget().is_some_and(|w| w.contains(x, y)) {
+            f();
+        }
+    });
+    widget.add_controller(click);
+}

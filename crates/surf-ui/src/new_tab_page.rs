@@ -246,20 +246,14 @@ fn tile(site: &history::Entry, view: &WebView, open_new_tab: Rc<dyn Fn(&str)>) -
             v.grab_focus();
         }
     });
-    let click = gtk::GestureClick::builder().button(0).build();
     let url = site.url.clone();
-    click.connect_pressed(move |g, _, x, y| match g.current_button() {
-        2 => {
-            g.set_state(gtk::EventSequenceState::Claimed);
-            open_new_tab(&url);
+    crate::ui::on_middle_click(&button, move || open_new_tab(&url));
+    let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
+    click.connect_pressed(move |g, _, x, y| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        if let Some(w) = g.widget() {
+            remove_menu(&w, x, y, &host);
         }
-        3 => {
-            g.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(w) = g.widget() {
-                remove_menu(&w, x, y, &host);
-            }
-        }
-        _ => {}
     });
     button.add_controller(click);
     button.upcast()

@@ -1710,22 +1710,25 @@ impl Inner {
 
         self.connect_tab_menu();
 
-        // the mouse's back and forward buttons, anywhere in the window
-        let buttons = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        // the mouse's back and forward buttons, anywhere in the window: when
+        // let go. (Not a gesture: GTK cancels one here between the press and
+        // the release about every other time.)
+        let buttons = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
-        buttons.connect_pressed(move |g, _, _, _| {
-            let button = g.current_button();
-            if !(button == 8 || button == 9) {
-                return;
-            }
-            g.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(view) = this.upgrade().and_then(|t| t.current()) {
+        buttons.connect_event(move |_, event| {
+            let Some(button @ (8 | 9)) = event.downcast_ref::<gtk::gdk::ButtonEvent>().map(|e| e.button()) else {
+                return glib::Propagation::Proceed;
+            };
+            if event.event_type() == gtk::gdk::EventType::ButtonRelease
+                && let Some(view) = this.upgrade().and_then(|t| t.current())
+            {
                 if button == 8 {
                     view.go_back();
                 } else {
                     view.go_forward();
                 }
             }
+            glib::Propagation::Stop
         });
         self.window.add_controller(buttons);
 
