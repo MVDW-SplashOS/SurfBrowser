@@ -210,8 +210,10 @@ fn popover(
     }
 
     let answers = crate::prompts::site_answers(view);
+    let origin = crate::site_info::origin_of(&url);
+    let apps = crate::prompts::apps_of(view.is_private(), &origin);
     section("Permissions");
-    if answers.is_empty() {
+    if answers.is_empty() && apps.is_empty() {
         content.append(
             &gtk::Label::builder()
                 .label("The site has not asked for any")
@@ -226,6 +228,15 @@ fn popover(
         let (_, _, switch) = line(Some(icon), text, allowed, true);
         let view = view.clone();
         switch.connect_active_notify(move |switch| crate::prompts::set_answer(&view, p, switch.is_active()));
+    }
+    for (scheme, allowed) in &apps {
+        let name = crate::app_links::name_of(scheme);
+        let (row, _, switch) = line(Some("send-to-symbolic"), &format!("Open {name} without asking"), *allowed, true);
+        row.set_tooltip_text(Some(&format!("“{scheme}” links")));
+        let (view, origin, scheme) = (view.clone(), origin.clone(), scheme.clone());
+        switch.connect_active_notify(move |switch| {
+            crate::prompts::allow_app(&view, &origin, &scheme, switch.is_active());
+        });
     }
 
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -247,7 +258,7 @@ fn popover(
     let footer = gtk::Box::builder().spacing(6).build();
     let reset = gtk::Button::builder()
         .label("Reset Permissions")
-        .sensitive(!answers.is_empty())
+        .sensitive(!(answers.is_empty() && apps.is_empty()))
         .hexpand(true)
         .halign(gtk::Align::Start)
         .css_classes(["flat"])

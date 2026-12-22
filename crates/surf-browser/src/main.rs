@@ -149,6 +149,7 @@ fn main() -> ExitCode {
     surf_ui::downloads::install();
     surf_ui::file_chooser::install();
     surf_ui::prompts::install();
+    surf_ui::app_links::install();
     surf_ui::passwords::install();
     surf_ui::forms::install();
     surf_ui::translate::install();

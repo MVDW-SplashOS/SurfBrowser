@@ -18,12 +18,12 @@ psl = "2"
 gtk.workspace = true
 adw.workspace = true
 surf-engine.workspace = true
+cef-dll-sys.workspace = true
 surf-extensions.workspace = true
 ureq.workspace = true
 sha1_smol = "1"
 # (gtk-rs moved its Unix-only parts out of gio and glib)
 gio-unix = "0.22"
-glib-unix = "0.22"
 gdk4-wayland = { version = "0.11", features = ["v4_10"] }
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }

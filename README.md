@@ -609,6 +609,14 @@ browser does (`site_permissions` in the database; a private or Tor window's
 until the browser closes). Site Settings (below) lists a site's answers, to
 switch them, with Reset Permissions.
 
+A link for another app (`mailto:`, `steam:`, `roblox-player:`; `app_links.rs`
+in both crates) asks "Open Steam?" with the name of the app that has the
+`x-scheme-handler`, and "Always allow" per site and kind of link; `mailto:`
+opens at once, as in Chrome. A frame of another site is always asked about, a
+page that was told no asks again only after a click or key in it, and in a Tor window the
+question says that the app goes around Tor. Without an app for it, a dialog
+says so.
+
 ### Content blocking data
 
 The browser reads `$XDG_DATA_HOME/surf-browser/adblock/` (or the directory in
@@ -775,6 +783,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
 | `SURF_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL or after GPU frames failed |
 | `SURF_NO_WELCOME` | no welcome and import dialog on the first start |
+| `SURF_TEST_TRANSLATOR` | debug builds: a script in place of the translator (`translate/worker.js`) |
 | `SURF_TEST_STOCK_CEF` | debug builds: do without what Surf's own CEF adds |
 | `SURF_TEST_NO_FRAMES` | drop frames while GPU frames are tried (tests the fallback) |
 | `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |
@@ -826,6 +835,9 @@ engine/README.md), `adblock` changes its matching between versions.
   (`gpu-render-node`), else the one GTK draws on; when that fails, the next
   start tries the other GPU before CPU frames. Buffers can fail on one GPU
   and work on another: a Radeon 890M next to a Radeon RX 7600 makes none.
+- GTK can crash while Surf closes when something reads the screen: it answers
+  a question about a widget that has just gone (seen with GTK 4.18 in about
+  one of 40 test runs under load; the pages and the session are saved by then).
 - Importing brings bookmarks, history, site icons, cookies, extensions and
   (from Chromium browsers) passwords; not open tabs. Firefox's passwords
   come over as the CSV file it exports (Passwords, the folder button).

@@ -516,7 +516,7 @@ wrap_resource_request_handler! {
                 // (a page without a script would get no host.js)
                 "" => ("text/html", b"<!doctype html><script>0</script>".to_vec()),
                 "bergamot-translator.js" => ("text/javascript", GLUE.to_vec()),
-                "worker.js" => ("text/javascript", WORKER.to_vec()),
+                "worker.js" => ("text/javascript", worker()),
                 "bergamot-translator.wasm" => ("application/wasm", unpack(WASM)?),
                 _ => {
                     let path = FILES.lock().ok()?.as_ref()?.get(name)?.clone();
@@ -527,6 +527,12 @@ wrap_resource_request_handler! {
             Some(crate::adblock::respond(mime, Arc::new(body)))
         }
     }
+}
+
+/// (tests: another, that needs no real models)
+fn worker() -> Vec<u8> {
+    let other = std::env::var_os("SURF_TEST_TRANSLATOR").filter(|_| cfg!(debug_assertions));
+    other.and_then(|path| std::fs::read(path).ok()).unwrap_or_else(|| WORKER.to_vec())
 }
 
 /// Unpacks a zstd file.

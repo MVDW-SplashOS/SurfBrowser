@@ -218,9 +218,11 @@ pub fn button(current: impl Fn() -> Option<WebView> + 'static) -> gtk::MenuButto
     button.set_popover(Some(&popover));
     let current = Rc::new(current);
     let c = current.clone();
-    popover.connect_show(move |p| match c() {
-        Some(view) => p.set_child(Some(&content(&view))),
-        None => p.popdown(),
+    // (before it shows: an empty popover closed again at once, every other time)
+    button.set_create_popup_func(move |b| {
+        if let Some(p) = b.popover().and_downcast::<gtk::Popover>() {
+            p.set_child(c().map(|view| content(&view)).as_ref());
+        }
     });
     // (not while the page is being looked up: the content goes with it)
     popover.connect_closed(|p| p.set_child(gtk::Widget::NONE));

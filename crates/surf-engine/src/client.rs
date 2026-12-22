@@ -599,12 +599,12 @@ wrap_life_span_handler! {
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             target_frame_name: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             window_info: Option<&mut WindowInfo>,
             client: Option<&mut Option<Client>>,
@@ -614,6 +614,13 @@ wrap_life_span_handler! {
         ) -> ::std::os::raw::c_int {
             let Some(view) = self.view.upgrade() else { return 1 };
             let select = !is_background(&target_disposition);
+            // for an app: no empty tab
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if crate::downloads::hand_over(&url)
+                || crate::app_links::hand_over(Some(&view), frame.as_deref(), &url, user_gesture != 0)
+            {
+                return 1;
+            }
             if let (Some(window_info), Some(client), Some(settings)) = (window_info, client, settings) {
                 // Picture-in-Picture (pip.rs)
                 let name = target_frame_name.map(|n| n.to_string()).unwrap_or_default();
@@ -711,10 +718,10 @@ wrap_request_handler! {
         fn on_open_urlfrom_tab(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             target_url: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             use sys::cef_window_open_disposition_t as D;
             let new_tab = matches!(
@@ -723,7 +730,10 @@ wrap_request_handler! {
             );
             match (new_tab, self.view.upgrade(), target_url) {
                 (true, Some(view), Some(url)) => {
-                    view.request_new_tab(&url.to_string(), !is_background(&target_disposition));
+                    let url = url.to_string();
+                    if !crate::app_links::hand_over(Some(&view), frame.as_deref(), &url, user_gesture != 0) {
+                        view.request_new_tab(&url, !is_background(&target_disposition));
+                    }
                     1
                 }
                 _ => 0,
@@ -853,7 +863,7 @@ wrap_request_handler! {
             _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
             is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             let Some(request) = request else { return 0 };
@@ -862,7 +872,11 @@ wrap_request_handler! {
             if crate::downloads::hand_over(&url) {
                 return 1;
             }
-            let (Some(view), Some(frame)) = (self.view.upgrade(), frame) else { return 0 };
+            let view = self.view.upgrade();
+            if crate::app_links::hand_over(view.as_ref(), frame.as_deref(), &url, user_gesture != 0) {
+                return 1;
+            }
+            let (Some(view), Some(frame)) = (view, frame) else { return 0 };
             if frame.is_main() != 1 {
                 return 0;
             }

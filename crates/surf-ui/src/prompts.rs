@@ -529,24 +529,52 @@ fn remembered(view: &WebView, request: &PermissionRequest) -> Option<Vec<Permiss
 }
 
 fn remember(view: &WebView, origin: &str, permissions: &[Permission], allowed: bool) {
-    let private = view.is_private();
+    let keys: Vec<&str> = permissions.iter().map(|p| p.key()).collect();
+    keep(view.is_private(), origin, &keys, allowed);
+}
+
+fn keep(private: bool, origin: &str, keys: &[&str], allowed: bool) {
     answers(private).with_borrow_mut(|a| {
-        for p in permissions {
-            a.insert((origin.to_string(), p.key().to_string()), allowed);
+        for key in keys {
+            a.insert((origin.to_string(), key.to_string()), allowed);
         }
     });
     if private {
         return;
     }
     let conn = db::shared();
-    for p in permissions {
+    for key in keys {
         let r = conn.execute(
             "INSERT INTO site_permissions (origin, permission, allowed) VALUES (?1, ?2, ?3)
              ON CONFLICT (origin, permission) DO UPDATE SET allowed = ?3",
-            rusqlite::params![origin, p.key(), allowed],
+            rusqlite::params![origin, key, allowed],
         );
         db::check("save a site permission", r);
     }
+}
+
+/// In the table: `app:` and the kind of link (app_links.rs).
+const APP: &str = "app:";
+
+/// May `origin` open `scheme:` links in their app without asking?
+pub(crate) fn app_allowed(view: &WebView, origin: &str, scheme: &str) -> bool {
+    apps_of(view.is_private(), origin).iter().any(|(s, allowed)| *allowed && s == scheme)
+}
+
+pub(crate) fn allow_app(view: &WebView, origin: &str, scheme: &str, allowed: bool) {
+    keep(view.is_private(), origin, &[&format!("{APP}{scheme}")], allowed);
+}
+
+/// The kinds of links `origin` was allowed to open (switched off: it asks).
+pub(crate) fn apps_of(private: bool, origin: &str) -> Vec<(String, bool)> {
+    let mut list: Vec<(String, bool)> = answers(private).with_borrow(|a| {
+        a.iter()
+            .filter(|((o, _), _)| o == origin)
+            .filter_map(|((_, key), allowed)| Some((key.strip_prefix(APP)?.to_string(), *allowed)))
+            .collect()
+    });
+    list.sort();
+    list
 }
 
 /// The camera, microphone and screen answers kept for `origin`.

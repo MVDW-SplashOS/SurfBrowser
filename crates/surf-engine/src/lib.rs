@@ -22,6 +22,7 @@
 
 mod accessibility;
 mod adblock;
+mod app_links;
 mod cast;
 mod cdp;
 mod clear;
@@ -71,6 +72,7 @@ mod webauthn;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
+pub use app_links::{AppLink, set_app_link_handler};
 pub use cast::{CastDevice, CastMode, CastState, set_cast_handler};
 pub use clear::{ClearData, can_clear_data, clear_data};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
