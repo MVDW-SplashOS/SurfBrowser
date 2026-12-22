@@ -480,18 +480,6 @@ pub fn newer(a: &str, b: &str) -> bool {
     false
 }
 
-/// The extension id in a Chrome Web Store address, or an id itself.
-pub fn id_from_input(input: &str) -> Option<String> {
-    let input = input.trim();
-    if crx::is_id(input) {
-        return Some(input.to_string());
-    }
-    let path = input.split(['?', '#']).next()?;
-    let is_store =
-        ["chromewebstore.google.com/detail/", "chrome.google.com/webstore/detail/"].iter().any(|p| path.contains(p));
-    is_store.then(|| path.trim_end_matches('/').rsplit('/').find(|s| crx::is_id(s)).map(String::from)).flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,19 +507,6 @@ mod tests {
         assert!(newer("2025.1.2", "2025.1"));
         assert!(!newer("1.0", "1.0.0"));
         assert!(!newer("1.2", "1.10"));
-    }
-
-    #[test]
-    fn store_addresses() {
-        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
-        assert_eq!(id_from_input(id).as_deref(), Some(id));
-        assert_eq!(
-            id_from_input(&format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}?hl=en"))
-                .as_deref(),
-            Some(id)
-        );
-        assert_eq!(id_from_input(&format!("https://chrome.google.com/webstore/detail/x/{id}/")).as_deref(), Some(id));
-        assert_eq!(id_from_input("https://example.com/ddkjiahejlhfcafbddmgiahcphecmpfh"), None);
     }
 
     #[test]

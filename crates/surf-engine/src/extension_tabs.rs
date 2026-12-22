@@ -35,6 +35,10 @@ fn api() -> &'static Api {
     static API: OnceLock<Api> = OnceLock::new();
     API.get_or_init(|| {
         fn find(name: &str) -> *mut libc::c_void {
+            // (tests: as with a stock CEF)
+            if cfg!(debug_assertions) && std::env::var_os("SURF_TEST_STOCK_CEF").is_some() {
+                return std::ptr::null_mut();
+            }
             let name = CString::new(name).expect("no NUL");
             // SAFETY: a lookup in the already loaded objects (libcef among
             // them); a missing symbol gives null.

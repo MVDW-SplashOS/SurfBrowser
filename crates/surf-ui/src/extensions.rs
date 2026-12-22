@@ -1,5 +1,5 @@
 //! Extensions in the interface: installing (from the Web Store's own
-//! "Add to Chrome" button, a store link, or a folder), the Extensions
+//! "Add to Chrome" button, or a folder), the Extensions
 //! dialog, the toolbar buttons with their popups, and the restart banner.
 //!
 //! Changes take effect at once ([`loaded`] is what runs now). An older or
@@ -524,18 +524,6 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
         }
     });
     add.add(&store);
-    let link = adw::EntryRow::builder().title("Web Store link or extension ID").show_apply_button(true).build();
-    let p = parent.clone();
-    link.connect_apply(move |row| match surf_extensions::id_from_input(&row.text()) {
-        Some(id) => {
-            row.set_text("");
-            install(&p, &id, "", |_| {});
-        }
-        None => {
-            error_dialog(&p, "Not an extension", "Paste an extension's address from the Chrome Web Store, or its ID.")
-        }
-    });
-    add.add(&link);
     let folder = adw::ActionRow::builder()
         .title("Load from Folder…")
         .subtitle("An unpacked extension, for developers")

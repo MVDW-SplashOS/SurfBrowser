@@ -308,7 +308,7 @@ then), registered scripts and rulesets. Installed extensions are in
 per-session resource addresses don't load in CEF's pages, so pictures an
 extension puts in a page, like SponsorBlock's player buttons, would break).
 Menu → Extensions turns them on and off, removes them, adds
-one from a store link or ID, or loads an unpacked folder. Store extensions are
+one from the store, or loads an unpacked folder. Store extensions are
 checked for updates once a day; an update is used from the next start
 (`SURF_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the
 running extensions; pin one to give it a button of its own on the toolbar
@@ -775,6 +775,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
 | `SURF_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL or after GPU frames failed |
 | `SURF_NO_WELCOME` | no welcome and import dialog on the first start |
+| `SURF_TEST_STOCK_CEF` | debug builds: do without what Surf's own CEF adds |
 | `SURF_TEST_NO_FRAMES` | drop frames while GPU frames are tried (tests the fallback) |
 | `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |
 

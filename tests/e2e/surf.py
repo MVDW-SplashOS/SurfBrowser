@@ -438,10 +438,7 @@ class Input:
 # ---- the browser ----
 
 
-def binary(stock=False):
-    """The browser to test (`stock`: beside the CEF cargo build comes with)."""
-    if stock and "SURF_E2E_STOCK" in os.environ:
-        return os.environ["SURF_E2E_STOCK"]
+def binary():
     return os.environ.get("SURF_E2E_BINARY") or os.path.join(ROOT, "target/debug/surf-browser")
 
 
@@ -452,7 +449,7 @@ class Surf:
         self.home = home or tempfile.mkdtemp(prefix="surf-e2e-")
         self.keep = home is not None
         self.settings, self.extra, self.flags = dict(settings or {}), dict(env or {}), flags
-        self.process, self.port, self.web, self.stock = None, None, web, False
+        self.process, self.port, self.web = None, None, web
         self.wayland = "WAYLAND_DISPLAY" in os.environ
         self.input = input or (None if self.wayland else Input())
 
@@ -503,7 +500,7 @@ class Surf:
             self.port = s.getsockname()[1]
         self.log = open(self.path("output.log"), "ab")
         self.process = subprocess.Popen(
-            [binary(self.stock), *args], env=self.environment(), stdout=self.log, stderr=self.log, cwd=self.home, start_new_session=True
+            [binary(), *args], env=self.environment(), stdout=self.log, stderr=self.log, cwd=self.home, start_new_session=True
         )
         until("Surf's window", lambda: self.process.poll() is not None or self.windows(), 60)
         if self.process.poll() is not None:
@@ -514,7 +511,7 @@ class Surf:
     def launch(self, *args, wait=20):
         """Runs Surf again, as opening a link does: the running one gets it."""
         r = subprocess.run(
-            [binary(self.stock), *args], env=self.environment(), stdout=self.log, stderr=self.log, timeout=wait
+            [binary(), *args], env=self.environment(), stdout=self.log, stderr=self.log, timeout=wait
         )
         return r.returncode
 
@@ -782,7 +779,6 @@ class SurfTest(unittest.TestCase):
     """Tests sharing one Surf and one web server (`web.pages`)."""
 
     settings, env, flags, pages = {}, {}, "", {}
-    stock_cef = False  # never with Surf's own CEF
     wayland = False  # in a Wayland session: no keyboard and mouse there
     longMessage = True
 
@@ -792,7 +788,6 @@ class SurfTest(unittest.TestCase):
         cls.addClassCleanup(cls.web.close)
         cls.web.pages.update(cls.pages)
         cls.surf = Surf(settings=cls.settings, env=cls.env, flags=cls.flags, web=cls.web)
-        cls.surf.stock = cls.stock_cef
         cls.addClassCleanup(cls.surf.cleanup)
         cls.before()
         cls.surf.start()

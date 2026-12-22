@@ -123,28 +123,33 @@ const SHIM_JS: &str = r#"(function (send) {
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+  // (what is wrapped: not twice)
+  const ours = new WeakSet();
   const install = () => {
     const c = window.chrome;
-    if (!c || c.__surfStore) return;
-    Object.defineProperty(c, '__surfStore', { value: true });
-    if (c.webstorePrivate) {
+    if (!c) return;
+    if (c.webstorePrivate && !ours.has(c.webstorePrivate)) {
       const store = wrap(c.webstorePrivate, {
         beginInstallWithManifest3: (details, cb) =>
           callbackOr(ask('install', details && details.id, details && details.localizedName, details && details.iconUrl).then(() => ''), cb),
         completeInstall: (id, cb) => callbackOr(Promise.resolve(), cb),
       });
+      ours.add(store);
       Object.defineProperty(c, 'webstorePrivate', { value: store, configurable: true });
     }
-    if (c.management) {
+    if (c.management && !ours.has(c.management)) {
       const management = wrap(c.management, {
         uninstall: (id, options, cb) => callbackOr(ask('uninstall', id), typeof options === 'function' ? options : cb),
       });
+      ours.add(management);
       Object.defineProperty(c, 'management', { value: management, configurable: true });
     }
   };
   install();
-  // the extension bindings may arrive after this script
+  // the extension bindings may arrive after this script, and Chromium makes
+  // them anew when an extension starts or stops: before the page gets a click
   document.addEventListener('DOMContentLoaded', install, { once: true });
+  for (const type of ['click', 'keydown']) window.addEventListener(type, install, true);
   return (rid, result) => {
     const p = pending.get(rid);
     pending.delete(rid);
