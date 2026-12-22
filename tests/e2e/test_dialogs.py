@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 from surf import SurfTest, own_cef, until
 
@@ -74,6 +75,44 @@ class SuggestionsTest(SurfTest):
         surf.keys("Down")
         surf.keys("Enter")
         surf.page(self.web.url("/two"))
+
+
+class SearchSuggestionsTest(SurfTest):
+    """What the search engine suggests, and the address completed in place."""
+
+    settings = {"search-engine": "brave", "search-suggestions": True}
+    flags = "ignore-certificate-errors"
+    pages = {**PAGES, "https://search.brave.com/api/suggest": ("application/json", '["red", ["red", "red fox", "red panda"]]'),
+             "https://search.brave.com/search": "<title>Found</title>"}  # fmt: skip
+
+    def test_they_come_and_the_arrows_go_through_them(self):
+        surf = self.surf
+        surf.keys("Ctrl+l")
+        surf.type("red")
+        surf.find("red panda", "label")
+        # to the second, back to what was typed, and to the last from there
+        for key in ("Down", "Down", "Up", "Up", "Up", "Enter"):
+            surf.keys(key)
+            time.sleep(0.2)
+        until("the last", lambda: self.searched("panda"))
+        surf.keys("Ctrl+l")
+        surf.keys("Delete")
+        surf.type("red")
+        surf.point(surf.find("red fox", "label"), dy=8)
+        until("the one clicked on", lambda: self.searched("fox"))
+
+    def searched(self, word):
+        return any("/search?" in p and word in p for _, p in self.web.requests)
+
+    def test_an_address_is_completed(self):
+        surf = self.surf
+        surf.go(self.web.url("/two"))
+        surf.keys("Ctrl+l")
+        surf.keys("Delete")
+        surf.type("localh")
+        time.sleep(1)
+        surf.keys("Enter")
+        surf.page(self.web.url("/"))
 
 
 class BookmarksTest(SurfTest):

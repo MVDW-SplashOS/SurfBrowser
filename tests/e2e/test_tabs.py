@@ -162,6 +162,24 @@ class TabStripTest(SurfTest):
 class NewTabPageTest(SurfTest):
     pages = {"/": "<title>Often Seen</title>"}
 
+    def test_z_a_tile_and_its_removal(self):
+        surf = self.surf
+        while len(surf.tabs()) > 1:
+            n = len(surf.tabs())
+            surf.keys("Ctrl+w")
+            until("a tab less", lambda n=n: len(surf.tabs()) < n)
+        surf.go(self.web.url("/"))
+        for button in (1, 3):
+            surf.keys("Ctrl+t")
+            surf.point(surf.find("L Often Seen", "button"), button)
+            if button == 1:
+                until("its page", lambda: surf.tabs().count("Often Seen") == 2)
+        surf.menu("tile.remove")
+        surf.gone("L Often Seen", "button")
+        for _ in range(2):
+            surf.keys("Ctrl+w")
+        until("one tab", lambda: len(surf.tabs()) == 1)
+
     def test_a_tiles_middle_click(self):
         surf = self.surf
         surf.go(self.web.url("/"))

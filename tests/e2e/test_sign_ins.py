@@ -84,6 +84,61 @@ class PasswordsTest(SurfTest):
         os.remove(file)
 
 
+class ManagerTest(SurfTest):
+    """The Passwords dialog: copying, changing, and files it cannot import."""
+
+    pages = {**PAGES, "/sub": LOGIN}
+
+    def load(self, text, name="file.csv"):
+        surf = self.surf
+        with open(surf.path(name), "w") as f:
+            f.write(text)
+        surf.do("passwords.import", surf.dialog("Passwords"))
+        surf.choose_file(surf.path(name))
+
+    def test_all_of_it(self):
+        surf = self.surf
+        surf.do("win.passwords")
+        self.load("name,url,username,password\na,https://a.example/,ann,first\nb,android://thing,bob,second\n")
+        surf.answer("1 row was not for a website", "Close")
+        surf.point(surf.find("a.example", "label"), dy=8)
+        surf.click("Copy Username", "button")
+        surf.click("Copy Password", "button")
+        field = surf.fields("Password")[-1]
+        until("it can be changed", lambda: field.enabled)
+        surf.secret("Password", "changed")
+        surf.keys("Enter")
+        time.sleep(1)
+        # (the list is made again: open it, shut it, open it)
+        for _ in range(3):
+            surf.point(surf.find("a.example", "label"), dy=8)
+            time.sleep(1)
+        surf.point(surf.find("Delete…"))
+        surf.answer("Delete This Password?", "Cancel")
+        surf.close("Passwords")
+        kept = [os.path.join(d, f) for d, _, fs in os.walk(surf.data) for f in fs if "assword" in f]
+        self.assertTrue([f for f in kept if b"changed" in open(f, "rb").read()], kept)
+
+    def test_z_not_passwords(self):
+        surf = self.surf
+        surf.restart()
+        surf.do("win.passwords")
+        self.load("this,is,none\n1,2,3\n", "none.csv")
+        surf.answer("No Passwords in This File", "Close")
+        surf.close("Passwords")
+
+    def test_switched_off(self):
+        surf = self.surf
+        surf.set(**{"save-passwords": False})
+        page = surf.go(self.web.url("/login"))
+        for field, text in (("#user", "ann"), ("#pass", "nothing")):
+            surf.press(page, field)
+            surf.type(text)
+        surf.press(page, "#go")
+        time.sleep(2)
+        self.assertFalse(surf.all(lambda n: "Password for" in n))
+
+
 class FormsTest(SurfTest):
     pages = PAGES
     fields = {"name": "Ann Smith", "street": "Main 1", "city": "Paris", "zip": "75001"}

@@ -46,6 +46,19 @@ class DevToolsTest(SurfTest):
         until("nothing", lambda: not surf.all(lambda n: "careful" in n))
         surf.keys("F12")
 
+    def test_an_object(self):
+        surf = self.surf
+        surf.keys("Ctrl+Shift+j")
+        surf.fields("JavaScript")[0].write("({name: 'it', list: [1, 2], nothing: null, on: true, f() {}, big: Array(300).fill(7)})")
+        surf.keys("Enter")
+        surf.find(lambda n: n.startswith("{name: "), "button").act("activate")
+        surf.containing("[[Prototype]]")
+        surf.find(lambda n: n.startswith("big: "), "button").act("activate")
+        # (below what fits)
+        until("the rest of it", lambda: surf.all(lambda n: n.startswith("… ") and n.endswith(" more"), showing=False))
+        surf.click("Clear Console")
+        surf.keys("F12")
+
     def test_network(self):
         surf = self.surf
         surf.keys("F12")

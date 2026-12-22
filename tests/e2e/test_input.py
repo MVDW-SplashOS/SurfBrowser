@@ -215,6 +215,22 @@ class ClipboardTest(SurfTest):
         surf.keys("Ctrl+v")
         until("the file", lambda: "file text/plain" in page.js("got.flat().join()"))
 
+    def test_composed(self):
+        """A character by its number, as GTK's input method composes it."""
+        surf = self.surf
+        page = surf.go(self.web.url("/"))
+        surf.press(page, "#t")
+        page.js("t.value = ''; seen = []; for (const e of ['compositionstart', 'compositionend']) t.addEventListener(e, () => seen.push(e)); 0")
+        surf.keys("Ctrl+Shift+u")
+        surf.type("263a")
+        until("what was typed so far", lambda: "263a" in page.js("t.value"))
+        surf.keys("Enter")
+        until("the character", lambda: page.js("t.value") == "\u263a")
+        surf.keys("Ctrl+Shift+u")
+        surf.type("26")
+        surf.keys("Esc")
+        until("only the first", lambda: page.js("t.value") == "\u263a")
+
     @own_cef  # (on X11 a stock one's own clipboard takes it from GTK's now and then)
     def test_copy_and_cut(self):
         surf = self.surf

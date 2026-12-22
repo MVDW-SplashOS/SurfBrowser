@@ -70,7 +70,7 @@ class Web:
     SITES = (
         "api.github.com", "github.com", "api.pwnedpasswords.com", "clients2.google.com", "ublockorigin.github.io",
         "raw.githubusercontent.com", "easylist.to", "malware-filter.gitlab.io", "curbengh.github.io", "gitlab.com",
-        "chromewebstore.google.com", "accounts.google.com", "www.youtube.com", "firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net", "secure.example",
+        "chromewebstore.google.com", "accounts.google.com", "www.youtube.com", "firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net", "secure.example", "search.brave.com",
     )  # fmt: skip
 
     def __init__(self):
@@ -686,7 +686,12 @@ class Surf:
         fields = until("its field", lambda: [w for w in self.windows()[-1].all(role="text")])
         fields[0].write(path)
         self.keys("Enter")
-        until("it to close", lambda: not [w for w in self.windows() if w.role in ("dialog", "file chooser")])
+        gone = lambda: not [w for w in self.windows() if w.role in ("dialog", "file chooser")]  # noqa: E731
+        try:
+            until("it to close", gone, 4)
+        except AssertionError:  # (its list of matching names took the Enter)
+            self.keys("Enter")
+            until("it to close", gone)
 
     def answer(self, text, button):
         """Presses a button of the question that says `text`."""

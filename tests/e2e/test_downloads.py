@@ -377,6 +377,29 @@ class SavedFilesTest(SurfTest):
         surf.click("Save", "button")
         until("the file", lambda: os.path.getsize(surf.path("a.png")) == len(PNG))
 
+    def test_opened(self):
+        """With an app of the tests' own."""
+        surf = self.surf
+        apps, seen = surf.path("data/applications"), surf.path("opened")
+        os.makedirs(apps, exist_ok=True)
+        with open(os.path.join(apps, "opener.desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName=Opener\nExec=sh -c 'echo \"$1\" >> {seen}' sh %f\n"
+                    "MimeType=text/plain;inode/directory;\n")  # fmt: skip
+        with open(os.path.join(apps, "mimeapps.list"), "w") as f:
+            f.write("[Default Applications]\ntext/plain=opener.desktop\ninode/directory=opener.desktop\n")
+        surf.press(surf.go(self.web.url("/")), "#d")
+        surf.fields("Name:")[0].write(surf.path("open.txt"))
+        surf.click("Save", "button")
+        until("the file", lambda: os.path.exists(surf.path("open.txt")))
+        surf.do("win.downloads")
+        dialog = surf.dialog("Downloads")
+        time.sleep(1)
+        surf.point(dialog.all(lambda n: "open.txt" in n, "list item")[0])
+        until("it opened", lambda: "open.txt" in open(seen).read())
+        surf.click("Open Downloads Folder", "button")
+        until("the folder", lambda: "Downloads" in open(seen).read())
+        surf.close("Downloads")
+
     def test_nothing_to_save(self):
         surf = self.surf
         surf.keys("Ctrl+t")
