@@ -632,7 +632,7 @@ browser does (`site_permissions` in the database; a private or Tor window's
 until the browser closes). Site Settings (below) lists a site's answers, to
 switch them, with Reset Permissions.
 
-A link for another app (`mailto:`, `steam:`, `roblox-player:`; `app_links.rs`
+A link for another app (`mailto:`, `magnet:`, `steam:`, `roblox-player:`; `app_links.rs`
 in both crates) asks "Open Steam?" with the name of the app that has the
 `x-scheme-handler`, and "Always allow" per site and kind of link; `mailto:`
 opens at once, as in Chrome. A frame of another site is always asked about, a

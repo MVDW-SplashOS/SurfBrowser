@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for SplashOS's Downloads: says where files go and writes what it
 is told to argv[1]. A line on stdin (`Pause`, `Resume url path total`,
-`Cancel`) is a button pressed there."""
+`Cancel`) is a button pressed there; `Detect id extension` and `Ask` change
+what it answers from then on."""
 
 import sys
 
@@ -36,6 +37,14 @@ def pressed(channel, _):
     words = channel.readline().split()
     if not words:
         return False
+    if words[0] == "Detect":
+        found = [(words[1], words[1].title(), words[2])] if len(words) > 1 else []
+        ANSWERS["Detect"] = lambda: GLib.Variant("(a(sss))", (found,))
+        print("ok", file=log)
+        return True
+    if words[0] == "Ask":
+        ANSWERS["Plan"] = lambda: GLib.Variant("(sb)", (folder, True))
+        return True
     args = GLib.Variant("(s)", ("job1",))
     if words[0] == "Resume":
         args = GLib.Variant("(sssx)", ("job1", words[1], words[2], int(words[3])))

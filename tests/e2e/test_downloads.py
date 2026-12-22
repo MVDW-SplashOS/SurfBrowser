@@ -7,6 +7,7 @@ import sys
 import time
 
 from surf import SurfTest, until
+from test_pages import PNG
 
 DATA = bytes(range(256)) * 4096  # 1 MB
 
@@ -42,7 +43,8 @@ def broken(request):
 
 PAGES = {
     "/": "<title>Files</title><a id=a href=/slow.bin download>slow</a><br><a id=b href=/broken.bin download>broken</a>"
-    "<br><a id=c href=/cancel.bin download>cancel</a>",
+    "<br><a id=c href=/cancel.bin download>cancel</a><br><a id=d href=/small.txt>small</a>",
+    "/small.txt": (200, {"content-disposition": "attachment"}, ("text/plain", b"small")), "/a%20picture.png": ("image/png", PNG),
     "/slow.bin": slow, "/cancel.bin": slow, "/broken.bin": broken,
 }  # fmt: skip
 
@@ -151,3 +153,125 @@ class SplashOSDownloadsTest(SurfTest):
     def test_a_torrent(self):
         self.surf.enter(self.web.url("/x.torrent"))
         until("it there", lambda: "Open" in self.told(), 15)
+
+    def test_a_magnet_link(self):
+        page = self.surf.go(self.web.url("/"))
+        page.js("location = 'magnet:?xt=urn:btih:abc'; 0")
+        until("it there", lambda: "magnet:?xt=urn:btih:abc" in self.told())
+
+    def say(self, line):
+        count = self.told().count("ok\n")
+        print(line, file=self.service.stdin)
+        until("the answer to change", lambda: self.told().count("ok\n") > count)
+
+    def save(self, name):
+        """Ctrl+S, under this name; what the dialog proposed."""
+        surf = self.surf
+        surf.keys("Ctrl+s")
+        surf.find("Save", "dialog")
+        field = surf.fields("Name:")[0]
+        proposed = field.text
+        field.write(os.path.join(self.folder, name))
+        surf.click("Save", "button")
+        surf.gone("Save", "dialog")
+        return proposed
+
+    def test_saving_what_downloads_finds(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        for kind, extension, wanted in (
+            ("video", "mp4", "Fetch " + self.web.url("/") + " video " + self.folder + "/v.mp4"),
+            ("audio", "mp3", "Fetch " + self.web.url("/") + " audio " + self.folder + "/v.mp3"),
+        ):
+            with self.subTest(kind):
+                self.say(f"Detect {kind} {extension}")
+                self.save("v." + extension)
+                until("it to be fetched", lambda w=wanted: w in self.told())
+        for kind, extension, start in (("page", "mhtml", b"From:"), ("page-html", "html", b"<")):
+            with self.subTest(kind):
+                self.say(f"Detect {kind} {extension}")
+                self.save("p." + extension)
+                file = os.path.join(self.folder, "p." + extension)
+                until("the page", lambda f=file: open(f, "rb").read().startswith(start))
+                until("the job", lambda f=file: f"{f}" in self.told())
+
+    def test_saving_a_file_and_nothing_found(self):
+        surf = self.surf
+        surf.go(self.web.url("/a%20picture.png"))
+        self.say("Detect file png")
+        self.save("a.png")
+        file = os.path.join(self.folder, "a.png")
+        until("the file", lambda: os.path.getsize(file) == len(PNG))
+        # (the page itself then)
+        self.say("Detect")
+        self.save("b.png")
+        until("the other", lambda: os.path.getsize(os.path.join(self.folder, "b.png")) == len(PNG))
+
+    def test_x_cancelled_there(self):
+        surf = self.surf
+        surf.press(surf.go(self.web.url("/")), "#c")
+        until("its job", lambda: "/cancel.bin" in self.told())
+        time.sleep(0.5)
+        print("Cancel", file=self.service.stdin)
+        until("the end", lambda: "cancelled" in self.told())
+
+    def test_y_asked_where(self):
+        surf = self.surf
+        print("Ask", file=self.service.stdin)
+        time.sleep(0.3)
+        page = surf.go(self.web.url("/"))
+        for button in ("Cancel", "Save"):
+            surf.press(page, "#d")
+            surf.find("Save File", "dialog")
+            surf.fields("Name:")[0].write(os.path.join(self.folder, "chosen.txt"))
+            surf.click(button, "button")
+            surf.gone("Save File", "dialog")
+            time.sleep(1)
+            self.assertEqual(os.path.exists(os.path.join(self.folder, "chosen.txt")), button == "Save")
+
+    def test_z_downloads_is_gone(self):
+        """Files go to the folder for downloads then."""
+        surf = self.surf
+        self.service.terminate()
+        self.service.wait()
+        surf.go(self.web.url("/"))
+        surf.do("win.downloads")
+        surf.enter(self.web.url("/x.torrent"))
+        until("the torrent", lambda: any(f.endswith(".torrent") for d, _, fs in os.walk(surf.home) if "cache" not in d for f in fs))
+        surf.press(surf.go(self.web.url("/")), "#d")
+        until("the file", lambda: any(f == "small.txt" for _, _, fs in os.walk(surf.home) for f in fs))
+
+
+class SavedFilesTest(SurfTest):
+    """The same without SplashOS: asked where, and a file saved with Ctrl+S."""
+
+    pages = PAGES
+
+    @classmethod
+    def before(cls):
+        cls.surf.set(download_ask=True)
+
+    def test_asked_where(self):
+        surf = self.surf
+        surf.press(surf.go(self.web.url("/")), "#d")
+        surf.find("Save File", "dialog")
+        surf.fields("Name:")[0].write(surf.path("chosen.txt"))
+        surf.click("Save", "button")
+        until("the file", lambda: os.path.getsize(surf.path("chosen.txt")) == 5)
+
+    def test_a_picture(self):
+        surf = self.surf
+        surf.go(self.web.url("/a%20picture.png"))
+        surf.keys("Ctrl+s")
+        surf.find("Save", "dialog")
+        surf.fields("Name:")[0].write(surf.path("a.png"))
+        surf.click("Save", "button")
+        until("the file", lambda: os.path.getsize(surf.path("a.png")) == len(PNG))
+
+    def test_nothing_to_save(self):
+        surf = self.surf
+        surf.keys("Ctrl+t")
+        surf.keys("Ctrl+s")
+        time.sleep(1)
+        self.assertFalse(surf.all("Save", "dialog"))
+        surf.keys("Ctrl+w")

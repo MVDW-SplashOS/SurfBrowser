@@ -616,9 +616,7 @@ wrap_life_span_handler! {
             let select = !is_background(&target_disposition);
             // for an app: no empty tab
             let url = target_url.map(|u| u.to_string()).unwrap_or_default();
-            if crate::downloads::hand_over(&url)
-                || crate::app_links::hand_over(Some(&view), frame.as_deref(), &url, user_gesture != 0)
-            {
+            if crate::app_links::hand_over(Some(&view), frame.as_deref(), &url, user_gesture != 0) {
                 return 1;
             }
             if let (Some(window_info), Some(client), Some(settings)) = (window_info, client, settings) {
@@ -868,10 +866,7 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             let Some(request) = request else { return 0 };
             let url = CefString::from(&request.url()).to_string();
-            // magnet: links go to the app that handles them, not to a page
-            if crate::downloads::hand_over(&url) {
-                return 1;
-            }
+            // links for apps go to those, not to a page
             let view = self.view.upgrade();
             if crate::app_links::hand_over(view.as_ref(), frame.as_deref(), &url, user_gesture != 0) {
                 return 1;

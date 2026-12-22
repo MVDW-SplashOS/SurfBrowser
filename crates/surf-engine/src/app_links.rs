@@ -116,6 +116,10 @@ pub(crate) fn hand_over(view: Option<&WebView>, frame: Option<&Frame>, url: &str
         log::warn!("a link with {scheme}: is not opened");
         return true;
     }
+    // (SplashOS Downloads takes magnet: links)
+    if crate::downloads::hand_over(url) {
+        return true;
+    }
     let Some(view) = view else { return true };
     let top = origin(&view.uri());
     let from = asking(frame).or_else(|| top.clone());

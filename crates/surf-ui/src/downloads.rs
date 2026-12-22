@@ -111,12 +111,9 @@ pub fn install() {
     surf_engine::set_download_handler(|view, request| on_download(view.as_ref(), request));
     surf_engine::set_download_observer(on_progress);
     surf_engine::set_scheme_handler(&["magnet"], |url| {
+        // elsewhere: a link for another app (app_links.rs)
         if local() {
-            log::info!("magnet link: to the torrent app");
-            if let Err(e) = gio::AppInfo::launch_default_for_uri(url, None::<&gio::AppLaunchContext>) {
-                log::warn!("no app opens magnet links: {e}");
-            }
-            return true;
+            return false;
         }
         log::info!("magnet link: to Downloads");
         open_in_downloads(url);
