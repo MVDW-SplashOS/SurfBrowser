@@ -908,6 +908,26 @@ wrap_download_handler! {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn reasons() {
+        use cef::sys::cef_download_interrupt_reason_t as R;
+        let said = |r: R| super::interrupt_reason(r.into());
+        for (reason, words) in [
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED, "The connection was lost"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE, "The disk is full"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED, "The folder cannot be written to"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE, "The file is too large for the disk"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN, "The server refused it"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT, "The file is not on the server any more"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED, "The server stopped sending it"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN, "The browser was closed"),
+            (R::CEF_DOWNLOAD_INTERRUPT_REASON_CRASH, "The browser stopped"),
+        ] {
+            assert_eq!(said(reason), words);
+        }
+        assert!(said(R::CEF_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED).starts_with("Interrupted ("));
+    }
+
+    #[test]
     fn content_ranges() {
         assert_eq!(super::continued::content_range("bytes 100-999/1000"), Some((100, 1000)));
         assert_eq!(super::continued::content_range("bytes 5-9/*"), Some((5, -1)));

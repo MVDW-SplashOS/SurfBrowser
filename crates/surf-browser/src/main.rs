@@ -273,11 +273,22 @@ fn main() -> ExitCode {
             RESTART.set(true);
             log::info!("restart: closing the windows");
             for window in app.windows() {
+                close_dialogs(&window);
                 window.close();
             }
         }
     ));
     app.add_action(&restart);
+
+    // (tests/e2e: devices the computer does not have)
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SURF_TEST_MESSAGES").is_some() {
+        let message = gio::SimpleAction::new("test-message", Some(glib::VariantTy::STRING));
+        message.connect_activate(|_, json| {
+            surf_engine::receive_host_message(json.and_then(|j| j.str()).unwrap_or_default());
+        });
+        app.add_action(&message);
+    }
 
     // A tab dragged out of a window gets a window of its own.
     let p = prefs.clone();
@@ -379,6 +390,7 @@ fn main() -> ExitCode {
         log::info!("SIGTERM: closing the windows");
         surf_ui::session::freeze();
         for window in a.windows() {
+            close_dialogs(&window);
             window.close();
         }
         glib::ControlFlow::Continue
@@ -417,6 +429,21 @@ thread_local! {
 }
 
 /// Returns the window's extension key (empty for private windows).
+/// Closes the dialogs in a window: while one is open, closing the window
+/// only closes that dialog (libadwaita's), and Surf outlived SIGTERM
+/// (and did not restart).
+fn close_dialogs(window: &gtk::Window) {
+    let dialogs = match (window.downcast_ref::<adw::ApplicationWindow>(), window.downcast_ref::<adw::Window>()) {
+        (Some(w), _) => w.dialogs(),
+        (_, Some(w)) => w.dialogs(),
+        _ => return,
+    };
+    let dialogs: Vec<adw::Dialog> = dialogs.iter::<adw::Dialog>().flatten().collect();
+    for dialog in dialogs.iter().rev() {
+        dialog.force_close();
+    }
+}
+
 fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, session: Session) -> String {
     open_window_with(app, prefs, uris, session, None).0
 }

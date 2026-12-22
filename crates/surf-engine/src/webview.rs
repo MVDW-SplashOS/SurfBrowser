@@ -1172,6 +1172,12 @@ impl WebView {
         if let Ok(mut e) = CERT_EXCEPTIONS.lock() {
             e.retain(|(p, h, _)| !(*p == private && *h == host));
         }
+        // Chromium remembers the choice as well, and keeps using the
+        // connection it has. (All sites' go; for the others ours, above,
+        // answers when it asks again.)
+        if let Some(context) = self.host().and_then(|h| h.request_context()) {
+            crate::clear::forget_certificates(&context);
+        }
         self.reload();
     }
 

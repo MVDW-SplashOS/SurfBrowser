@@ -77,6 +77,8 @@ pub use downloads::{
     resume_download, set_download_handler, set_download_observer, set_scheme_handler,
 };
 pub use egl::gtk_render_node;
+#[cfg(debug_assertions)]
+pub use extension_tabs::receive_host_message;
 pub use extension_tabs::{
     can_load_extensions, load_extension, post_host_message, query_host, set_host_handler, unload_extension,
 };

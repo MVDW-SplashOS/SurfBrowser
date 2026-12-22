@@ -335,11 +335,10 @@ impl Prompt {
         let check = {
             let (first, second, ok) = (first.downgrade(), second.downgrade(), ok.downgrade());
             move || {
-                let (Some(first), Some(second), Some(ok)) = (first.upgrade(), second.upgrade(), ok.upgrade()) else {
-                    return;
-                };
+                let (Some(first), Some(ok)) = (first.upgrade(), ok.upgrade()) else { return };
                 let long = first.text().chars().count() >= min;
-                ok.set_sensitive(long && (!new || first.text() == second.text()));
+                // (the second row is only there, and only lives, for a new PIN)
+                ok.set_sensitive(long && (!new || second.upgrade().is_some_and(|s| s.text() == first.text())));
             }
         };
         first.connect_changed(glib::clone!(

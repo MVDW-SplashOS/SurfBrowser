@@ -855,7 +855,10 @@ fn refresh_button(button: &gtk::Button) {
             entry.badge.set_visible(false);
             return;
         };
-        button.set_tooltip_text(Some(if state.title.is_empty() { &entry.title } else { &state.title }));
+        let title = if state.title.is_empty() { &entry.title } else { &state.title };
+        button.set_tooltip_text(Some(title));
+        // (a screen reader would only say the badge)
+        button.update_property(&[gtk::accessible::Property::Label(title)]);
         log::debug!(
             "{}: badge {:?}, popup {:?}, icon {}",
             entry.extension,
@@ -1306,6 +1309,17 @@ fn show_popup(button: &gtk::Widget, url: &str) {
         let p = p.clone();
         glib::idle_add_local_once(move || p.unparent());
     });
+    // Escape closes it, as in Chrome (the page would keep the key)
+    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    let p = popover.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| match (key, p.upgrade()) {
+        (gdk::Key::Escape, Some(p)) => {
+            p.popdown();
+            glib::Propagation::Stop
+        }
+        _ => glib::Propagation::Proceed,
+    });
+    popover.add_controller(keys);
     view.load_uri(url);
     popover.popup();
     view.grab_focus();

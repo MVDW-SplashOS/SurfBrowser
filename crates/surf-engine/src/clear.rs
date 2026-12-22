@@ -68,6 +68,14 @@ pub fn clear_data(view: Option<&WebView>, what: &ClearData, done: impl FnOnce(bo
     }
 }
 
+/// Forgets the certificate errors Chromium was told to ignore, and closes
+/// the connections it made despite them.
+pub(crate) fn forget_certificates(context: &cef::RequestContext) {
+    context.clear_certificate_exceptions(None);
+    // (this one CEF calls back without looking)
+    context.close_all_connections(Some(&mut Cleared::new()));
+}
+
 wrap_completion_callback! {
     struct Cleared {}
 

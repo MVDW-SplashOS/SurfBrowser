@@ -418,6 +418,8 @@ spikes/             frozen experiments with results (render, patch-stack,
 ```sh
 cargo build                 # first build fetches CEF into .cef/ (~1.8 GB)
 cargo test --workspace
+tests/e2e/run.py                # the browser itself (see "End-to-end tests")
+tests/coverage.sh               # line coverage of both
 ./target/debug/surf-browser [URL or search ...]
 ```
 
@@ -736,6 +738,27 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |
 
 `surf-browser --selftest-dmabuf` checks the GPU frame path without CEF.
+
+### End-to-end tests
+
+`tests/e2e/run.py` starts the built browser (`target/debug/surf-browser`) for each test class, in a
+virtual display, on a D-Bus session and with a profile of its own: it does not touch your desktop,
+profile or keyring. The tests press its buttons through the accessibility bus (AT-SPI), type and
+click through X, and look into pages through the DevTools protocol. No test reaches the internet: a
+web server in the test answers for every site, as the browser's proxy (`SURF_TEST_CA`, in debug
+builds only, makes Surf's own downloads trust its certificate).
+
+```sh
+tests/e2e/run.py                # all, a few at a time
+tests/e2e/run.py Tabs Find -v   # those with these words in their names
+tests/e2e/run.py --cef DIR      # with Surf's own CEF (a release's cef_binary_… unpacked)
+tests/coverage.sh --cef DIR --html cov --missing lines.txt
+```
+
+They need Xvfb, dbus-run-session, libXtst, openssl, gnome-keyring-daemon, and Python with
+GObject introspection (`python3-gi`, `gir1.2-atspi-2.0`). Without `--cef`, those that need Surf's
+own CEF are skipped: permission prompts, HTTP sign-in, extensions, Tor, devices, passkeys and the memory saver.
+Coverage needs `cargo-llvm-cov` and the `llvm-tools` component.
 
 ### Updates
 

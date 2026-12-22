@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""The end-to-end tests: a real Surf, headless.
+
+  tests/e2e/run.py [-j N] [--cef DIR] [name ...]     all, or those whose class or file fits
+
+Every test class runs on an X server (Xvfb) and session bus of its own, with
+an empty XDG_RUNTIME_DIR, so none can reach the desktop you are on. Build
+first (cargo build), or name a build with SURF_E2E_BINARY.
+
+cargo build comes with stock CEF. Surf's own (the cef-* releases) can do more:
+permission prompts, sign-ins, clearing cookies, extensions' tabs. --cef names
+an unpacked one to run with (its Release and Resources folders); tests that
+need it are skipped without.
+
+Needs: xvfb, dbus, at-spi2-core, libxtst6, python3-gi, gir1.2-atspi-2.0."""
+
+import argparse
+import atexit
+import concurrent.futures
+import glob
+import importlib
+import inspect
+import os
+import shutil
+import resource
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def classes():
+    """`file.Class` of every test class (read, not imported)."""
+    import ast
+
+    for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
+        module = os.path.basename(path)[:-3]
+        with open(path) as f:
+            for node in ast.parse(f.read()).body:
+                if isinstance(node, ast.ClassDef) and node.name.endswith("Test"):
+                    yield f"{module}.{node.name}"
+
+
+def inside(name):
+    """In the session run_class made: an X server, then the tests."""
+    read, write = os.pipe()
+    x = subprocess.Popen(
+        ["Xvfb", "-displayfd", str(write), "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
+        pass_fds=[write], stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    os.close(write)
+    os.environ["DISPLAY"] = ":" + os.read(read, 16).decode().strip()
+    subprocess.run(["dbus-update-activation-environment", "DISPLAY"], check=False)
+    try:
+        sys.path.insert(0, HERE)
+        module, cls = name.split(".")
+        found = getattr(importlib.import_module(module), cls)
+        assert inspect.isclass(found)
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(found)
+        result = unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite)
+        return 0 if result.wasSuccessful() else 1
+    finally:
+        x.terminate()
+        x.wait()
+
+
+def with_cef(binary, cef, into):
+    """The browser beside another CEF, in the folder `into`."""
+    os.makedirs(into)
+    for part in ("Release", "Resources"):
+        for name in os.listdir(os.path.join(cef, part)):
+            os.symlink(os.path.join(os.path.realpath(cef), part, name), os.path.join(into, name))
+    # (a copy: /proc/self/exe is where Chromium looks for the rest)
+    return shutil.copy2(binary, os.path.join(into, "surf-browser"))
+
+
+def run_class(name):
+    runtime = tempfile.mkdtemp(prefix="surf-run-")
+    env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_CURRENT_DESKTOP="headless-test", GDK_DEBUG="no-portals")
+    for k in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "XAUTHORITY"):
+        env.pop(k, None)
+    start = time.time()
+    # (to a file: services of the bus may outlive it and hold a pipe open)
+    with tempfile.TemporaryFile("w+", errors="replace") as out:
+        try:
+            code = subprocess.run(
+                ["dbus-run-session", "--", sys.executable, os.path.realpath(__file__), "--inside", name],
+                env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL, timeout=600,
+            ).returncode  # fmt: skip
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        out.seek(0)
+        text = out.read()
+    shutil.rmtree(runtime, ignore_errors=True)
+    return name, code, time.time() - start, text
+
+
+def main():
+    # (a crash is reported here; its core file would only fill the disk)
+    if "SURF_E2E_CORES" not in os.environ:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("-j", type=int, default=max(1, min(6, (os.cpu_count() or 1) // 3)), help="classes at once")
+    p.add_argument("-v", action="store_true", help="show the output of tests that pass too")
+    p.add_argument("--cef", metavar="DIR", help="run with this CEF distribution")
+    p.add_argument("--inside", help=argparse.SUPPRESS)
+    p.add_argument("names", nargs="*")
+    args = p.parse_args()
+    if args.inside:
+        return inside(args.inside)
+    wanted = [c for c in classes() if not args.names or any(n.lower() in c.lower() for n in args.names)]
+    if not wanted:
+        p.error("no such tests")
+    if args.cef:
+        folder = tempfile.mkdtemp(prefix="surf-app-")
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        built = os.environ.get("SURF_E2E_BINARY") or os.path.join(HERE, "../../target/debug/surf-browser")
+        os.environ["SURF_E2E_BINARY"] = with_cef(built, args.cef, os.path.join(folder, "app"))
+        os.environ["SURF_E2E_OWN_CEF"] = "1"
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
+        for future in concurrent.futures.as_completed([pool.submit(run_class, c) for c in wanted]):
+            name, code, seconds, text = future.result()
+            print(f"{'ok    ' if code == 0 else 'FAILED'} {name} ({seconds:.0f} s)", flush=True)
+            if code != 0:
+                failed.append(name)
+            if code != 0 or args.v:
+                print(text, flush=True)
+    print(f"{len(wanted) - len(failed)} of {len(wanted)} classes passed" + "".join(f"\n  failed: {f}" for f in failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

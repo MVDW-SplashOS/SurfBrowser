@@ -633,6 +633,41 @@ fn withdrawn(id: u64) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn permissions_have_words() {
+        use surf_engine::Permission::*;
+        let mut seen = std::collections::HashSet::new();
+        for p in [
+            Camera,
+            Microphone,
+            ScreenVideo,
+            ScreenAudio,
+            Location,
+            Notifications,
+            Clipboard,
+            Midi,
+            StorageAccess,
+            WindowManagement,
+            LocalFonts,
+            IdleDetection,
+            ProtectedMedia,
+            PointerLock,
+            KeyboardLock,
+            MultipleDownloads,
+            VirtualReality,
+            AugmentedReality,
+            HandTracking,
+            CameraPanTiltZoom,
+            FileSystem,
+            ProtocolHandler,
+            LocalNetwork,
+            Other,
+        ] {
+            let (icon, words) = super::describe(p);
+            assert!(icon.ends_with("-symbolic") && seen.insert(words), "{words}");
+        }
+    }
+
+    #[test]
     fn site_names() {
         assert_eq!(super::site_name("https://www.example.com/a"), "example.com");
         assert_eq!(super::site_name("https://mail.example.com"), "mail.example.com");

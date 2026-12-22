@@ -44,6 +44,52 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  # The browser itself, in windows on a virtual display (tests/e2e), with
+  # Surf's own CEF.
+  e2e:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    env:
+      CEF_RELEASE: "158.0.7.16" # (as in package.yml)
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git bzip2 build-essential cmake pkg-config \
+            libgtk-4-dev libadwaita-1-dev python3 python3-gi gir1.2-atspi-2.0 \
+            at-spi2-core dbus dbus-bin xvfb libxtst6 libnss3 libgbm1 libasound2t64 \
+            libcups2t64 openssl procps gnome-keyring adwaita-icon-theme fonts-dejavu-core
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache CEF
+        uses: actions/cache@v4
+        with:
+          path: .cef
+          key: cef-${{ hashFiles('.cargo/config.toml') }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      - name: Surf's CEF
+        run: |
+          curl -fsSL --retry 3 -o cef.tar.bz2 \
+              "https://github.com/${{ github.repository }}/releases/download/cef-$CEF_RELEASE/cef_binary_${CEF_RELEASE}_codecs_linux64_minimal.tar.bz2"
+          mkdir cef-dist
+          tar -xjf cef.tar.bz2 -C cef-dist
+          rm cef.tar.bz2
+
+      - name: End-to-end tests
+        env:
+          SURF_NO_SANDBOX: "1" # (no user namespaces in the container)
+          SURF_E2E_WAIT: "25"
+        run: tests/e2e/run.py -j 2 --cef "$(echo cef-dist/*)"
+
   engine-tools:
     runs-on: ubuntu-24.04
     steps:
@@ -53,4 +99,4 @@ jobs:
         run: engine/tools/test_redirect_cc.sh
 
       - name: Python tools compile
-        run: python3 -m py_compile engine/tools/*.py crates/surf-adblock/tools/*.py tools/*.py
+        run: python3 -m py_compile engine/tools/*.py crates/surf-adblock/tools/*.py tools/*.py tests/*.py tests/e2e/*.py

@@ -715,6 +715,8 @@ const RECENT: usize = 5;
 /// as Chrome's does, and drops down by itself when a download starts.
 pub fn toolbar_button() -> gtk::MenuButton {
     let button = gtk::MenuButton::builder().tooltip_text("Downloads").build();
+    // (else a screen reader reads all that is in its popover)
+    button.update_property(&[gtk::accessible::Property::Label("Downloads")]);
     // the icon, and around it a ring that fills as the downloads go on
     let ring = gtk::DrawingArea::builder().content_width(24).content_height(24).can_target(false).build();
     ring.set_draw_func(|area, cr, width, height| {

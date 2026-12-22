@@ -1,0 +1,91 @@
+"""The bookmarks dialog and bar."""
+
+import json
+import os
+import time
+
+from surf import SurfTest, until
+
+HTML = """<!DOCTYPE NETSCAPE-Bookmark-file-1><TITLE>Bookmarks</TITLE><DL><p>
+<DT><H3>Imported</H3><DL><p><DT><A HREF="https://in.example/">Inside</A></DL><p>
+<DT><A HREF="https://out.example/">Outside</A></DL>"""
+
+
+class BookmarksTest(SurfTest):
+    pages = {"/": "<title>First</title>", "/two": "<title>Second</title>"}
+
+    def kept(self):
+        with open(os.path.join(self.surf.data, "bookmarks.json")) as f:
+            return f.read()
+
+    def pick(self, dialog, name):
+        """An item of the dialog's menu."""
+        w, a = next((w, a) for w in dialog.tree() for a in w.actions() if a.endswith("." + name))
+        w.act(a)
+
+    def test_import_edit_and_export(self):
+        surf = self.surf
+        surf.keys("Ctrl+Shift+o")
+        file = surf.path("in.html")
+        with open(file, "w") as f:
+            f.write(HTML)
+        dialog = surf.dialog("Bookmarks")
+        self.pick(dialog, "import")
+        surf.choose_file(file)
+        until("them", lambda: "https://in.example/" in self.kept())
+        for alert in surf.all("Close", "button"):
+            if alert.showing:
+                alert.click()
+                break
+        surf.find("Outside")
+        surf.click("Edit", "button")
+        surf.fields("Name")[-1].write("Renamed")
+        surf.click("Save", "button")
+        until("the name", lambda: "Renamed" in self.kept())
+        surf.fields("Search Bookmarks")[0].write("outs")
+        surf.fields("Search Bookmarks")[0].write("")
+        out = surf.path("out.html")
+        self.pick(dialog, "export")
+        surf.fields("Name:")[0].write(out)
+        surf.click("Save", "button")
+        until("the file", lambda: os.path.exists(out) and "in.example" in open(out).read())
+        for button in surf.all("Delete", "button")[:1]:
+            button.click()
+        surf.close("Bookmarks") if surf.all("Bookmarks", "dialog") else None
+
+
+class BookmarksBarTest(SurfTest):
+    pages = BookmarksTest.pages
+    kept = BookmarksTest.kept
+
+    def test_the_bar(self):
+        surf = self.surf
+        surf.go(self.web.url("/two"))
+        surf.keys("Ctrl+d")
+        surf.click("New Folder")
+        surf.fields("Name")[-1].write("My Folder")
+        surf.click("Save", "button")
+        until("the folder", lambda: "My Folder" in self.kept())
+        surf.click("Done")
+        surf.do("win.bookmarks-bar")
+        surf.go(self.web.url("/"))
+        surf.keys("Ctrl+d")
+        surf.click("Done")
+        until("both", lambda: "First" in self.kept() and "Second" in self.kept())
+        time.sleep(0.5)
+        folder = surf.find("My Folder", "toggle button")
+        folder.click()
+        time.sleep(0.5)
+        surf.keys("Esc")
+        surf.point(folder, 3)
+        time.sleep(0.5)
+        surf.menu("folder.rename")
+        surf.fields("Name")[-1].write("Other Name")
+        surf.click("Save", "button")
+        until("the name", lambda: "Other Name" in self.kept())
+        surf.point(surf.find("Other Name", "toggle button"), 3)
+        time.sleep(0.5)
+        surf.menu("folder.delete")
+        surf.click("Delete", "button")
+        until("it gone", lambda: "Other Name" not in self.kept())
+        self.assertIsInstance(json.loads(self.kept()), dict)

@@ -1054,7 +1054,9 @@ impl HoverCard {
         let id = glib::timeout_add_local_once(Self::DELAY, move || {
             if let Some(inner) = weak.upgrade() {
                 inner.timer.take();
-                if inner.page.borrow().is_some() {
+                // (the window may have closed meanwhile: GTK crashes then)
+                let there = inner.popover.parent().is_some_and(|bar| bar.is_mapped());
+                if there && inner.page.borrow().is_some() {
                     inner.popover.popup();
                 }
             }

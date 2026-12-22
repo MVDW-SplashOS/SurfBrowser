@@ -731,5 +731,21 @@ mod tests {
         assert_eq!(super::name_of("https://a.example/"), "a.example");
         assert_eq!(super::size_text(1530.0), "1.5 kB");
         assert_eq!(super::short_type("Fetch"), "fetch");
+        for kind in [
+            "Document",
+            "Stylesheet",
+            "Image",
+            "Media",
+            "Font",
+            "Script",
+            "XHR",
+            "WebSocket",
+            "EventSource",
+            "Preflight",
+        ] {
+            assert_eq!(super::short_type(kind), kind.to_lowercase());
+        }
+        assert_eq!(super::short_type("Ping"), "other");
+        assert_eq!((super::time_text(0.25), super::time_text(2.0)), ("250 ms".into(), "2.00 s".into()));
     }
 }

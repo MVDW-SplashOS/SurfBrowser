@@ -820,3 +820,34 @@ fn local_script(host: &str, groups: &HashMap<String, Vec<String>>) -> &'static s
     }
     "en"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_addresses() {
+        let first = |kind| random_ip(kind).split('.').next().unwrap().parse::<u32>().unwrap();
+        assert_eq!((first("eu"), first("private_lan")), (185, 10));
+        for _ in 0..50 {
+            let ip: std::net::Ipv4Addr = random_ip("").parse().unwrap();
+            assert!(ip.octets()[0] <= 223 && ip.octets()[3] > 0);
+        }
+    }
+
+    #[test]
+    fn copied_rules() {
+        let map = |v: Value| v.as_object().cloned().unwrap();
+        let mut sites = map(serde_json::json!({
+            "A": {"domain": "a.example", "allow_cookies": 1, "group_rule_domains": ["d.example"]},
+            "B": {"domain": "b.example", "group_rule": "A"},
+            "C": {"domain": "c.example", "group_rule": "nowhere"},
+        }));
+        let mut defaults = map(serde_json::json!({"D": {"domain": "d.example"}, "E": {"domain": "e.example"}}));
+        expand(&mut sites, Some(&mut defaults));
+        assert_eq!(sites["B"]["allow_cookies"], 1);
+        assert!(sites["B"].get("group_rule_domains").is_none() && sites["C"].get("allow_cookies").is_none());
+        assert_eq!(defaults["D"]["allow_cookies"], 1);
+        assert!(defaults["E"].get("allow_cookies").is_none());
+    }
+}

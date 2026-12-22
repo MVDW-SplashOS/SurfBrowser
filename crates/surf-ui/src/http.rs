@@ -26,7 +26,20 @@ pub fn agent(t: Timeouts, user_agent: Option<&str>) -> Agent {
     if let Some(name) = user_agent {
         config = config.user_agent(name);
     }
+    #[cfg(debug_assertions)]
+    if let Some(tls) = test_certificate() {
+        config = config.tls_config(tls);
+    }
     config.build().new_agent()
+}
+
+/// The end-to-end tests answer for every site (tests/e2e/surf.py), with the
+/// certificate in the file SURF_TEST_CA names. Not in release builds.
+#[cfg(debug_assertions)]
+fn test_certificate() -> Option<ureq::tls::TlsConfig> {
+    let pem = std::fs::read(std::env::var_os("SURF_TEST_CA")?).ok()?;
+    let cert = ureq::tls::Certificate::from_pem(&pem).ok()?;
+    Some(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::from([cert])).build())
 }
 
 /// GET `url`: the answer, or why there is none (a 4xx or 5xx too).

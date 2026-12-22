@@ -417,6 +417,22 @@ fn drag_image(data: &DragData) -> Option<gdk::Texture> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn dropped_html() {
+        assert_eq!(super::html_text("<b>é".as_bytes()), "<b>é");
+        assert_eq!(super::html_text(&[0xff, 0xfe, b'<', 0, b'b', 0]), "<b");
+    }
+
+    #[test]
+    fn all_operations() {
+        use gtk::gdk::DragAction as A;
+        assert_eq!(super::to_actions(super::COPY | super::MOVE | super::LINK), A::COPY | A::MOVE | A::LINK);
+        assert_eq!(super::to_actions(0), A::empty());
+        assert_eq!(super::to_action(super::COPY | super::MOVE), A::COPY);
+        assert_eq!(super::to_action(super::LINK), A::LINK);
+        assert_eq!(super::to_action(0), A::empty());
+    }
+
+    #[test]
     fn links_in_text() {
         assert_eq!(super::as_link(" https://example.com/a\n"), Some("https://example.com/a"));
         assert_eq!(super::as_link("see https://example.com"), None);

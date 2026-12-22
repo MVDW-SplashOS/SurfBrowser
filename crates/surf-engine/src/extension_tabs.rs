@@ -106,6 +106,16 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
     }
 }
 
+/// A message as if CEF sent it: the end-to-end tests have no TV, security
+/// key or Bluetooth device. Not in release builds.
+#[cfg(debug_assertions)]
+pub fn receive_host_message(json: &str) {
+    if let Ok(json) = CString::new(json) {
+        // SAFETY: a NUL-terminated string that lives for the call
+        unsafe { on_host_message(json.as_ptr()) };
+    }
+}
+
 /// Receives CEF's requests and events for the browser's windows (JSON
 /// objects with a "type": create_tab, close_tab, activate_tab,
 /// create_window, update_window, close_window, open_popup, action_changed;

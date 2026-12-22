@@ -121,5 +121,14 @@ mod tests {
         assert_eq!((d.name.as_str(), d.state, d.route.as_deref()), ("TV", CastState::Connected, Some("r")));
         assert_eq!((d.playing, d.issue), (None, None));
         assert!(device(&json!({"name": "TV"})).is_none());
+        for (name, state) in [
+            ("available", CastState::Available),
+            ("connecting", CastState::Connecting),
+            ("disconnecting", CastState::Disconnecting),
+            ("gone", CastState::Unavailable),
+        ] {
+            let d = device(&json!({"id": "1", "state": name})).unwrap();
+            assert_eq!((d.state, d.name.as_str()), (state, "Unnamed Device"));
+        }
     }
 }

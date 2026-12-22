@@ -297,6 +297,15 @@ fn advanced(view: &WebView, code: i32, host: &str) -> gtk::Widget {
 mod tests {
     #[test]
     fn explains_errors() {
+        // every code: a title and a text, with the site's name or not
+        for code in (-900..0).chain([
+            surf_engine::DANGEROUS_PHISHING,
+            surf_engine::DANGEROUS_MALWARE,
+            surf_engine::PAGE_OUT_OF_MEMORY,
+        ]) {
+            let e = super::explain(code, "");
+            assert!(!e.title.is_empty() && !e.body.is_empty() && !e.icon.is_empty(), "{code}");
+        }
         assert_eq!(super::explain(-105, "nope.example").title, "Site Not Found");
         assert!(super::explain(-105, "nope.example").search);
         assert_eq!(super::explain(-106, "").title, "You’re Offline");
