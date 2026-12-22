@@ -678,7 +678,13 @@ class Surf:
     def answer(self, text, button):
         """Presses a button of the question that says `text`."""
         self.containing(text)
-        self.click(button, "button")
+
+        def there():
+            """The button in that question, not one of the window's."""
+            asked = [w for role in ("alert", "dialog") for w in self.all(role=role) if w.all(lambda n: text in n)]
+            return next((b for w in asked[::-1] for b in w.all(button, "button") if b.enabled), None)
+
+        until(f"{button!r} under {text!r}", there).click()
         until(f"{text!r} to go", lambda: not self.all(lambda n: text in n, "label"))
 
     def keys(self, combo):

@@ -1,0 +1,175 @@
+"""Tabs dragged: along the strip, out of the window, into another one."""
+
+import time
+
+from surf import SurfTest, until
+
+PAGES = {f"/{i}": f"<title>Tab {i}</title><p>words {i}" for i in range(1, 15)}
+
+
+class DraggingTest(SurfTest):
+    pages = PAGES
+    STRIP = 27  # (its height)
+
+    def setUp(self):
+        super().setUp()
+        self.surf.restart()
+
+    def open(self, *numbers):
+        for i, n in enumerate(numbers):
+            if i:
+                self.surf.keys("Ctrl+t")
+                time.sleep(0.3)
+            self.surf.go(self.web.url(f"/{n}"))
+        time.sleep(0.7)
+
+    def browsers(self):
+        """The tabs of each window."""
+        return [[t.name for t in w.all(role="page tab")] for w in self.surf.windows() if "win.new-tab" in w.actions()]
+
+    def order(self):
+        """The tabs from left to right (the accessibility bus keeps an older order)."""
+        return [t.name for t in sorted(self.surf.window.all(role="page tab"), key=lambda t: t.spot()[0])]
+
+    def tab(self, name):
+        return self.surf.find(name, "page tab").spot()
+
+    def drag(self, x0, y0, x1, y1):
+        """As a hand does it: the drag starts, goes there, waits, lets go."""
+        mouse = self.surf.input
+        mouse.move(x0, y0)
+        time.sleep(0.3)
+        mouse.button(1, 1)
+        time.sleep(0.2)
+        for i in range(1, 21):
+            mouse.move(x0 + (x1 - x0) * i / 20, y0 + (y1 - y0) * i / 20)
+            time.sleep(0.03)
+        time.sleep(0.5)
+        mouse.button(1, 0)
+        time.sleep(1)
+
+    def test_1_along_the_strip(self):
+        self.open(1, 2, 3)
+        x1, y = self.tab("Tab 1")
+        self.drag(x1, y, self.tab("Tab 3")[0] + 60, y)
+        until("it at the end", lambda: self.order() == ["Tab 2", "Tab 3", "Tab 1"])
+        self.surf.input.move(640, 500)
+        time.sleep(1)
+        x1, y = self.tab("Tab 1")
+        self.drag(x1, y, 40, y)
+        until("it in front", lambda: self.order() == ["Tab 1", "Tab 2", "Tab 3"])
+
+    def test_2_out_and_into_the_other(self):
+        self.open(1, 2, 3)
+        self.drag(*self.tab("Tab 2"), 640, 500)
+        until("a window of its own", lambda: sorted(self.browsers()) == [["Tab 1", "Tab 3"], ["Tab 2"]])
+        time.sleep(1)
+        # (the new window is smaller and in front: the old one's strip is right of it)
+        x, y = [w for w in self.surf.windows() if w.all("Tab 2", "page tab")][0].all("Tab 2", "page tab")[0].spot()
+        ox, oy, *_ = self.surf.input.geometry(self.surf.input.windows()[-1])
+        self.drag(ox + x, oy + y, 1080, self.STRIP)
+        until("one window again", lambda: self.browsers() == [["Tab 1", "Tab 3", "Tab 2"]])
+
+    def test_3_the_only_tab_stays(self):
+        self.open(1)
+        self.drag(*self.tab("Tab 1"), 640, 500)
+        self.assertEqual(self.browsers(), [["Tab 1"]])
+
+    def test_4_given_up(self):
+        surf = self.surf
+        self.open(1, 2)
+        x, y = self.tab("Tab 1")
+        surf.input.move(x, y)
+        surf.input.button(1, 1)
+        for i in range(12):
+            surf.input.move(x + 6 * i, y + 12 * i)
+            time.sleep(0.03)
+        surf.keys("Esc")
+        time.sleep(0.3)
+        surf.input.button(1, 0)
+        time.sleep(1)
+        self.assertIsNone(surf.process.poll())
+
+
+class ManyTabsTest(SurfTest):
+    """More tabs than fit: the wheel scrolls them, also beside the tabs."""
+
+    pages = PAGES
+
+    def test_the_wheel(self):
+        surf = self.surf
+        surf.go(self.web.url("/1"))
+        for n in range(2, 15):
+            surf.keys("Ctrl+t")
+            surf.go(self.web.url(f"/{n}"))
+        time.sleep(1)
+
+        def left():
+            return min(t.spot()[0] for t in surf.window.all(role="page tab"))
+
+        end = left()
+        x = surf.find("New Tab", "button").spot()[0]
+        for _ in range(4):
+            surf.input.click(x, 27, 4)
+        until("the first ones", lambda: left() > end + 100)
+        for _ in range(8):
+            surf.input.click(x, 27, 5)
+        until("the last ones again", lambda: left() <= end + 5)
+
+
+class ToolbarTest(SurfTest):
+    """The buttons of the toolbar, with every mouse button."""
+
+    pages = PAGES
+
+    def test_reload_with_the_right_button(self):
+        surf = self.surf
+        surf.go(self.web.url("/1"))
+        for action in ("win.hard-reload", "win.empty-cache-reload"):
+            count = len(self.web.requests)
+            surf.point(surf.find("Reload", "button"), 3)
+            time.sleep(0.5)
+            surf.keys("Esc")
+            surf.do(action)
+            until("the page again", lambda c=count: len(self.web.requests) > c)
+
+    def star(self):
+        """(an icon in the address bar, before the tools at its end)"""
+        self.surf.input.click(1161, 68)
+
+    def test_the_star(self):
+        surf = self.surf
+        surf.go(self.web.url("/2"))
+        self.star()
+        surf.containing("Bookmark Added")
+        surf.click("Done", "button")
+        surf.click("Main Menu", "toggle button")
+        time.sleep(1)
+        surf.keys("Esc")
+        self.star()
+        surf.click("Remove", "button")
+
+    def test_the_extensions_address(self):
+        surf = self.surf
+        surf.go(self.web.url("/3"))
+        surf.enter("chrome://extensions")
+        surf.dialog("Extensions")
+        surf.close("Extensions")
+        self.assertEqual(surf.tabs(), ["Tab 3"])
+
+    def test_full_screen(self):
+        surf = self.surf
+        surf.go(self.web.url("/4"))
+        surf.keys("F11")
+        time.sleep(1.5)
+        surf.input.move(640, 400)
+        time.sleep(0.5)
+        surf.input.move(640, 0)
+        time.sleep(1.5)
+        surf.click("Exit Full Screen (F11)", "button")
+        surf.find("Reload", "button")
+        surf.keys("F11")
+        time.sleep(1.5)
+        surf.keys("F11")
+        time.sleep(1)
+        surf.go(self.web.url("/6"))

@@ -293,7 +293,7 @@ fn describe([b, h, e, c, p]: [&adw::SwitchRow; 5], found: &Found) {
     p.set_sensitive(!found.logins.0.is_empty());
 }
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 

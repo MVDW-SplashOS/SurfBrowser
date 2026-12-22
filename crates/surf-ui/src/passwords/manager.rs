@@ -7,6 +7,7 @@ use gtk::{gdk, gio, glib};
 
 use super::store::{Entry, Loaded, Login};
 use super::{change, csv, failed, host, name_of, password_of, state, store, with_loaded};
+use crate::import::count as counted;
 use crate::{favicons, ui};
 
 /// Copies a password, marked as one: clipboard histories leave it out.
@@ -283,9 +284,9 @@ fn import_file(dialog: &adw::Dialog) {
             let Some(dialog) = d.upgrade() else { return };
             let (heading, body) = match r {
                 Ok(()) => {
-                    let mut body = format!("{count} passwords imported.");
+                    let mut body = format!("{} imported.", counted(count, "password", "passwords"));
                     if skipped > 0 {
-                        body += &format!(" {skipped} rows were not for a website.");
+                        body += &format!(" {} not for a website.", counted(skipped, "row was", "rows were"));
                     }
                     body += " The file itself is not encrypted: delete it if you no longer need it.";
                     ("Passwords Imported", body)

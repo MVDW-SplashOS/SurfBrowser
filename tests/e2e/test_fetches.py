@@ -36,8 +36,7 @@ class CheckupTest(SurfTest):
         surf.do("win.passwords")
         surf.do("passwords.import", surf.dialog("Passwords"))
         surf.choose_file(file)
-        surf.containing("2")
-        surf.click("Close", "button") if surf.all(role="alert") else None
+        surf.answer("2 passwords imported.", "Close")
         surf.do("passwords.checkup", surf.dialog("Passwords"))
         surf.click("Check Passwords", "button")
         until(

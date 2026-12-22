@@ -188,6 +188,11 @@ pub(crate) fn forget_closed(since: i64) {
     surf_engine::post_host_message(&json!({"type": "sessions_changed"}));
 }
 
+/// Whether a tab is in `view` (`page_position` complains when it is not).
+fn holds(view: &adw::TabView, page: &adw::TabPage) -> bool {
+    (0..view.n_pages()).any(|i| view.nth_page(i) == *page)
+}
+
 fn window_of_tab_view(view: &adw::TabView) -> Option<Rc<Inner>> {
     ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| w.tab_view == *view))
 }
@@ -2044,7 +2049,7 @@ impl Inner {
             // pages live in their window's session: send it back
             let (page, here, back) = (page.clone(), self.tab_view.clone(), source.tab_view.clone());
             glib::idle_add_local_once(move || {
-                if here.page_position(&page) >= 0 {
+                if holds(&here, &page) {
                     here.transfer_page(&page, &back, back.n_pages());
                 }
             });
@@ -2401,7 +2406,7 @@ impl Inner {
                 // the only tab: libadwaita does nothing with it
                 dx.abs() > t || dy.abs() > t
             };
-            if !left || page.is_pinned() || this.tab_view.page_position(&page) < 0 {
+            if !left || page.is_pinned() || !holds(&this.tab_view, &page) {
                 return;
             }
             pressed.replace(None);
@@ -2420,8 +2425,8 @@ impl Inner {
             let Some(this) = this.upgrade() else { return false };
             log::debug!("{}: a tab dropped at {x:.0},{y:.0}", this.log_name());
             let Some(page) = value.get::<DraggedTab>().ok().and_then(|t| t.page()) else { return false };
-            let source = ALL_WINDOWS
-                .with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| w.tab_view.page_position(&page) >= 0));
+            let source =
+                ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| holds(&w.tab_view, &page)));
             let Some(source) = source else { return false };
             TAB_DROP_TAKEN.set(true);
             if Rc::ptr_eq(&source, &this) {
@@ -2546,7 +2551,7 @@ impl Inner {
     /// A tab let go outside our tab strips: its own window, unless it has
     /// that already.
     fn detach_dragged(&self, page: &adw::TabPage) {
-        if self.tab_view.page_position(page) >= 0
+        if holds(&self.tab_view, page)
             && self.tab_view.n_pages() > 1
             && let Some(view) = self.open_window_for_tab()
         {
@@ -2569,7 +2574,7 @@ impl Inner {
         // the compositor gives the pointer back to whatever is under it
         glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
             let Some(this) = this.upgrade() else { return };
-            if this.tab_view.page_position(&page) < 0 || this.tabs.borrow().len() < 2 {
+            if !holds(&this.tab_view, &page) || this.tabs.borrow().len() < 2 {
                 // gone meanwhile; or the only tab: its window is the new one
                 return;
             }

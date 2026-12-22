@@ -60,7 +60,7 @@ class PasswordsTest(SurfTest):
         surf.do("win.passwords")
         surf.do("passwords.import", surf.dialog("Passwords"))
         surf.choose_file(file)
-        surf.click("Close", "button") if surf.all(role="alert") else None
+        surf.answer("1 password imported.", "Close")
         surf.find("x.example")
         surf.close("Passwords")
         os.remove(file)

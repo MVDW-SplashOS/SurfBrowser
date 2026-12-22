@@ -106,8 +106,7 @@ class StoreTest(Store):
         for id in ("b" * 32, broken, "nothing"):
             with self.subTest(id):
                 said = self.add(id)
-                surf.containing("Could not add the extension")
-                surf.click("Close", "button")
+                surf.answer("Could not add the extension", "Close")
                 self.assertIn("cancelled", said())
 
     def test_4_folders(self):
@@ -126,9 +125,7 @@ class StoreTest(Store):
                     surf.do("win.extensions")
                 surf.point(surf.find("Load from Folder…", "list item"))
                 surf.choose_file(folder)
-                surf.containing(wanted)
-                surf.click("Close", "button")
-                surf.gone(wanted)
+                surf.answer(wanted, "Close")
 
     def test_5_the_stores_page(self):
         surf = self.surf
