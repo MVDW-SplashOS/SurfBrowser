@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+from gi.repository import Atspi
 from surf import SurfTest, until
 
 HTML = """<!DOCTYPE NETSCAPE-Bookmark-file-1><TITLE>Bookmarks</TITLE><DL><p>
@@ -102,3 +103,55 @@ class BookmarksBarTest(SurfTest):
         surf.click("Delete", "button")
         until("it gone", lambda: "Other Name" not in self.kept())
         self.assertIsInstance(json.loads(self.kept()), dict)
+
+
+class MenuTest(SurfTest):
+    """The bookmarks in the main menu, with the keyboard."""
+
+    pages = BookmarksTest.pages
+
+    @classmethod
+    def before(cls):
+        os.makedirs(cls.surf.data, exist_ok=True)
+        many = [{"title": f"Page {i}", "url": f"https://a.example/{i}", "folder": ""} for i in range(800)]
+        inside = [{"title": "Inside", "url": "http://in.example/", "folder": "Things"}]
+        with open(os.path.join(cls.surf.data, "bookmarks.json"), "w") as f:
+            json.dump({"folders": ["Things"], "bookmarks": inside + many}, f)
+
+    def focused(self):
+        has = lambda w: w.node.get_state_set().contains(Atspi.StateType.FOCUSED)  # noqa: E731
+        return [w for w in self.surf.window.tree() if has(w)]
+
+    def folder(self):
+        """Down to Bookmarks, there to the folder, and opens what is in it."""
+        surf = self.surf
+        started = time.time()
+        surf.find("Main Menu", "toggle button").click()
+        until("the menu", lambda: surf.all("Zoom Out", "button"))
+        until("the focus", self.focused)
+        self.assertLess(time.time() - started, 6)
+        # past the zoom's buttons; New Window…, History, Downloads, Bookmarks
+        for key in ("Down",) * 8 + ("Enter",) + ("Down",) * 4 + ("Enter", "Down"):
+            surf.keys(key)
+            time.sleep(0.3)
+        self.assertEqual([w.role for w in self.focused()], ["menu item"])
+        asked = len([r for r in self.web.requests if "in.example" in r[1]])
+        surf.keys("Enter")
+        until("the page", lambda: len([r for r in self.web.requests if "in.example" in r[1]]) > asked)
+
+    def test_a_folder_that_changed(self):
+        """It showed what was in it when the menu first opened."""
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        self.folder()
+        surf.go(self.web.url("/"))
+        file = os.path.join(surf.data, "bookmarks.json")
+        surf.keys("Ctrl+d")
+        surf.click("New Folder")
+        surf.fields("Name")[-1].write("Zoo")
+        surf.click("Save", "button")
+        surf.click("Done")
+        until("it kept", lambda: "Zoo" in open(file).read())
+        self.folder()
+        surf.keys("Ctrl+t")
+        until("a new tab", lambda: len(surf.tabs()) == 2)

@@ -156,10 +156,46 @@ pub(crate) fn arrows_stay_in(menu: &gtk::PopoverMenu) {
             _ => return glib::Propagation::Proceed,
         };
         let Some(menu) = keys.widget() else { return glib::Propagation::Proceed };
+        let before = menu.root().and_then(|r| r.focus());
         menu.child_focus(to);
+        // a row of buttons (the zoom's) keeps the focus among its own
+        if let Some(before) = before.filter(|b| b.is::<gtk::Button>() && b.is_ancestor(&menu)) {
+            let down = to == gtk::DirectionType::Down;
+            if let Some(next) = next_line(&menu, &before, down) {
+                next.grab_focus();
+            }
+        }
         glib::Propagation::Stop
     });
     menu.add_controller(keys);
+}
+
+/// The first item on the line below (or above) `from` in a menu.
+fn next_line(menu: &gtk::Widget, from: &gtk::Widget, down: bool) -> Option<gtk::Widget> {
+    fn items(w: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if c.is_mapped() && c.is_sensitive() {
+                let item = c.is::<gtk::Button>() || c.type_().name() == "GtkModelButton";
+                if item { found.push(c.clone()) } else { items(&c, found) }
+            }
+            child = c.next_sibling();
+        }
+    }
+    let middle = |w: &gtk::Widget| w.compute_bounds(menu).map(|b| b.center().y());
+    let (here, mut all) = (middle(from)?, Vec::new());
+    items(menu, &mut all);
+    let away = |w: &gtk::Widget| middle(w).map(|y| if down { y - here } else { here - y });
+    // (the first of those as near)
+    all.into_iter().filter(|w| away(w).is_some_and(|d| d > 4.0)).min_by(|a, b| away(a).partial_cmp(&away(b)).unwrap())
+}
+
+/// Makes `menu` again from its `model`, which was filled anew. GTK keeps the
+/// pages of the submenus that were in it, and opened those instead of the new
+/// ones of the same name: without items, and no key closed the menu.
+pub(crate) fn fill_again(menu: &gtk::PopoverMenu, model: &impl IsA<gtk::gio::MenuModel>) {
+    menu.set_menu_model(None::<&gtk::gio::MenuModel>);
+    menu.set_menu_model(Some(model));
 }
 
 /// The menu open in `window`, one that something else made (a tab's).

@@ -6,7 +6,8 @@ import time
 from surf import SurfTest, until
 from test_dragging import DraggingTest
 
-PAGES = {f"/{n}": f"<title>Tab {n}</title><p>{n}" for n in range(1, 6)}
+PAGES = {f"/{n}": f"<title>Tab {n}</title><p>{n}<a id=new target=_blank href=/4>new" for n in range(1, 6)}
+PAGES["/slow"] = lambda request: time.sleep(8) or "<title>Slow</title>"
 
 
 class Tabs(SurfTest):
@@ -92,6 +93,52 @@ class GroupsTest(Tabs):
         self.chip("Work · 2")
         until("both again", lambda: len(surf.tabs()) == 4)
 
+
+class GroupMenusTest(Tabs):
+    def test_with_other_tabs(self):
+        """A link's tab joins the group of its page; other tabs join through
+        their menu, and leave it."""
+        surf = self.surf
+        self.group("Tab 3", "Work")
+        surf.press(surf.page(self.web.url("/3")), "#new")
+        until("the new tab", lambda: "Tab 4" in surf.tabs())
+        self.menu("Tab 1")
+        # New Tab to the Right, Add Tab to New Group, Add Tab to Group
+        for key in ("Down", "Down", "Enter", "Down", "Enter"):
+            surf.keys(key)
+            time.sleep(0.4)  # (the submenu slides in)
+        time.sleep(1)
+        self.chip("Work")
+        surf.find("Work · 3", "button")
+        until("only the other", lambda: self.surf.tabs() == ["Tab 2"])
+        self.chip("Work · 3")
+        until("all again", lambda: len(surf.tabs()) == 4)
+
+    def test_a_menu_closed_in_its_submenu(self):
+        """It left the focus there: no key did anything any more."""
+        surf = self.surf
+        self.group("Tab 3", "Work")
+        for _ in range(2):
+            self.menu("Tab 1")
+            for key in ("Down", "Down", "Enter", "Esc"):
+                surf.keys(key)
+                time.sleep(0.4)
+            until("it closed", lambda: not surf.all(role="menu"))
+            time.sleep(0.5)
+        surf.keys("Ctrl+t")
+        until("a new tab", lambda: len(surf.tabs()) == 4)
+
+    def test_all_tabs_in_it(self):
+        """Shut, it leaves the window a new tab."""
+        surf = self.surf
+        self.on("Tab 1", "tab.close-others")
+        until("one tab", lambda: surf.tabs() == ["Tab 1"])
+        self.group("Tab 1", "All")
+        self.chip("All")
+        until("a new tab only", lambda: len(surf.tabs()) == 1 and surf.tabs() != ["Tab 1"])
+        self.chip("All · 1")
+        until("both", lambda: "Tab 1" in surf.tabs())
+
     def test_ungroup(self):
         surf = self.surf
         self.group("Tab 2", "Work")
@@ -165,8 +212,15 @@ class ReloadButtonTest(Tabs):
         surf = self.surf
         page = surf.page(self.web.url("/3"))
         page.js("window.before = 1; 0")
-        surf.point(surf.find("Reload", "button"), 3)
+        surf.point(surf.find("Reload", "button"), 3, dy=12)
         until("its menu", lambda: surf.all(role="menu"))
-        surf.keys("Esc")
-        surf.do("win.empty-cache-reload")
+        surf.keys("Up")  # (the last one: Empty Cache and Hard Reload)
+        surf.keys("Enter")
         until("it loaded again", lambda: page.js("window.before === undefined"))
+
+    def test_stop(self):
+        surf = self.surf
+        surf.enter(self.web.url("/slow"))
+        surf.click("Stop", "button")
+        surf.find("Reload", "button")
+        surf.click("Reload", "button")

@@ -404,16 +404,30 @@ impl BrowserWindow {
         let (zoom_row, zoom_label) = zoom_row();
         if let Some(popover) = menu_button.popover().and_downcast::<gtk::PopoverMenu>() {
             popover.add_child(&zoom_row, "zoom");
+            ui::arrows_stay_in(&popover);
         }
         // The bookmarks go into the menu when it first opens, and again when
         // they changed. Not earlier: putting a menu into a window makes GTK
         // go over all entries of an action (here one for all bookmarks) for
         // each of them, 16 seconds at the start with 800 bookmarks.
         let bookmarks_stale = Rc::new(Cell::new(true));
-        let (stale, list) = (bookmarks_stale.clone(), bookmarks_menu.clone());
+        let (stale, list, model) = (bookmarks_stale.clone(), bookmarks_menu.clone(), menu.clone());
         menu_button.connect_active_notify(move |button| {
             if button.is_active() && stale.replace(false) {
+                let again = list.n_items() > 0;
                 bookmarks::fill_menu(&list);
+                if let Some(popover) = button.popover().and_downcast::<gtk::PopoverMenu>().filter(|_| again) {
+                    popover.remove_child(&zoom_row);
+                    ui::fill_again(&popover, &model);
+                    popover.add_child(&zoom_row, "zoom");
+                    // (it had the focus, which went with what was there)
+                    let row = zoom_row.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(row) = row.upgrade() {
+                            row.child_focus(gtk::DirectionType::TabForward);
+                        }
+                    });
+                }
             }
             // (another profile's Surf may have added one)
             if button.is_active() {
@@ -3840,16 +3854,34 @@ impl Inner {
 
         let menu = gio::Menu::new();
         self.tab_view.set_menu_model(Some(&menu));
+        // (libadwaita makes one and keeps it)
+        let shown: Rc<glib::WeakRef<gtk::PopoverMenu>> = Rc::default();
         let this = Rc::downgrade(self);
         self.tab_view.connect_setup_menu(move |tv, page| {
+            let Some(this) = this.upgrade() else { return };
             // None when the menu closes; the actions may still run after it
-            let (Some(this), Some(page)) = (this.upgrade(), page) else { return };
+            let Some(page) = page else {
+                // closed in its submenu, it leaves the focus nowhere: no
+                // shortcut worked, nor any key in the menu the next time
+                let this = Rc::downgrade(&this);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+                    let Some(this) = this.upgrade() else { return };
+                    let focus = gtk::prelude::GtkWindowExt::focus(&this.window);
+                    if focus.is_none_or(|f| !f.is_mapped() || f.ancestor(gtk::PopoverMenu::static_type()).is_some())
+                        && let Some(view) = this.current()
+                    {
+                        view.grab_focus();
+                    }
+                });
+                return;
+            };
             *this.menu_page.borrow_mut() = Some(page.clone());
             // (libadwaita opens it after this)
-            let window = this.window.downgrade();
+            let (window, s) = (this.window.downgrade(), shown.clone());
             glib::idle_add_local_once(move || {
                 if let Some(menu) = window.upgrade().and_then(|w| ui::open_menu(&w)) {
                     ui::arrows_stay_in(&menu);
+                    s.set(Some(&menu));
                 }
             });
             menu.remove_all();
@@ -3894,6 +3926,9 @@ impl Inner {
                 close.append(Some("Close Tabs to the Right"), Some("tab.close-right"));
             }
             menu.append_section(None, &close);
+            if let Some(shown) = shown.upgrade() {
+                ui::fill_again(&shown, &menu);
+            }
         });
 
         let this = Rc::downgrade(self);
