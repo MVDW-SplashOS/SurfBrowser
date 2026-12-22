@@ -5,7 +5,10 @@ import os
 import subprocess
 import time
 
+from gi.repository import Atspi
+from pointer import WaylandInput
 from surf import SurfTest, binary, until
+from test_downloads import slow
 
 
 class Wayland(SurfTest):
@@ -84,3 +87,49 @@ class SelfTest(Wayland):
         said = subprocess.run([binary(), "--selftest-dmabuf"], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(said.returncode, 1)
         self.assertIn("no display", said.stdout)
+
+
+class ComesBackTest(Wayland):
+    """A session comes back with a tab that downloads something: the list
+    that drops down took every click, and the focus."""
+
+    settings = {"startup": "last-tabs"}
+    pages = {
+        "/": "<title>Gives</title><body style='margin:0;height:900px' onmousedown='clicks++'>"
+        "<script>clicks = 0; setTimeout(() => location.href = '/file.bin', 100)</script>",
+        "/file.bin": slow,
+    }
+
+    def list_open(self):
+        return bool(self.surf.all("Recent Downloads"))
+
+    def page_has_focus(self):
+        focused = lambda w: w.node.get_state_set().contains(Atspi.StateType.FOCUSED)  # noqa: E731
+        return not [w for w in self.surf.window.tree() if w.role in ("button", "toggle button") and focused(w)]
+
+    def test_every_click_gets_to_the_page(self):
+        surf = self.surf
+        mouse = WaylandInput()
+        self.open("/")
+        until("it", lambda: "Gives" in surf.tabs())
+        time.sleep(3)
+        surf.restart()
+        until("the list", self.list_open)
+        self.assertTrue(self.page_has_focus())
+        page = surf.page(self.web.url("/"))
+        time.sleep(0.5)
+        for count in (1, 2):
+            mouse.click(700, 500)
+            until("the click", lambda c=count: page.js("clicks") == c, 3)
+        until("the list to go", lambda: not self.list_open(), 3)
+        self.assertTrue(self.page_has_focus())
+
+    def test_it_goes_by_itself(self):
+        self.surf.restart()
+        until("the list", self.list_open)
+        until("it to go", lambda: not self.list_open(), 9)
+        self.assertTrue(self.page_has_focus())
+        # asked for, it stays
+        self.surf.click("Downloads", "toggle button")
+        time.sleep(6)
+        self.assertTrue(self.list_open())

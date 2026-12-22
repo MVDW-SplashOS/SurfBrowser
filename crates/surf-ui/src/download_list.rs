@@ -812,7 +812,7 @@ pub fn toolbar_button() -> gtk::MenuButton {
                     && window.is_some_and(|w| w.is_active())
                     && button.is_mapped()
                 {
-                    button.popup();
+                    show_by_itself(&button);
                 }
             }
         }
@@ -833,6 +833,79 @@ pub fn toolbar_button() -> gtk::MenuButton {
     });
     keep_alive(&button, fill);
     button
+}
+
+/// How long the list stays that opened by itself.
+const SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Drops the list down for a download that started. The user asked for
+/// nothing, so it takes no input: an ordinary popover grabs all of it (the
+/// next click only closes it, and what is typed goes nowhere), and in a
+/// window nobody clicked in yet, as after a session came back, a compositor
+/// may not even show the popover that has the grab. It goes after a while,
+/// or with a click anywhere else, which does what it always does.
+fn show_by_itself(button: &gtk::MenuButton) {
+    let (Some(popover), Some(root)) = (button.popover(), button.root()) else { return };
+    if popover.is_visible() {
+        return;
+    }
+    let focus = root.focus();
+    popover.set_autohide(false);
+    button.popup();
+    root.set_focus(focus.as_ref());
+
+    let over = gtk::EventControllerMotion::new();
+    popover.add_controller(over.clone());
+    let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+    let (p, b) = (popover.downgrade(), button.downgrade());
+    click.connect_pressed(move |click, _, x, y| {
+        let (Some(p), Some(b)) = (p.upgrade(), b.upgrade()) else { return };
+        let picked = click.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
+        // (its button closes it by itself)
+        let own = picked.is_some_and(|w| w.is_ancestor(&b) || w.is_ancestor(&p) || w == *b.upcast_ref::<gtk::Widget>());
+        let surface = click.current_event().and_then(|e| e.surface());
+        if !own && surface == b.root().and_then(|r| r.surface()) {
+            // (after this press: closing it now takes the press from the page)
+            glib::idle_add_local_once(move || close_quietly(&p));
+        }
+    });
+    root.add_controller(click.clone());
+    let p = popover.downgrade();
+    let timer = glib::timeout_add_local(SHOWN, {
+        let over = over.clone();
+        move || {
+            // (not from under the pointer)
+            if let Some(p) = p.upgrade().filter(|_| !over.contains_pointer()) {
+                close_quietly(&p);
+            }
+            glib::ControlFlow::Continue
+        }
+    });
+    let once = Rc::new(RefCell::new(None::<(glib::SignalHandlerId, glib::SourceId)>));
+    let o = once.clone();
+    let root = root.downgrade();
+    let closed = popover.connect_closed(move |popover| {
+        let Some((handler, timer)) = o.take() else { return };
+        popover.disconnect(handler);
+        timer.remove();
+        popover.remove_controller(&over);
+        if let Some(root) = root.upgrade() {
+            root.remove_controller(&click);
+        }
+        popover.set_autohide(true);
+    });
+    once.replace(Some((closed, timer)));
+}
+
+/// Closes the list; the focus stays where it is (a popover that closes
+/// gives it to its button).
+fn close_quietly(popover: &gtk::Popover) {
+    let Some(root) = popover.root() else { return };
+    let focus = root.focus();
+    popover.popdown();
+    if focus.as_ref().is_some_and(|f| !f.is_ancestor(popover)) {
+        root.set_focus(focus.as_ref());
+    }
 }
 
 /// How far the running downloads are, together: None when none runs,

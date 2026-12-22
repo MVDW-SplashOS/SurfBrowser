@@ -80,7 +80,8 @@ def in_wayland(run):
     kwin = subprocess.Popen(
         ["kwin_wayland", "--virtual", "--no-lockscreen", "--no-global-shortcuts", "--socket", name],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env=dict(os.environ, XDG_CONFIG_HOME=os.environ["XDG_RUNTIME_DIR"], XDG_CACHE_HOME=os.environ["XDG_RUNTIME_DIR"]),
+        # (no permission checks: pointer.py gives it input)
+        env=dict(os.environ, KWIN_WAYLAND_NO_PERMISSION_CHECKS="1", XDG_CONFIG_HOME=os.environ["XDG_RUNTIME_DIR"], XDG_CACHE_HOME=os.environ["XDG_RUNTIME_DIR"]),
     )  # fmt: skip
     try:
         for _ in range(100):

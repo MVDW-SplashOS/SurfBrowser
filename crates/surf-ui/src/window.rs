@@ -157,6 +157,10 @@ fn open_saved(session: Session, saved: &SavedWindow) -> Option<Rc<Inner>> {
     }
     window.fill(saved);
     window.window.present();
+    // (else GTK focuses the first button it finds in the toolbar)
+    if let Some(view) = window.current() {
+        view.grab_focus();
+    }
     Some(window)
 }
 
