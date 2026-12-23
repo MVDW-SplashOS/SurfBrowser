@@ -26,7 +26,8 @@ thread_local! {
 }
 
 struct Inner {
-    host: BrowserHost,
+    /// None: no page (tests of the panels).
+    host: Option<BrowserHost>,
     pending: RefCell<HashMap<i32, Reply>>,
     listeners: RefCell<Vec<(u64, Listener)>>,
     next_listener: Cell<u64>,
@@ -41,16 +42,28 @@ pub struct DevTools(Rc<Inner>);
 pub type ListenerId = u64;
 
 impl DevTools {
+    /// A session with no page behind it, where every call fails: for tests.
+    #[doc(hidden)]
+    pub fn without_page() -> Self {
+        Self(Rc::new(Inner {
+            host: None,
+            pending: RefCell::default(),
+            listeners: RefCell::default(),
+            next_listener: Cell::new(1),
+            registration: RefCell::default(),
+        }))
+    }
+
     fn new(host: BrowserHost) -> Option<Self> {
         let inner = Rc::new(Inner {
-            host,
+            host: Some(host.clone()),
             pending: RefCell::default(),
             listeners: RefCell::default(),
             next_listener: Cell::new(1),
             registration: RefCell::default(),
         });
         let mut observer = Observer::new(Rc::downgrade(&inner).into());
-        let registration = inner.host.add_dev_tools_message_observer(Some(&mut observer))?;
+        let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
         *inner.registration.borrow_mut() = Some(registration);
         Some(Self(inner))
     }
@@ -64,7 +77,7 @@ impl DevTools {
         });
         self.0.pending.borrow_mut().insert(id, Box::new(reply));
         let message = json!({ "id": id, "method": method, "params": params }).to_string();
-        if self.0.host.send_dev_tools_message(Some(message.as_bytes())) == 0
+        if self.0.host.as_ref().map_or(0, |h| h.send_dev_tools_message(Some(message.as_bytes()))) == 0
             && let Some(reply) = self.0.pending.borrow_mut().remove(&id)
         {
             reply(Err("The page is not open".into()));

@@ -825,4 +825,46 @@ mod tests {
         assert_eq!(super::short_type("Ping"), "other");
         assert_eq!((super::time_text(0.25), super::time_text(2.0)), ("250 ms".into(), "2.00 s".into()));
     }
+
+    #[gtk::test]
+    fn every_kind_of_request() {
+        use super::*;
+        adw::init().unwrap();
+        let network = Network::new(Rc::new(DevTools::without_page()), || {});
+        let send = |id: &str, kind: &str| {
+            let request = json!({"url": format!("https://a.example/{id}"), "method": "GET"});
+            let p = json!({"requestId": id, "type": kind, "timestamp": 1.0, "request": request});
+            network.on_event("Network.requestWillBeSent", &p);
+        };
+        send("cached", "Script");
+        send("blocked", "Image");
+        network.on_event("Network.requestServedFromCache", &json!({"requestId": "cached"}));
+        let failed = json!({"requestId": "blocked", "timestamp": 2.0, "errorText": "net::ERR", "blockedReason": "csp"});
+        network.on_event("Network.loadingFailed", &failed);
+        network.on_event("Network.webSocketCreated", &json!({"requestId": "ws", "url": "wss://a.example/ws"}));
+        let answer = json!({"requestId": "ws", "response": {"status": 101, "headers": {"Upgrade": "websocket"}}});
+        network.on_event("Network.webSocketHandshakeResponseReceived", &answer);
+        network.on_event("Network.loadingFinished", &json!({"requestId": "nobody"}));
+        network.on_event("Network.other", &json!({}));
+        let get = |i: usize, f: &dyn Fn(&Request)| f(&request_in(&network.request(i).unwrap()));
+        get(0, &|r| assert!(r.from_cache));
+        get(1, &|r| assert_eq!(r.failed.as_deref(), Some("net::ERR (blocked: csp)")));
+        get(2, &|r| assert_eq!((r.status, r.response_headers.len()), (Some(101), 1)));
+        // one picked: what it is, and no body without a page
+        let has = |text: &str| crate::test_widgets::has(&network.headers, text);
+        network.selection.set_selected(1);
+        assert!(has("blocked: csp"));
+        network.stack.set_visible_child_name("response");
+        assert!(crate::test_widgets::has(&network.body, "No response body"));
+        network.selection.set_selected(0);
+        assert!(has("pending"));
+        network.on_event("Network.responseReceived", &json!({"requestId": "cached", "response": {"status": 304}}));
+        assert!(has("304"));
+        // of one type only
+        let all = network.selection.n_items();
+        network.types.set_selected(1);
+        assert!(network.selection.n_items() < all);
+        network.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        assert!(!network.details.is_visible());
+    }
 }

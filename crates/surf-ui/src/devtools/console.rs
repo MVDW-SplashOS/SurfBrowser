@@ -352,4 +352,38 @@ mod tests {
         assert_eq!(super::source("https://a.example/", None), "a.example");
         assert_eq!(super::source("", Some(1)), "");
     }
+
+    #[gtk::test]
+    fn what_a_page_says() {
+        use super::*;
+        adw::init().unwrap();
+        let console = Console::new(Rc::new(DevTools::without_page()));
+        let has = |text: &str| crate::test_widgets::has(&console.list, text);
+        for level in ["error", "warning", "verbose", "info"] {
+            let entry = json!({"level": level, "text": format!("log {level}"), "url": "https://a.example/x.js", "lineNumber": 1});
+            console.on_event("Log.entryAdded", &json!({"entry": entry}));
+            assert!(has(&format!("log {level}")));
+        }
+        console.on_event("Log.entryAdded", &json!({}));
+        console.on_event("Runtime.exceptionThrown", &json!({}));
+        console.on_event("Runtime.exceptionThrown", &json!({"exceptionDetails": {"text": "Uncaught 5"}}));
+        assert!(has("Uncaught 5"));
+        console.on_event("Page.other", &json!({}));
+        // no page: it says why
+        let before = console.rows.get();
+        console.step_history(true);
+        console.evaluate("1 + 1");
+        console.evaluate("1 + 1");
+        assert_eq!((console.history.borrow().len(), console.rows.get()), (1, before + 4));
+        console.step_history(true);
+        assert_eq!(console.entry.text(), "1 + 1");
+        // the oldest go
+        for n in 0..MAX_ROWS {
+            console.add(Level::Info, &format!("row {n}"), "", Vec::new());
+        }
+        assert_eq!(console.rows.get(), MAX_ROWS);
+        assert!(!has("log error"));
+        console.on_event("Runtime.consoleAPICalled", &json!({"type": "clear", "args": []}));
+        assert!(has("Console was cleared"));
+    }
 }
