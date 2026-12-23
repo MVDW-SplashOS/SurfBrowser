@@ -75,6 +75,63 @@ class AppWindowTest(SurfTest):
         until("its title", lambda: any("127.0.0.1" in w.name for w in surf.windows()))
 
 
+@own_cef
+class OtherWindowsTest(SurfTest):
+    """A bookmark in a private window, a link in a Tor window."""
+
+    pages = PAGES
+    env = {"SURF_TOR": os.path.join(os.path.dirname(os.path.realpath(__file__)), "fake_tor.py"), "SURF_E2E_TOR_FAILS": "1"}
+
+    def close(self):
+        self.surf.do("win.close-tab")  # (of the newest)
+        until("one window", lambda: len(self.surf.input.windows()) == 1)
+
+    def test_they_open(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/"))
+        surf.keys("Ctrl+d")
+        surf.keys("Enter")
+        surf.do("win.bookmarks-bar")
+        for kind in ("private", "window"):
+            time.sleep(1)
+            surf.keys("Esc")  # (the menu of the last time)
+            surf.point(surf.find("First", "button"), 3, dy=8)
+            surf.menu("bm." + kind, close=False)
+            until("its window", lambda: len(surf.input.windows()) == 2)
+            time.sleep(1)
+            self.close()
+        time.sleep(1)
+        surf.keys("Esc")
+        surf.press(page, "#l", 3)
+        surf.menu("ctx.link-tor", close=False)
+        until("its window", lambda: len(surf.input.windows()) == 2)
+        surf.containing("Tor")
+
+
+class PageKeysTest(SurfTest):
+    """Keys that are the page's, also with more than one tab."""
+
+    pages = PAGES
+
+    def test_start_and_end(self):
+        surf = self.surf
+        surf.go(self.web.url("/new"))
+        surf.keys("Ctrl+t")
+        page = surf.go(self.web.url("/"))
+        surf.keys("Ctrl+t")
+        surf.go(self.web.url("/app"))
+        surf.keys("Ctrl+Shift+Tab")
+        surf.press(page, "#t")
+        caret = lambda: page.js("(t => [t.selectionStart, t.selectionEnd])(document.querySelector('#t'))")  # noqa: E731
+        for keys, wanted in (("Ctrl+End", [10, 10]), ("Ctrl+Home", [0, 0]), ("Ctrl+Shift+End", [0, 10])):
+            surf.keys(keys)
+            until(keys, lambda w=wanted: caret() == w)
+        surf.keys("Right")
+        surf.keys("Ctrl+Shift+Home")
+        until("all of it", lambda: caret() == [0, 10])
+        self.assertEqual(surf.tabs(), ["New", "First", "My App"])
+
+
 class StockPagesTest(SurfTest):
     """Without Surf's changes to Chromium."""
 
@@ -92,3 +149,29 @@ class StockPagesTest(SurfTest):
         until("the other", lambda: page.js("document.querySelector('#s').value") == "two")
         surf.press(page, "#n", 2)
         until("its tab", lambda: "New" in surf.tabs())
+        self.assertTrue(surf.window.name.startswith("First"))  # (behind this one)
+
+    def test_cut_copy_and_paste(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/?clipboard"))
+        text = lambda: page.js("document.querySelector('#t').value")  # noqa: E731
+        surf.press(page, "#t")
+        for keys in ("Ctrl+a", "Ctrl+c", "Ctrl+End", "Ctrl+v"):
+            surf.keys(keys)
+            time.sleep(1)
+        until("it twice", lambda: text() == "some wordssome words")
+        for keys in ("Ctrl+a", "Shift+Delete"):
+            surf.keys(keys)
+            time.sleep(1)
+        until("nothing", lambda: text() == "")
+        surf.keys("Shift+Insert")
+        until("it again", lambda: text() == "some wordssome words")
+        surf.keys("Ctrl+a")
+        time.sleep(0.5)
+        surf.keys("Ctrl+x")
+        until("nothing", lambda: text() == "")
+        surf.keys("Ctrl+a")
+        surf.keys("Ctrl+c")  # (nothing to copy: what is there stays)
+        time.sleep(0.5)
+        surf.keys("Ctrl+v")
+        until("it again", lambda: text() == "some wordssome words")

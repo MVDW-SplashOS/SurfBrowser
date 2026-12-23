@@ -442,6 +442,14 @@ impl BrowserWindow {
         nav.append(&menu_button);
 
         let tab_view = adw::TabView::new();
+        // To the start or end of the page (or field), or selecting up to it:
+        // not the first or last tab.
+        tab_view.remove_shortcuts(
+            adw::TabViewShortcuts::CONTROL_HOME
+                | adw::TabViewShortcuts::CONTROL_END
+                | adw::TabViewShortcuts::CONTROL_SHIFT_HOME
+                | adw::TabViewShortcuts::CONTROL_SHIFT_END,
+        );
         let chips = gtk::Box::builder().spacing(2).margin_start(4).visible(false).build();
         let tab_bar = adw::TabBar::builder()
             .view(&tab_view)

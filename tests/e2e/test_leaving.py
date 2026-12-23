@@ -18,6 +18,7 @@ ASK = """window.done = 0; const sound = () => navigator.mediaDevices.getUserMedi
 @own_cef
 class NobodyAnswersTest(SurfTest):
     pages = OPENED
+    flags = "use-fake-device-for-media-stream"  # (without a microphone nothing is asked)
 
     def beside(self, host="localhost"):
         """A second tab, whose page is about to ask something (answers are
