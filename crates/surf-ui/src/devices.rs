@@ -294,4 +294,47 @@ mod tests {
         assert_eq!(empty_words(&DeviceChooser { unauthorized: true, ..chooser() }).0, "Bluetooth Not Allowed");
         assert_eq!(empty_words(&DeviceChooser { none: String::new(), ..chooser() }).0, "No compatible devices found");
     }
+
+    #[gtk::test]
+    fn picking() {
+        adw::init().unwrap();
+        let device = |name: &str, paired, connected| surf_engine::Device {
+            name: name.into(),
+            paired,
+            connected,
+            signal: paired.then_some(3),
+        };
+        let view = WebView::new();
+        let window = adw::Window::builder().content(&view).build();
+        window.present();
+        let open = || OPEN.with_borrow(|o| o.last().cloned()).unwrap();
+        let two = vec![device("One", true, false), device("Two", false, true)];
+        ask(&view, DeviceChooser { devices: two.clone(), ..chooser() });
+        let prompt = open();
+        assert!(
+            crate::test_widgets::has(&prompt.list, "Paired") && crate::test_widgets::has(&prompt.list, "Connected")
+        );
+        assert!(!prompt.connect.is_sensitive());
+        prompt.connect.emit_clicked(); // (nothing picked: it stays)
+        prompt.list.select_row(prompt.list.row_at_index(1).as_ref());
+        assert!(prompt.connect.is_sensitive());
+        // the same again, then one more in front: "Two" stays picked
+        prompt.show(DeviceChooser { devices: two.clone(), ..chooser() });
+        let mut three = two.clone();
+        three.insert(0, device("New", false, false));
+        prompt.show(DeviceChooser { devices: three, ..chooser() });
+        assert_eq!(prompt.picked(), [2]);
+        prompt.connect.emit_clicked();
+        assert!(OPEN.with_borrow(|o| o.is_empty()));
+        // several at once
+        ask(&view, DeviceChooser { multiple: true, devices: two, ..chooser() });
+        let prompt = open();
+        prompt.checks.borrow()[1].set_active(true);
+        assert!(prompt.connect.is_sensitive() && prompt.picked() == [1]);
+        prompt.checks.borrow()[1].set_active(false);
+        assert!(!prompt.connect.is_sensitive());
+        prompt.dialog.close();
+        assert!(OPEN.with_borrow(|o| o.is_empty()));
+        window.destroy();
+    }
 }

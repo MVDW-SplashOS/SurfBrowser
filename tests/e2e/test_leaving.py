@@ -27,7 +27,10 @@ class NobodyAnswersTest(SurfTest):
         surf = self.surf
         surf.go(self.web.url("/"))
         surf.keys("Ctrl+t")
-        return surf.go(self.web.url("/other", host))
+        page = surf.go(self.web.url("/other", host))
+        # (Chromium refuses the fonts to a page that is not in view yet, without asking)
+        until("the page in view", lambda: page.js("document.visibilityState") == "visible")
+        return page
 
     def test_a_closed_tabs_dialog(self):
         surf = self.surf

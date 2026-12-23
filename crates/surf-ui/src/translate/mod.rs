@@ -105,8 +105,12 @@ fn on_event(view: &WebView, event: TranslationEvent) {
 
 /// The languages of the user's system, as the models name them.
 fn own_languages() -> Vec<String> {
+    languages_of(&glib::language_names())
+}
+
+fn languages_of(names: &[impl AsRef<str>]) -> Vec<String> {
     let mut found = Vec::new();
-    for l in glib::language_names() {
+    for l in names.iter().map(AsRef::as_ref) {
         let l = l.to_lowercase();
         let short = l.split(['_', '.', '@', '-']).next().unwrap_or_default();
         let code = match short {
@@ -372,4 +376,14 @@ fn content(view: &WebView) -> gtk::Widget {
         ),
     );
     all.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_systems_languages() {
+        assert_eq!(languages_of(&["nn_NO.UTF-8", "no", "zh_TW", "zh_CN", "de_DE@euro", "de", "xx", "C"]), ["nb", "zh-Hant", "zh-Hans", "de"]);
+    }
 }

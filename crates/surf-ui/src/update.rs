@@ -339,4 +339,27 @@ mod tests {
         assert_eq!(newest(&json!([{"assets": [other]}])), None);
         assert_eq!(newest(&json!({"message": "rate limit"})), None);
     }
+
+    #[gtk::test]
+    fn what_the_banner_says() {
+        adw::init().unwrap();
+        let banner = banner();
+        assert!(!banner.is_revealed());
+        let new = Image { url: String::new(), sha256: "ab".into(), size: 5_000_000, time: 0 };
+        for (state, words, button) in [
+            (State::Found(new), "(5 MB)", true),
+            (State::Downloading(7), "7%", false),
+            (State::Installed, "is updated", true),
+            (State::Failed("no <room>".into()), "no &lt;room&gt;", true),
+        ] {
+            set(state);
+            assert!(banner.is_revealed() && banner.title().contains(words), "{}", banner.title());
+            assert_eq!(banner.button_label().is_some_and(|l| !l.is_empty()), button);
+        }
+        // seen: gone
+        banner.emit_by_name::<()>("button-clicked", &[]);
+        assert!(!banner.is_revealed());
+        banner.emit_by_name::<()>("button-clicked", &[]);
+        assert!(installed().is_none());
+    }
 }

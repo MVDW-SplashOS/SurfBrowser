@@ -311,4 +311,34 @@ mod tests {
         let argv = glib::shell_parse_argv(file.string("Desktop Entry", "Exec").unwrap().as_str()).unwrap();
         assert_eq!(argv, ["/home/a b/Surf.AppImage", &format!("--app={}", app.id)]);
     }
+
+    #[gtk::test]
+    fn an_app_needs_a_name() {
+        adw::init().unwrap();
+        let view = WebView::new();
+        let window = adw::Window::builder().content(&view).build();
+        window.present();
+        let dialog = || window.visible_dialog().and_downcast::<adw::AlertDialog>().unwrap();
+        let info = WebAppInfo { name: "Mail".into(), url: "https://mail.example/".into(), icons: vec![] };
+        ask(&view, info, None, |_| {});
+        let name = crate::test_widgets::all::<adw::EntryRow>(&dialog()).remove(0);
+        assert!(dialog().is_response_enabled("install"));
+        name.set_text("  ");
+        assert!(!dialog().is_response_enabled("install"));
+        name.set_text("Post");
+        assert!(dialog().is_response_enabled("install"));
+        dialog().force_close();
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let app = WebApp::new("Mail", "https://mail.example/");
+        for response in ["Open", "Cancel"] {
+            let o = opened.clone();
+            installed(&view, app.clone(), move |_| o.set(o.get() + 1));
+            let d = dialog();
+            assert!(d.heading().unwrap().contains("Mail"));
+            crate::test_widgets::button(&d, response).emit_clicked();
+            d.force_close();
+        }
+        assert_eq!(opened.get(), 1);
+        window.destroy();
+    }
 }

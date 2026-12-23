@@ -196,4 +196,15 @@ mod tests {
         assert_eq!(since(4), 0);
         assert!(since(0) > since(1));
     }
+
+    #[gtk::test]
+    fn some_of_it_stays() {
+        adw::init().unwrap();
+        let label = gtk::Label::new(None);
+        let window = adw::Window::builder().content(&label).build();
+        window.present();
+        super::failed(&label);
+        assert!(window.visible_dialog().is_some_and(|d| d.is::<adw::AlertDialog>()));
+        window.destroy();
+    }
 }

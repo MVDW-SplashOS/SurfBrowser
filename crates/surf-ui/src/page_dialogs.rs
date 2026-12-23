@@ -85,3 +85,21 @@ pub(crate) fn no_folders(view: Option<&WebView>) {
     dialog.add_response("close", "Close");
     dialog.present(view);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    fn a_folder_for_a_stock_engine() {
+        adw::init().unwrap();
+        let view = WebView::new();
+        let window = adw::Window::builder().content(&view).build();
+        window.present();
+        no_folders(Some(&view));
+        let dialog = window.visible_dialog().and_downcast::<adw::AlertDialog>().unwrap();
+        assert_eq!(dialog.heading().as_deref(), Some("Folders Cannot Be Uploaded"));
+        dialog.force_close();
+        window.destroy();
+    }
+}
