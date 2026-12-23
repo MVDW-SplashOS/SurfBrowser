@@ -109,6 +109,18 @@ const RUN = {
     const id = await chrome.tabs.group({tabIds: [t.id], createProperties: {windowId: w.id}});
     const g = await chrome.tabGroups.get(id); await chrome.windows.remove(w.id); return g.windowId === w.id;
   },
+  wrong: async () => {
+    const no = async f => { try { await f(); return 'fine' } catch (e) { return 'refused' } };
+    const t = await chrome.tabs.create({url: 'about:blank'});
+    const said = [await no(() => chrome.tabs.group({tabIds: [t.id], groupId: 987654})),
+      await no(() => chrome.tabGroups.update(987654, {title: 'x'})), await no(() => chrome.tabs.remove(987654))];
+    await chrome.tabs.remove(t.id); return said.join();
+  },
+  pinned: async () => {
+    const t = await chrome.tabs.create({url: 'about:blank', pinned: true}), w = await chrome.windows.create({url: 'about:blank'});
+    await chrome.tabs.move(t.id, {windowId: w.id, index: -1});
+    const now = await chrome.tabs.get(t.id); await chrome.windows.remove(w.id); return [now.windowId === w.id, now.pinned].join();
+  },
   first: async () => { const t = await chrome.tabs.create({url: 'about:blank', index: 0, active: false}); await chrome.tabs.remove(t.id); return t.index },
   here: async () => {
     const t = await chrome.tabs.create({url: 'about:blank'});
@@ -212,7 +224,7 @@ class ExtensionsTest(SurfTest):
         surf.keys("Ctrl+w")
         until("it gone", lambda: "Closed" not in surf.tabs())
         for name, wanted in (
-            ("group", "green"), ("move", 0), ("duplicate", "ok"), ("shut", "true,true"), ("first", 0),
+            ("group", "green"), ("move", 0), ("duplicate", "ok"), ("shut", "true,true"), ("first", 0), ("wrong", "refused,refused,refused"), ("pinned", "true,false"),
             ("sessions", True), ("windows", "ok"), ("kinds", "popup,popup"), ("there", True), ("here", "ok"), ("new", 1), ("apart", "red,true,1"),
             ("bookmarks", 1), ("search", "ok"), ("permission", False), ("panel", "ok"),
         ):  # fmt: skip

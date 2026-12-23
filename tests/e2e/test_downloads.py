@@ -361,8 +361,9 @@ class SplashOSDownloadsTest(SurfTest):
             surf.find("Save File", "dialog")
             surf.fields("Name:")[0].write(os.path.join(self.folder, "chosen.txt"))
             surf.click(button, "button")
+            # (GTK crashes when it is asked about the dialog just as that goes)
+            time.sleep(1.5)
             surf.gone("Save File", "dialog")
-            time.sleep(1)
             self.assertEqual(os.path.exists(os.path.join(self.folder, "chosen.txt")), button == "Save")
 
     def test_z_downloads_is_gone(self):

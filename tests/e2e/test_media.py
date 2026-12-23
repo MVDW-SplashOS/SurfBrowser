@@ -67,6 +67,35 @@ class VideoTest(SurfTest):
         until("the page again", lambda: not page.js("!!document.fullscreenElement"))
         surf.find("Reload", "button")
 
+    def test_another_tab_ends_it(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/video"))
+        surf.keys("Ctrl+t")
+        surf.go(self.web.url("/form"))
+        surf.keys("Ctrl+Tab")
+        surf.press(page, "#full")
+        until("full screen", lambda: page.js("!!document.fullscreenElement"))
+        time.sleep(1)
+        surf.keys("Ctrl+Tab")
+        surf.find("Reload", "button")
+        # from behind another it gets none
+        page.js("document.querySelector('#v').requestFullscreen().catch(() => 0); 0", gesture=True)
+        time.sleep(1)
+        surf.find("Reload", "button")
+        surf.keys("Ctrl+Tab")  # (a hidden page leaves it when it is shown)
+        until("the page again", lambda: not page.js("!!document.fullscreenElement"))
+        surf.find("Reload", "button")
+        # and out of it with the browser's own full screen on
+        surf.keys("F11")
+        surf.gone("Reload", "button")
+        surf.press(page, "#full")
+        until("full screen", lambda: page.js("!!document.fullscreenElement"))
+        time.sleep(1)
+        surf.keys("Esc")
+        until("the page again", lambda: not page.js("!!document.fullscreenElement"))
+        surf.keys("F11")
+        surf.find("Reload", "button")
+
     def test_picture_in_picture(self):
         surf = self.surf
         page = surf.go(self.web.url("/video"))
