@@ -75,6 +75,48 @@ class DraggingTest(SurfTest):
         self.drag(*self.tab("Tab 1"), 640, 500)
         self.assertEqual(self.browsers(), [["Tab 1"]])
 
+    def test_5_back_on_its_strip(self):
+        self.open(1, 2, 3)
+        mouse, (x, y), end = self.surf.input, self.tab("Tab 1"), self.tab("Tab 3")[0] + 40
+        mouse.move(x, y)
+        mouse.button(1, 1)
+        for to in ((x + 20, y + 60), (x + 60, 300), (end, 100), (end, y + 10), (end, y), (end + 2, y)):
+            mouse.move(*to)
+            time.sleep(0.1)
+        mouse.button(1, 0)
+        until("it at the end", lambda: self.order() == ["Tab 2", "Tab 3", "Tab 1"])
+        self.assertEqual(len(self.browsers()), 1)
+
+    def test_6_pinned_ones_stay(self):
+        surf = self.surf
+        self.open(1, 2, 3)
+        surf.point(surf.find("Tab 2", "page tab"), 3)
+        until("its menu", lambda: surf.all(role="menu"))
+        surf.keys("Esc")
+        until("the menu to close", lambda: not surf.all(role="menu"))
+        surf.do("tab.pin")
+        time.sleep(1)
+        for to in ((640, 500), (640, self.STRIP)):
+            self.drag(30, self.STRIP, *to)
+            self.assertEqual(len(self.browsers()), 1)
+            self.assertEqual(len(surf.window.all(role="page tab")), 3)
+
+    def test_7_private_ones_stay_private(self):
+        surf = self.surf
+        self.open(1)
+        surf.keys("Ctrl+Shift+n")
+        until("the private window", lambda: len(surf.input.windows()) == 2)
+        time.sleep(1)
+        self.open(4, 5)
+        surf.input.place(surf.input.windows()[-1], 0, 200, 900, 600)
+        time.sleep(1)
+        x, y = [t for w in surf.windows() for t in w.all("Tab 4", "page tab")][0].spot()
+        # on the strip of the normal window: a private window of its own
+        self.drag(x, y + 200, 900, self.STRIP)
+        until("three windows", lambda: sorted(self.browsers()) == [["Tab 1"], ["Tab 4"], ["Tab 5"]])
+        private = [w for w in surf.windows() if w.all("Tab 4", "page tab")][0]
+        self.assertTrue(private.all(lambda n: "Private" in n))
+
     def test_4_given_up(self):
         surf = self.surf
         self.open(1, 2)

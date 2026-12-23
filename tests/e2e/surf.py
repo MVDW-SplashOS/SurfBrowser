@@ -373,6 +373,10 @@ class Input:
         # (GTK's popovers are windows too, and get the keyboard from theirs)
         return (a.x, a.y, a.w, a.h) if a.state == 2 and not a.popup else None
 
+    def place(self, window, x, y, w, h):
+        self.x.XMoveResizeWindow(self.d, ctypes.c_ulong(window), x, y, w, h)
+        self.x.XSync(self.d, 0)
+
     def focus(self):
         """There is no window manager: the top window gets the keyboard."""
         windows = self.windows()
