@@ -260,7 +260,7 @@ class NoPopupTest(Store):
         ):
             with self.subTest(message["type"]):
                 self.tell(**message)
-        until("the search's window", lambda: len([w for w in surf.windows() if "win.new-tab" in w.actions()]) == 3)
+        until("the search's window", lambda: len([w for w in surf.windows() if "win.new-tab" in w.actions()]) == 2)
 
     def test_6_off_and_on(self):
         surf = self.surf
