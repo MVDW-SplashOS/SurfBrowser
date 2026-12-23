@@ -321,6 +321,42 @@
    // Tracks modal UI independently of the dialog's native presentation. The
    // scope may outlive the WebContents that owns this adapter.
    class ScopedTabModalUIImpl : public tabs::ScopedTabModalUI {
+--- a/libcef/browser/browser_info.cc
++++ b/libcef/browser/browser_info.cc
+@@ -47,6 +47,19 @@
+   }
+ }
+ 
++void CefBrowserInfo::UpdateExtraInfo(const base::DictValue& values) {
++  CEF_REQUIRE_UIT();
++  base::DictValue merged;
++  if (extra_info_) {
++    merged = static_cast<CefDictionaryValueImpl*>(extra_info_.get())
++                 ->CopyValue()
++                 .TakeDict();
++  }
++  merged.Merge(values.Clone());
++  extra_info_ =
++      new CefDictionaryValueImpl(std::move(merged), /*read_only=*/true);
++}
++
+ CefBrowserInfo::~CefBrowserInfo() {
+   DCHECK(frame_info_set_.empty());
+ }
+--- a/libcef/browser/browser_info.h
++++ b/libcef/browser/browser_info.h
+@@ -48,6 +48,11 @@
+   const cef::BrowserConfig& config() const { return config_; }
+   CefRefPtr<CefDictionaryValue> extra_info() const { return extra_info_; }
+ 
++  // SurfBrowser: puts |values| in |extra_info|, for the renderer processes
++  // this browser gets from now on (another site is often another process).
++  // Must be called on the UI thread.
++  void UpdateExtraInfo(const base::DictValue& values);
++
+   // May return nullptr if the browser has not yet been created (before
+   // SetBrowser) or if the browser has been destroyed (after BrowserDestroyed).
+   CefRefPtr<CefBrowserHostBase> browser() const;
 --- a/libcef/browser/chrome/chrome_browser_context.cc
 +++ b/libcef/browser/chrome/chrome_browser_context.cc
 @@ -17,6 +17,8 @@
@@ -1315,7 +1351,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,2750 @@
+@@ -0,0 +1,2790 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -1339,6 +1375,7 @@
 +#include "cef/include/internal/cef_export.h"
 +#include "cef/libcef/browser/alloy/alloy_tab_interface.h"
 +#include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/browser_info.h"
 +#include "cef/libcef/browser/thread_util.h"
 +#include "base/memory/raw_ptr.h"
 +#include "base/supports_user_data.h"
@@ -3916,6 +3953,43 @@
 +  Send(message);
 +}
 +
++// What renderers are told of a browser when it comes to them
++// (CefClient's |extra_info|), changed: CEF keeps what it was created with,
++// and a page of another site, in another process, would start with that.
++// "values" as they are, "binaries" as base64; for every browser that has
++// such info of its own.
++int UpdatePageInfo(const base::DictValue& m) {
++  const base::ListValue* browsers = m.FindList("browsers");
++  if (!browsers) {
++    return 0;
++  }
++  base::DictValue values;
++  if (const base::DictValue* v = m.FindDict("values")) {
++    values = v->Clone();
++  }
++  if (const base::DictValue* v = m.FindDict("binaries")) {
++    for (const auto [key, text] : *v) {
++      std::optional<std::vector<uint8_t>> bytes =
++          text.is_string() ? base::Base64Decode(text.GetString())
++                           : std::nullopt;
++      if (!bytes) {
++        return 0;
++      }
++      values.Set(key, base::Value(std::move(*bytes)));
++    }
++  }
++  for (const base::Value& id : *browsers) {
++    if (!id.is_int()) {
++      continue;
++    }
++    if (auto browser =
++            CefBrowserHostBase::GetBrowserForBrowserId(id.GetInt())) {
++      browser->browser_info()->UpdateExtraInfo(values);
++    }
++  }
++  return 1;
++}
++
 +}  // namespace splash
 +
 +// SplashBrowser's additions to the C API (found with dlsym); UI thread only.
@@ -3989,6 +4063,8 @@
 +    return splash::PageDialogAction(*m);
 +  } else if (*type == "set_extension_option") {
 +    return splash::SetExtensionOption(*m);
++  } else if (*type == "page_info") {
++    return splash::UpdatePageInfo(*m);
 +  } else if (*type == "set_shortcut") {
 +    return splash::SetShortcut(*m);
 +  } else if (*type == "omnibox") {

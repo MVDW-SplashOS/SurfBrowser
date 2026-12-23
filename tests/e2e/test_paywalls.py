@@ -5,7 +5,7 @@ import json
 import os
 import time
 
-from surf import SurfTest, until
+from surf import SurfTest, own_cef, until
 
 UPDATES = "https://gitflic.ru/project/magnolia1234/bpc_updates/blob/raw"
 RULES = {
@@ -54,8 +54,8 @@ class SiteRulesTest(SurfTest):
     def setUp(self):
         until("the rules", lambda: os.path.exists(os.path.join(self.surf.data, "paywall/sites_updated.json")), 40)
         time.sleep(0.5)
-        # (a tab from before the rules came gives them to its page's process
-        # only while that stays the same: CEF copies them when a tab opens)
+        # (with a stock CEF a tab from before the rules came keeps to the old
+        # ones, see ChangedForOpenTabsTest)
         self.surf.keys("Ctrl+t")
 
     def test_headers(self):
@@ -143,3 +143,61 @@ class NoSiteRulesTest(SurfTest):
     def test_it_is_not_kept(self):
         until("the warning", lambda: "cannot update the rules: not a rules file" in self.surf.output(), 40)
         self.assertFalse(os.path.exists(os.path.join(self.surf.data, "paywall/sites_updated.json")))
+
+
+@own_cef
+class ChangedForOpenTabsTest(SurfTest):
+    """What is changed holds in open tabs too, also when the next page is in
+    another process than the one there was."""
+
+    env = SiteRulesKeptTest.env
+    flags = "ignore-certificate-errors"
+    pages = {
+        "https://covered.example/": COVERED,
+        "https://covered.example/2": COVERED,
+        "https://other.example/": "<title>Other</title>",
+        "https://ads.example/": "<title>Ads</title><p class=surf-made-up>ad</p>",
+        "https://www.pentaxforum.nl/": "<title>Banner</title><div class=note><input id=ok type=button value='cookies accepteren' onclick='window.clicked = 1'></div>",
+    }  # fmt: skip
+    before = SiteRulesKeptTest.__dict__["before"]
+
+    def setUp(self):
+        self.surf.keys("Ctrl+t")
+        self.surf.go("https://other.example/")
+
+    def change(self, **settings):
+        self.surf.set(**settings)
+        time.sleep(1.5)
+
+    def test_site_rules(self):
+        surf, wall = self.surf, "!!document.querySelector('#wall')"
+        self.change(bypass_paywalls=False)
+        page = surf.go("https://covered.example/")
+        time.sleep(2.5)
+        self.assertTrue(page.js(wall), "it is off")
+        surf.go("https://other.example/")
+        self.change(bypass_paywalls=True)
+        page = surf.go("https://covered.example/")
+        until("it to work again", lambda: not page.js(wall))
+        # (a process that has the page of before, kept to go back to)
+        surf.go("https://other.example/")
+        self.change(bypass_paywalls=False)
+        surf.keys("Alt+Left")
+        until("the page of before", lambda: "Covered" in surf.tabs())
+        page = surf.go("https://covered.example/2")
+        time.sleep(2.5)
+        self.assertTrue(page.js(wall), "it is off again")
+        self.change(bypass_paywalls=True)
+
+    def test_cookie_banners(self):
+        self.change(block_cookie_banners=False)
+        page = self.surf.go("https://www.pentaxforum.nl/")
+        time.sleep(2.5)
+        self.assertFalse(page.js("window.clicked === 1"))
+        self.change(block_cookie_banners=True)
+
+    def test_own_rules(self):
+        self.change(custom_filters="##.surf-made-up")
+        until("the rules", lambda: "adblock: new filters" in self.surf.output())
+        page = self.surf.go("https://ads.example/")
+        until("it to be hidden", lambda: page.js("getComputedStyle(document.querySelector('.surf-made-up')).display") == "none")

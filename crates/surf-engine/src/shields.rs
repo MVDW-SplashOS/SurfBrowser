@@ -90,6 +90,7 @@ fn state_json() -> String {
 fn broadcast() {
     let version = VERSION.fetch_add(1, Ordering::SeqCst) + 1;
     let state = state_json();
+    crate::extension_tabs::update_page_info(serde_json::json!({KEY: state, format!("{KEY}.version"): version}), &[]);
     for browser in crate::webview::all_browsers() {
         let (Some(frame), Some(mut message)) = (browser.main_frame(), process_message_create(Some(&UPDATE.into())))
         else {

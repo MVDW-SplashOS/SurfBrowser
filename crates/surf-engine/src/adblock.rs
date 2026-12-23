@@ -9,8 +9,9 @@
 //!   script. Renderers get the cosmetic engine through each browser's
 //!   creation info (`extra_info`), because the sandbox blocks file access.
 //! * Updated lists ([`set_blocker`]) take effect at once: requests use the
-//!   new engine, renderers get the new cosmetic data in a message (and new
-//!   browsers in their creation info); each keeps the newest version.
+//!   new engine, renderers get the new cosmetic data in a message, and those
+//!   that start later in the creation info (`update_page_info`); each keeps
+//!   the newest version.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +54,10 @@ pub fn set_blocker(blocker: surf_adblock::Blocker) {
         *b = Some(blocker.clone());
     }
     let version = shared.adblock_version.fetch_add(1, Ordering::SeqCst) + 1;
+    crate::extension_tabs::update_page_info(
+        serde_json::json!({KEY_VERSION: version as i32}),
+        &[(KEY_COSMETIC, blocker.cosmetic_blob()), (KEY_RESOURCES, blocker.resources_json())],
+    );
     for browser in crate::webview::all_browsers() {
         let (Some(frame), Some(mut message)) = (browser.main_frame(), process_message_create(Some(&UPDATE.into())))
         else {

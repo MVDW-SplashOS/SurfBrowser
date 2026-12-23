@@ -153,6 +153,25 @@ pub fn post_host_message(message: &serde_json::Value) -> bool {
     unsafe { post(json.as_ptr()) == 1 }
 }
 
+/// What renderer processes are told of the open pages' browsers from now on
+/// (their creation info): a page of another site is often in a process that
+/// starts later, and CEF would give it what the browser was created with.
+/// Surf's CEF from 158.0.7.21; with another one such a page keeps to the old.
+pub(crate) fn update_page_info(values: serde_json::Value, binaries: &[(&str, &[u8])]) {
+    use base64::Engine;
+    use cef::ImplBrowser;
+    let browsers: Vec<i32> = crate::webview::all_browsers().iter().map(|b| b.identifier()).collect();
+    if browsers.is_empty() {
+        return;
+    }
+    let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let binaries: serde_json::Map<String, serde_json::Value> =
+        binaries.iter().map(|(k, b)| (k.to_string(), encode(b).into())).collect();
+    post_host_message(&serde_json::json!({
+        "type": "page_info", "browsers": browsers, "values": values, "binaries": binaries,
+    }));
+}
+
 /// Whether extensions can be started and stopped while the browser runs
 /// ([`load_extension`], [`unload_extension`]). False with an older or stock
 /// CEF: changes then wait for a restart.

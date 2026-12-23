@@ -135,8 +135,9 @@ class ShutGroupsTest(Tabs):
         surf = self.surf
         surf.press(surf.page(self.web.url("/3")), "#new")
         until("the new tab", lambda: "Tab 4" in surf.tabs())
-        surf.page(self.web.url("/4")).js("setTimeout(() => close(), 6000); 0")
+        page = surf.page(self.web.url("/4"))
         self.shut("Tab 4", "Work")
+        page.js("setTimeout(() => close(), 100); 0")
         surf.gone("Work · 1", "button")
         self.assertEqual(surf.tabs(), ["Tab 1", "Tab 2", "Tab 3"])
 
