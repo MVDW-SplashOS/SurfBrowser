@@ -101,7 +101,10 @@ def with_cef(binary, cef, into):
     for part in ("Release", "Resources"):
         for name in os.listdir(os.path.join(cef, part)):
             os.symlink(os.path.join(os.path.realpath(cef), part, name), os.path.join(into, name))
-    # (a copy: /proc/self/exe is where Chromium looks for the rest)
+    # (copies: /proc/self/exe is where Chromium looks for the rest)
+    embedder = os.path.join(os.path.dirname(binary), "examples/embedder")
+    if os.path.exists(embedder):
+        shutil.copy2(embedder, into)
     return shutil.copy2(binary, os.path.join(into, "surf-browser"))
 
 

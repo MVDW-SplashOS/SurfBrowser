@@ -77,7 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --workspace --locked
+        run: cargo build --workspace --locked --lib --bins --examples
 
       - name: Surf's CEF
         run: |

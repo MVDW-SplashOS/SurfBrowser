@@ -1637,7 +1637,8 @@ impl WebView {
             host.was_hidden(true as _);
         }
         if imp.close_requested.get() {
-            host.close_browser(1);
+            // (not here, in CEF's callback: it goes on with the browser)
+            glib::idle_add_local_once(move || host.close_browser(1));
             return;
         }
         host.was_resized();
