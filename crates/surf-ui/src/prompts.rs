@@ -115,6 +115,10 @@ pub(crate) fn when_shown(view: &WebView, f: impl FnOnce() + 'static) {
 }
 
 fn js_dialog(view: &WebView, dialog: JsDialog) {
+    // a tab closed from behind another: the user sees what it is about
+    if view.is_asked_to_close() && !view.is_mapped() {
+        view.request_show();
+    }
     let weak = view.downgrade();
     when_shown(view, move || {
         let Some(view) = weak.upgrade() else { return dialog.cancel() };

@@ -91,6 +91,8 @@ const NEW_TAB_TITLE: &str = "New Tab";
 type Owner = Rc<RefCell<Weak<Inner>>>;
 
 thread_local! {
+    /// Surf ends: pages are not asked whether they can close.
+    static ENDING: Cell<bool> = const { Cell::new(false) };
     /// Set when one of our windows takes the tab being dragged.
     static TAB_DROP_TAKEN: Cell<bool> = const { Cell::new(false) };
 }
@@ -146,6 +148,12 @@ thread_local! {
 pub(crate) fn saved_windows() -> Vec<SavedWindow> {
     let windows: Vec<_> = ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).collect());
     windows.iter().filter(|w| w.session == Session::Normal && !w.closing.get()).filter_map(|w| w.saved()).collect()
+}
+
+/// Windows close from now on without a page's "Leave site?": the desktop
+/// session ends, or Surf restarts.
+pub fn end_without_asking() {
+    ENDING.set(true);
 }
 
 fn open_saved(session: Session, saved: &SavedWindow) -> Option<Rc<Inner>> {
@@ -2020,7 +2028,11 @@ impl Inner {
                 Some(view) => {
                     log::info!("{}: closing a tab ({})", this.log_name(), view.uri());
                     this.user_closed.borrow_mut().push(view.clone());
-                    view.close();
+                    if ENDING.get() {
+                        view.close()
+                    } else {
+                        view.try_close()
+                    }
                     glib::Propagation::Stop
                 }
                 None => glib::Propagation::Proceed,
@@ -2721,6 +2733,12 @@ impl Inner {
             }
         });
         let this = owner.clone();
+        view.connect_close_refused(move |view| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.stays(view);
+            }
+        });
+        let this = owner.clone();
         view.connect_show_requested(move |view| {
             if let Some(this) = this.borrow().upgrade() {
                 this.show_view(view);
@@ -3359,6 +3377,32 @@ impl Inner {
         let (first, last) = if tab.pinned { (0, pinned - 1) } else { (pinned, all - 1) };
         self.move_page(&page, tab.position.clamp(first, last));
         id
+    }
+
+    /// The user stays on a page that was to close, and so in this window
+    /// if all of it was: the tabs that did close can be opened again.
+    fn stays(self: &Rc<Self>, view: &WebView) {
+        log::info!("{}: a tab stays ({})", self.log_name(), view.uri());
+        self.user_closed.borrow_mut().retain(|v| v != view);
+        let page = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone());
+        if let Some(page) = page.filter(|p| holds(&self.tab_view, p)) {
+            self.tab_view.close_page_finish(&page, false);
+        }
+        if !self.closing.replace(false) {
+            return;
+        }
+        let mut left: Vec<String> = self.tabs.borrow().iter().map(|t| t.view.uri()).collect();
+        for (position, tab) in self.closing_tabs.take().map(|w| w.tabs).unwrap_or_default().into_iter().enumerate() {
+            if let Some(i) = left.iter().position(|uri| *uri == tab.url) {
+                left.swap_remove(i);
+                continue;
+            }
+            let (uri, title, pinned) = (tab.url, tab.title, tab.pinned);
+            self.remember_closed(Closed::Tab(ClosedTab { uri, title, position: position as i32, pinned, group: None }));
+        }
+        self.groups_changed();
+        self.report_to_extensions();
+        session::save();
     }
 
     fn on_view_closed(self: &Rc<Self>, view: &WebView) {
@@ -4233,6 +4277,11 @@ impl Inner {
 
     pub(crate) fn is_private(&self) -> bool {
         self.private
+    }
+
+    /// Its pages are being closed.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.get()
     }
 
     /// The tabs' titles and pages, for a list to choose from.

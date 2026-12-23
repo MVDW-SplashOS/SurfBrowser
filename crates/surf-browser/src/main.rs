@@ -55,6 +55,12 @@ fn name_audio_stream() {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    finish_log();
+    code
+}
+
+fn run() -> ExitCode {
     // Chromium subprocesses re-execute this binary: before anything else.
     if let Some(code) = surf_engine::run_subprocess() {
         return ExitCode::from(code.clamp(0, 255) as u8);
@@ -280,6 +286,7 @@ fn main() -> ExitCode {
         app,
         move |_, _| {
             surf_ui::session::freeze();
+            surf_ui::end_without_asking();
             RESTART.set(true);
             log::info!("restart: closing the windows");
             for window in app.windows() {
@@ -399,6 +406,7 @@ fn main() -> ExitCode {
     glib_unix::unix_signal_add_local(15, move || {
         log::info!("SIGTERM: closing the windows");
         surf_ui::session::freeze();
+        surf_ui::end_without_asking();
         for window in a.windows() {
             close_dialogs(&window);
             window.close();
@@ -858,6 +866,20 @@ fn restore_stderr() {
     }
 }
 
+static LOG_COPIER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Waits until what was written last is in the log and on the terminal: the
+/// reason why Surf does not start would be lost with the process.
+fn finish_log() {
+    restore_stderr(); // (the pipe's last end, unless a child still has it)
+    let copier = LOG_COPIER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(copier) = copier else { return };
+    let start = std::time::Instant::now();
+    while !copier.is_finished() && start.elapsed() < std::time::Duration::from_millis(300) {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// Points fd 2 at a pipe whose reader writes to the real stderr and `file`.
 fn tee_stderr(mut file: std::fs::File) {
     use std::io::{Read, Write};
@@ -878,7 +900,7 @@ fn tee_stderr(mut file: std::fs::File) {
         REAL_STDERR.store(saved, Ordering::Relaxed);
         let mut reader = std::fs::File::from_raw_fd(fds[0]);
         let mut terminal = std::fs::File::from_raw_fd(saved);
-        std::thread::spawn(move || {
+        let copier = std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
@@ -888,5 +910,6 @@ fn tee_stderr(mut file: std::fs::File) {
                 let _ = file.write_all(&buf[..n]);
             }
         });
+        LOG_COPIER.lock().unwrap_or_else(|e| e.into_inner()).replace(copier);
     }
 }

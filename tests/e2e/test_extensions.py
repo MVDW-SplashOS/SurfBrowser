@@ -109,6 +109,14 @@ const RUN = {
     const id = await chrome.tabs.group({tabIds: [t.id], createProperties: {windowId: w.id}});
     const g = await chrome.tabGroups.get(id); await chrome.windows.remove(w.id); return g.windowId === w.id;
   },
+  after: async () => {
+    const w = await chrome.windows.create({url: new URL('/slow', (await chrome.tabs.query({})).find(t => t.url.startsWith('http')).url).href});
+    await new Promise(r => setTimeout(r, 500));
+    chrome.windows.remove(w.id);  // (it is still closing when the tab comes)
+    const t = await chrome.tabs.create({url: 'about:blank'}); await new Promise(r => setTimeout(r, 1500));
+    const there = (await chrome.tabs.query({})).some(o => o.id === t.id);
+    if (there) await chrome.tabs.remove(t.id); return there;
+  },
   wrong: async () => {
     const no = async f => { try { await f(); return 'fine' } catch (e) { return 'refused' } };
     const t = await chrome.tabs.create({url: 'about:blank'});
@@ -150,7 +158,8 @@ addEventListener('message', async e => { if (e.data.ask) postMessage({answer: aw
     "panel.html": "<title>Panel</title>the panel",
     "options.html": "<title>Tester Options</title>options",
 }
-PAGES = {"/": "<title>Host</title><p>some text", "/new": "<title>New</title>", "/closed": "<title>Closed</title>"}
+PAGES = {"/": "<title>Host</title><p>some text", "/new": "<title>New</title>", "/closed": "<title>Closed</title>",
+         "/slow": "<title>Slow</title><script>onbeforeunload = () => { const t = Date.now(); while (Date.now() - t < 700); }</script>"}
 
 
 @own_cef
@@ -224,9 +233,10 @@ class ExtensionsTest(SurfTest):
         surf.keys("Ctrl+w")
         until("it gone", lambda: "Closed" not in surf.tabs())
         for name, wanted in (
-            ("group", "green"), ("move", 0), ("duplicate", "ok"), ("shut", "true,true"), ("first", 0), ("wrong", "refused,refused,refused"), ("pinned", "true,false"),
+            ("group", "green"), ("move", 0), ("duplicate", "ok"), ("shut", "true,true"), ("first", 0),
             ("sessions", True), ("windows", "ok"), ("kinds", "popup,popup"), ("there", True), ("here", "ok"), ("new", 1), ("apart", "red,true,1"),
             ("bookmarks", 1), ("search", "ok"), ("permission", False), ("panel", "ok"),
+            ("after", True), ("wrong", "refused,refused,refused"), ("pinned", "true,false"),
         ):  # fmt: skip
             with self.subTest(name):
                 if name == "new":  # (the one of before went with its window)

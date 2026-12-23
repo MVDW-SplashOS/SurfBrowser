@@ -37,6 +37,7 @@ pub struct JsDialog {
     pub message: String,
     /// The text a prompt starts with.
     pub default_text: String,
+    view: glib::WeakRef<WebView>,
     callback: JsdialogCallback,
 }
 
@@ -49,6 +50,9 @@ impl JsDialog {
     /// Cancel (or Stay).
     pub fn cancel(self) {
         self.callback.cont(0, None);
+        if let (JsDialogKind::BeforeUnload { .. }, Some(view)) = (self.kind, self.view.upgrade()) {
+            view.close_refused();
+        }
     }
 }
 
@@ -474,6 +478,7 @@ wrap_jsdialog_handler! {
                 origin: origin_url.map(|t| t.to_string()).unwrap_or_default(),
                 message: message_text.map(|t| t.to_string()).unwrap_or_default(),
                 default_text: default_prompt_text.map(|t| t.to_string()).unwrap_or_default(),
+                view: self.view.clone(),
                 callback: callback.clone(),
             };
             log::info!("js dialog: {:?} from {}", dialog.kind, dialog.origin);
@@ -492,11 +497,16 @@ wrap_jsdialog_handler! {
             if !has_handler() {
                 return 0;
             }
+            if self.view.upgrade().is_some_and(|v| v.must_close()) {
+                callback.cont(1, None);
+                return 1;
+            }
             let dialog = JsDialog {
                 kind: JsDialogKind::BeforeUnload { reload: is_reload != 0 },
                 origin: String::new(),
                 message: message_text.map(|t| t.to_string()).unwrap_or_default(),
                 default_text: String::new(),
+                view: self.view.clone(),
                 callback: callback.clone(),
             };
             send(self.view.upgrade(), PromptEvent::JsDialog(dialog));

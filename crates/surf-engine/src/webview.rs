@@ -401,6 +401,8 @@ mod imp {
         /// A small picture of the page as it was last shown (tab previews).
         pub(super) thumbnail: RefCell<Option<gdk::Texture>>,
         pub(super) close_requested: Cell<bool>,
+        /// The page may say no ([`super::WebView::try_close`]).
+        pub(super) close_asked: Cell<bool>,
         /// No tab to extensions (an extension's popup).
         pub(super) hidden_from_extensions: Cell<bool>,
         /// Became the active tab before its browser existed.
@@ -491,6 +493,8 @@ mod imp {
                     // The user wants to see this page (Picture-in-Picture's
                     // "back to tab").
                     Signal::builder("show-requested").build(),
+                    // The user stays on a page that was to close.
+                    Signal::builder("close-refused").build(),
                     // The browser is gone; the widget can be dropped.
                     Signal::builder("closed").build(),
                     // Auto-resizing (set_auto_resize): the size the page
@@ -1018,7 +1022,7 @@ impl WebView {
 
     pub(crate) fn close_must_wait(&self) -> bool {
         let imp = self.imp();
-        let wait = imp.holds.get() > 0 && !imp.close_requested.get();
+        let wait = imp.holds.get() > 0 && !imp.close_requested.get() && !imp.close_asked.get();
         imp.close_after_holds.set(wait);
         wait
     }
@@ -1070,8 +1074,47 @@ impl WebView {
         }
     }
 
-    /// Closes the page. `closed` is emitted once the browser is gone
-    /// (immediately if it never started).
+    /// Closes the page unless it asks "Leave site?" and the user stays:
+    /// `close-refused` instead of `closed` then.
+    pub fn try_close(&self) {
+        let imp = self.imp();
+        let Some(host) = self.host() else { return self.close() };
+        if !imp.closed.get() && !imp.close_requested.get() && !imp.close_asked.replace(true) {
+            host.close_browser(0);
+        }
+    }
+
+    /// The user stays on the page, which asked before it closed.
+    pub(crate) fn close_refused(&self) {
+        if self.imp().close_asked.replace(false) {
+            self.emit_by_name::<()>("close-refused", &[]);
+        }
+    }
+
+    /// It closes whatever the page says, which is not asked.
+    pub(crate) fn must_close(&self) -> bool {
+        self.imp().close_requested.get()
+    }
+
+    /// Whether the page is asked if it can close.
+    pub fn is_asked_to_close(&self) -> bool {
+        self.imp().close_asked.get()
+    }
+
+    pub fn connect_close_refused<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("close-refused", false, move |values| {
+            f(&values[0].get::<Self>().expect("WebView"));
+            None
+        })
+    }
+
+    /// Shows this page to the user (its tab selected, its window raised).
+    pub fn request_show(&self) {
+        self.emit_by_name::<()>("show-requested", &[]);
+    }
+
+    /// Closes the page, without asking it. `closed` is emitted once the
+    /// browser is gone (immediately if it never started).
     pub fn close(&self) {
         let imp = self.imp();
         if imp.closed.get() || imp.close_requested.replace(true) {

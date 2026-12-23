@@ -1,6 +1,7 @@
 """What was asked and answered by nobody (the page or its tab went away), and
 tabs in ways that are rarely taken."""
 
+import os
 import time
 
 from surf import SurfTest, own_cef, until
@@ -212,3 +213,70 @@ class RememberedWindowTest(SurfTest):
         surf.point(row, dy=8)
         surf.gone("History", "dialog")
         surf.page(self.web.url("/other"))
+
+
+class StaysTest(SurfTest):
+    """Tabs and windows whose page asks before it closes."""
+
+    settings = {"startup": "last-tabs"}
+    pages = {
+        "/": "<title>Typed</title><textarea id=t></textarea><script>onbeforeunload = e => e.preventDefault()</script>",
+        "/two": "<title>Two</title>",
+    }
+
+    def typed(self):
+        page = self.surf.go(self.web.url("/"))
+        self.surf.press(page, "#t")
+        self.surf.type("abc")
+        until("the text", lambda: self.text(page) == "abc")
+        return page
+
+    def text(self, page):
+        return page.js("document.querySelector('#t').value")
+
+    def answer(self, button):
+        self.surf.answer("Changes you made", button)
+        time.sleep(0.7)
+
+    def test_1_a_tab(self):
+        surf = self.surf
+        page = self.typed()
+        for _ in range(2):  # (it can be closed again)
+            surf.keys("Ctrl+w")
+            self.answer("Cancel")
+            self.assertEqual((surf.tabs(), self.text(page)), (["Typed"], "abc"))
+        surf.keys("Ctrl+t")
+        surf.go(self.web.url("/two"))
+        # from behind another tab: it comes in front with its question
+        surf.point(surf.find("Two", "page tab"), 3)
+        until("its menu", lambda: surf.all(role="menu"))
+        surf.keys("Esc")
+        until("the menu to close", lambda: not surf.all(role="menu"))
+        surf.do("tab.close-others")
+        self.answer("Cancel")
+        self.assertTrue(surf.window.name.startswith("Typed"))
+        surf.keys("Ctrl+w")
+        self.answer("Leave")
+        until("the other", lambda: surf.tabs() == ["Two"])
+
+    def test_2_a_window(self):
+        surf = self.surf
+        surf.keys("Ctrl+t")
+        page = self.typed()
+        surf.window.act("window.close")
+        self.answer("Cancel")
+        self.assertEqual((surf.tabs(), self.text(page)), (["Typed"], "abc"))
+        # it is a window like any other again: it is kept, and gives back the tab that went
+        file = os.path.join(surf.data, "session.json")
+        until("it kept", lambda: self.web.url("/") in open(file).read())
+        surf.keys("Ctrl+Shift+t")
+        until("the other", lambda: sorted(surf.tabs()) == ["Two", "Typed"])
+
+    def test_3_the_end_of_the_session(self):
+        """Nobody is there to answer."""
+        surf = self.surf
+        self.typed()
+        start = time.time()
+        surf.restart()
+        self.assertLess(time.time() - start, 15)
+        until("its tabs", lambda: "Typed" in surf.tabs())

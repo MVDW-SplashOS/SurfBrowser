@@ -68,9 +68,10 @@ pub(crate) fn any_browser() -> Option<i32> {
 }
 
 /// The window in use: the active one, else the newest (no private one: what
-/// is opened here belongs to the normal session).
+/// is opened here belongs to the normal session; none that is closing, which
+/// would take a new tab with it).
 fn current_window() -> Option<Rc<Inner>> {
-    let all: Vec<_> = windows().into_iter().filter(|w| !w.is_private()).collect();
+    let all: Vec<_> = windows().into_iter().filter(|w| !w.is_private() && !w.is_closing()).collect();
     all.iter().find(|w| w.gtk_window().is_active()).cloned().or_else(|| all.last().cloned())
 }
 
@@ -305,7 +306,8 @@ pub(crate) fn close_extension_pages(extension: &str) {
 
 fn create_tab(m: Value) {
     let key = str_of(&m, "window");
-    let target = if key.is_empty() { current_window() } else { window(key) };
+    // (the one named may be closing: Chromium still has it)
+    let target = window(key).filter(|w| !w.is_closing()).or_else(current_window);
     let Some(target) = target else {
         // no browser window (all private or none): open one
         let url = str_of(&m, "url").to_owned();

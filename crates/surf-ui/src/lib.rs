@@ -64,7 +64,8 @@ mod window;
 
 pub use extension_host::{init as init_extension_host, share_bookmarks};
 pub use window::{
-    BrowserWindow, OPEN_WINDOW, Session, TabId, open_window, set_empty_window_factory, style_private_windows,
+    BrowserWindow, OPEN_WINDOW, Session, TabId, end_without_asking, open_window, set_empty_window_factory,
+    style_private_windows,
 };
 
 pub const APP_ID: &str = "com.splashos.Surf";
