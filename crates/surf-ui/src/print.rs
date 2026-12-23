@@ -29,12 +29,21 @@ pub fn print(window: &gtk::Window, view: &WebView, html: &str) {
         return;
     }
     let dialog = gtk::PrintDialog::builder().title("Print").modal(true).build();
-    LAST.with_borrow(|last| {
-        if let Some((page, settings)) = last {
+    let settings = LAST.with_borrow(|last| match last {
+        Some((page, settings)) => {
             dialog.set_page_setup(page);
-            dialog.set_print_settings(settings);
+            settings.copy()
         }
+        None => gtk::PrintSettings::new(),
     });
+    // a file ("Print to File") has this page's name, in the folder of the
+    // last one: not the last one's own name
+    if let Some(folder) = settings.get("output-uri").and_then(|uri| gio::File::for_uri(&uri).parent()?.path()) {
+        settings.set("output-dir", folder.to_str());
+    }
+    settings.set("output-uri", None);
+    settings.set("output-basename", Some(&file_name(&view.title())));
+    dialog.set_print_settings(&settings);
     // a page that prints and then closes itself waits for its PDF
     let hold = view.hold_open();
     let (w, v, d, html) = (window.clone(), view.clone(), dialog.clone(), html.to_owned());
@@ -48,9 +57,7 @@ pub fn print(window: &gtk::Window, view: &WebView, html: &str) {
                 return;
             }
         };
-        let settings = setup.print_settings();
-        settings.set("output-basename", Some(&file_name(&v.title())));
-        LAST.set(Some((setup.page_setup(), settings)));
+        LAST.set(Some((setup.page_setup(), setup.print_settings())));
         if html.is_empty() {
             send(&w, &d, setup, &v, move || drop(hold));
             return;

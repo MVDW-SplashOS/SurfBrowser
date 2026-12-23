@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for the desktop's keyring (the Secret Service), closed at first.
 A line on stdin says what its next question is answered with (`yes` or `no`),
-closes it again (`lock`), or has it fail from then on (`break`, `mend`)."""
+closes it again (`lock`), has it fail from then on (`break`, `mend`), or puts
+a secret in it (`keep SECRET NAME=VALUE...`)."""
 
 import sys
 
@@ -80,6 +81,13 @@ def called(_, sender, path, iface, method, args, invocation):
 
 def told(channel, _):
     word = channel.readline().strip()
+    if word.startswith("keep "):
+        _, secret, *attributes = word.split()
+        state["count"] += 1
+        path = f"{ROOT}/collection/login/i{state['count']}"
+        of = lambda _b, _s, p, _i, _n: GLib.Variant("a{ss}", items[p][0])  # noqa: E731
+        items[path] = (dict(a.split("=") for a in attributes), secret.encode(), bus.register_object(path, KINDS[ITEM], called, of, None))
+        return True
     if word == "lock":
         state["open"] = False
     elif word in ("break", "mend"):

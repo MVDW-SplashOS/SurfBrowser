@@ -172,10 +172,11 @@ class ImportTest(SurfTest):
             self.assertIn("From Firefox", f.read())
 
 
-def chromium_secret(text):
-    """As Chromium keeps a secret without a keyring ("v10")."""
-    key = hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16)
-    return b"v10" + subprocess.run(
+def chromium_secret(text, password=b"peanuts"):
+    """As Chromium keeps a secret without a keyring ("v10"), or with this
+    password in the keyring ("v11")."""
+    key = hashlib.pbkdf2_hmac("sha1", password, b"saltysalt", 1, 16)
+    return (b"v10" if password == b"peanuts" else b"v11") + subprocess.run(
         ["openssl", "enc", "-aes-128-cbc", "-K", key.hex(), "-iv", "20" * 16], input=text, capture_output=True, check=True
     ).stdout  # fmt: skip
 
@@ -203,7 +204,8 @@ class ChromiumImportTest(SurfTest):
                 is_secure INTEGER, is_httponly INTEGER, samesite INTEGER, creation_utc INTEGER, last_access_utc INTEGER,
                 has_expires INTEGER);"""
         )
-        for name, secret in (("good", chromium_secret(b"sweet")), ("locked", b"v11" + b"0" * 32)):
+        secrets = {"good": chromium_secret(b"sweet"), "locked": b"v11" + b"0" * 32, "ours": chromium_secret(b"open", b"theirs")}
+        for name, secret in secrets.items():
             row = ("localhost", name, "", secret, "/", 16_000_000_000_000_000, 0, 0, 1, 1, 1, 1)
             db.execute("INSERT INTO cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", row)
         db.commit()
