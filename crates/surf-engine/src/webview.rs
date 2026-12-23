@@ -814,8 +814,10 @@ impl WebView {
     /// The clipboard's text without its looks.
     fn paste_text(&self) {
         let weak = self.downgrade();
-        WidgetExt::clipboard(self).read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
-            let (Some(view), Ok(Some(text))) = (weak.upgrade(), text) else { return };
+        let clipboard = WidgetExt::clipboard(self);
+        glib::spawn_future_local(async move {
+            let text = crate::clipboard::text(&clipboard).await;
+            let (Some(view), Some(text)) = (weak.upgrade(), text) else { return };
             view.insert_text(&text);
         });
     }
