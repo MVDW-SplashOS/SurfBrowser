@@ -485,3 +485,39 @@ wrap_v8_handler! {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_of_requests() {
+        use sys::cef_resource_type_t as R;
+        for (theirs, ours) in [
+            (R::RT_MAIN_FRAME, None),
+            (R::RT_SUB_FRAME, Some("sub_frame")),
+            (R::RT_STYLESHEET, Some("stylesheet")),
+            (R::RT_SCRIPT, Some("script")),
+            (R::RT_SERVICE_WORKER, Some("script")),
+            (R::RT_IMAGE, Some("image")),
+            (R::RT_FAVICON, Some("image")),
+            (R::RT_FONT_RESOURCE, Some("font")),
+            (R::RT_OBJECT, Some("object")),
+            (R::RT_MEDIA, Some("media")),
+            (R::RT_XHR, Some("xmlhttprequest")),
+            (R::RT_PING, Some("ping")),
+            (R::RT_CSP_REPORT, Some("csp_report")),
+            (R::RT_PREFETCH, Some("other")),
+        ] {
+            assert_eq!(request_type(theirs), ours);
+        }
+    }
+
+    #[test]
+    fn actions_in_the_log() {
+        assert_eq!(format!("{:?}", Action::Block), "block");
+        assert_eq!(format!("{:?}", Action::Rewrite("https://a/".into())), "rewrite to https://a/");
+        let stub = Action::Respond("text/javascript".into(), Arc::new(b"1;".to_vec()));
+        assert_eq!(format!("{stub:?}"), "stub text/javascript (2 bytes)");
+    }
+}

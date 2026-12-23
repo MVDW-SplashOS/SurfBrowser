@@ -1,5 +1,6 @@
 """What is kept between starts: sessions, profiles, apps, imports."""
 
+import glob
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import time
 
 from gi.repository import Gio, GLib
 from surf import Surf, SurfTest, binary, until
+from test_pages import PNG
 
 PAGES = {
     "/": "<title>First</title>",
@@ -206,6 +208,15 @@ class ChromiumImportTest(SurfTest):
             db.execute("INSERT INTO cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", row)
         db.commit()
         db.close()
+        db = sqlite3.connect(os.path.join(profile, "Favicons"))
+        db.executescript(
+            """CREATE TABLE icon_mapping (id INTEGER PRIMARY KEY, page_url TEXT, icon_id INTEGER);
+            CREATE TABLE favicon_bitmaps (id INTEGER PRIMARY KEY, icon_id INTEGER, image_data BLOB, width INTEGER);
+            INSERT INTO icon_mapping VALUES (1, 'https://c.example/', 1);"""
+        )
+        db.execute("INSERT INTO favicon_bitmaps VALUES (1, 1, ?, 16)", (PNG,))
+        db.commit()
+        db.close()
         db = sqlite3.connect(os.path.join(profile, "Login Data"))
         db.execute("CREATE TABLE logins (origin_url, username_value, password_value BLOB, blacklisted_by_user)")
         db.execute("INSERT INTO logins VALUES ('https://c.example/', 'cleo', ?, 0)", (chromium_secret(b"secret1"),))
@@ -222,6 +233,7 @@ class ChromiumImportTest(SurfTest):
         time.sleep(0.6)
         page = surf.go(self.web.url("/"))
         until("its cookie", lambda: "good=sweet" in page.js("document.cookie"))
+        until("its icon", lambda: glob.glob(os.path.join(surf.home, "**/c.example.png"), recursive=True))
         surf.do("win.passwords")
         surf.containing("c.example")
 

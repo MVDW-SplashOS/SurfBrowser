@@ -67,6 +67,12 @@ pub fn install() {
             None => request.dismiss(),
         },
         PromptEvent::PermissionDismissed(id) => withdrawn(id),
+        PromptEvent::PageLeft => {
+            if let Some(view) = view {
+                close_js_dialog(&view);
+                withdraw_media(&view);
+            }
+        }
     });
 }
 
@@ -499,6 +505,7 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<(glib::WeakRef<WebView>, PermissionRequest)>> = RefCell::default();
     /// The one on screen: its id and popover.
     static SHOWN: RefCell<Option<Shown>> = RefCell::default();
+    static SHOWN_FOR: RefCell<glib::WeakRef<WebView>> = RefCell::default();
 }
 
 fn load() {
@@ -647,6 +654,7 @@ fn next() {
     // reserved meanwhile, so nothing else comes first
     let id = held.borrow().as_ref().map(|r| r.id).unwrap_or_default();
     SHOWN.with_borrow_mut(|s| *s = Some((id, None, held.clone())));
+    SHOWN_FOR.with_borrow_mut(|v| *v = view.downgrade());
     let w = view.downgrade();
     let h = held.clone();
     when_shown(&view, move || match (w.upgrade(), h.borrow().is_some()) {
@@ -655,10 +663,19 @@ fn next() {
             if let Some(r) = h.borrow_mut().take() {
                 r.dismiss();
             }
-            SHOWN.with_borrow_mut(|s| *s = None);
-            next();
+            off_screen(id);
         }
     });
+}
+
+/// The request `id` is no longer on screen: on to the next.
+fn off_screen(id: u64) {
+    SHOWN.with_borrow_mut(|s| {
+        if s.as_ref().is_some_and(|(i, ..)| *i == id) {
+            *s = None;
+        }
+    });
+    glib::idle_add_local_once(next);
 }
 
 /// Asks in a dialog over the page's window, as adding an extension does.
@@ -715,29 +732,47 @@ fn show_prompt(view: &WebView, held: Rc<RefCell<Option<PermissionRequest>>>) {
     });
     // however it closes (answered, Escape, the page took it back)
     dialog.connect_closed(move |_| {
-        SHOWN.with_borrow_mut(|s| {
-            if s.as_ref().is_some_and(|(i, ..)| *i == id) {
-                *s = None;
-            }
-        });
-        glib::idle_add_local_once(next);
+        off_screen(id);
     });
     dialog.present(Some(view));
+}
+
+/// The page left: what it asked of the camera, the microphone or the screen
+/// would be answered with another page in view.
+fn withdraw_media(view: &WebView) {
+    let is_media = |r: &PermissionRequest| r.is_media();
+    let mut ids: Vec<u64> = QUEUE.with_borrow(|q| {
+        q.iter().filter(|(v, r)| v.upgrade().as_ref() == Some(view) && is_media(r)).map(|(_, r)| r.id).collect()
+    });
+    if SHOWN_FOR.with_borrow(|v| v.upgrade().as_ref() == Some(view)) {
+        ids.extend(SHOWN.with_borrow(|s| {
+            s.as_ref().filter(|(_, _, held)| held.borrow().as_ref().is_some_and(is_media)).map(|(id, ..)| *id)
+        }));
+    }
+    ids.into_iter().for_each(withdrawn);
+}
+
+/// Nobody answers it any more.
+fn let_go(request: PermissionRequest) {
+    // (Chromium has let go of its own; the others wait for an answer)
+    if request.is_media() { request.dismiss() } else { request.forget() }
 }
 
 /// Chromium took a prompt back (the page left).
 fn withdrawn(id: u64) {
     let queued = QUEUE.with_borrow_mut(|q| q.iter().position(|(_, r)| r.id == id).and_then(|i| q.remove(i)));
     if let Some((_, r)) = queued {
-        return r.forget();
+        return let_go(r);
     }
     let shown = SHOWN.with_borrow(|s| s.as_ref().filter(|(i, ..)| *i == id).map(|(_, d, h)| (d.clone(), h.clone())));
     if let Some((dialog, held)) = shown {
         if let Some(r) = held.borrow_mut().take() {
-            r.forget();
+            let_go(r);
         }
-        if let Some(dialog) = dialog {
-            dialog.force_close();
+        match dialog {
+            Some(dialog) => dialog.force_close(),
+            // it waited for its tab to show, which may never happen
+            None => off_screen(id),
         }
     }
 }

@@ -1575,6 +1575,7 @@ impl WebView {
             if let Some(p) = imp.picture.get() {
                 p.set_texture(None, 1.0);
             }
+            crate::prompts::page_left(self);
             self.emit_by_name::<()>("closed", &[]);
         }
     }

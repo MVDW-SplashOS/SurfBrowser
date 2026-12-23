@@ -450,6 +450,62 @@ mod tests {
     }
 
     #[test]
+    fn every_step_has_words() {
+        let mut seen = std::collections::HashMap::new();
+        for name in [
+            "MechanismSelection",
+            "SelectPriorityMechanism",
+            "UsbInsertAndActivate",
+            "CableV2QRCode",
+            "CableV2Connecting",
+            "CableV2Connected",
+            "CableV2Error",
+            "BlePowerOnAutomatic",
+            "BlePowerOnManual",
+            "ClientPinEntry",
+            "ClientPinSetup",
+            "ClientPinChange",
+            "ClientPinTapAgain",
+            "ClientPinErrorSoftBlock",
+            "ClientPinErrorHardBlock",
+            "ClientPinErrorAuthenticatorRemoved",
+            "InlineBioEnrollment",
+            "RetryInternalUserVerification",
+            "ResidentCredentialConfirmation",
+            "OffTheRecordInterstitial",
+            "SelectAccount",
+            "PreSelectAccount",
+            "TimedOut",
+            "KeyNotRegistered",
+            "KeyAlreadyRegistered",
+            "MissingCapability",
+            "StorageFull",
+            "ErrorNoAvailableTransports",
+            "ErrorNoPasskeys",
+        ] {
+            let step = WebAuthnStep {
+                step: name.into(),
+                create: true,
+                site: "example.com".into(),
+                private: false,
+                choices: vec![],
+                priority: None,
+                accounts: vec![],
+                pin: None,
+                qr: None,
+                can_retry: false,
+            };
+            let (heading, body) = words(&step);
+            assert!(!heading.is_empty() && !heading.contains(name), "{name}: {heading}");
+            seen.entry((heading, body)).or_insert_with(Vec::new).push(name);
+        }
+        // only these ask the same
+        for same in seen.values().filter(|names| names.len() > 1) {
+            assert!(same.iter().all(|n| n.contains("Mechanism") || n.contains("SelectAccount")), "{same:?}");
+        }
+    }
+
+    #[test]
     fn steps_in_words() {
         let mut step = WebAuthnStep {
             step: "KeyNotRegistered".into(),

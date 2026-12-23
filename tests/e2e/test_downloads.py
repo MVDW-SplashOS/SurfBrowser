@@ -340,8 +340,7 @@ class SplashOSDownloadsTest(SurfTest):
         until("the log", lambda: "the torrent file: Failed" in surf.output())
         surf.go(self.web.url("/"))
         self.say("Detect page mhtml")
-        os.makedirs(os.path.join(self.folder, "shut"), 0o555)
-        self.save("shut/p.mhtml")
+        self.save("/proc/p.mhtml")  # (root, as in CI, can write in any other folder)
         until("the log", lambda: "cannot save" in surf.output())
 
     def test_x_cancelled_there(self):

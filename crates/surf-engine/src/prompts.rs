@@ -409,8 +409,15 @@ pub enum PromptEvent {
     /// answered (close it).
     JsDialogReset,
     Permission(PermissionRequest),
+    /// Another page took this one's place, or its tab closed: what it asked
+    /// is no longer answered (Chromium takes back only its own prompts).
+    PageLeft,
     /// Chromium took back the prompt with this id (the page left).
     PermissionDismissed(u64),
+}
+
+pub(crate) fn page_left(view: &WebView) {
+    send(Some(view.clone()), PromptEvent::PageLeft);
 }
 
 type Handler = Box<dyn Fn(Option<WebView>, PromptEvent)>;

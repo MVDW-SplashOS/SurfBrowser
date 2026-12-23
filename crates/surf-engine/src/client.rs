@@ -550,6 +550,7 @@ wrap_load_handler! {
                 && frame.is_main() == 1
             {
                 view.set_load_error(0, "", "");
+                crate::prompts::page_left(&view);
                 if let Some(browser) = browser {
                     view.forget_gone_frames(browser);
                 }
