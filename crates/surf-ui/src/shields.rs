@@ -157,6 +157,7 @@ fn popover(
         }
         let label = gtk::Label::builder().label(name).xalign(0.0).hexpand(true).build();
         let switch = gtk::Switch::builder().active(active).sensitive(sensitive).valign(gtk::Align::Center).build();
+        switch.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
         row.append(&label);
         row.append(&switch);
         let click = gtk::GestureClick::new();

@@ -308,4 +308,48 @@ mod tests {
         assert_eq!(long.chars().count(), super::QUOTE_CHARS + 1);
         assert!(long.ends_with('…'));
     }
+
+    /// The menu shown for `menu`: its actions' names, each run once.
+    fn run_all(menu: &surf_engine::ContextMenu) -> Vec<String> {
+        use super::*;
+        let view = WebView::new();
+        let window = adw::Window::builder().content(&view).build();
+        window.present();
+        show(&view, menu, Session::Normal, Rc::new(|_| {}));
+        let children: Vec<_> = view.observe_children().iter::<glib::Object>().flatten().collect();
+        let popover =
+            children.into_iter().filter_map(|c| c.downcast::<gtk::PopoverMenu>().ok()).next().expect("a menu");
+        let model = popover.menu_model().unwrap();
+        let mut names = Vec::new();
+        for i in 0..model.n_items() {
+            let Some(section) = model.item_link(i, gio::MENU_LINK_SECTION) else { continue };
+            for j in 0..section.n_items() {
+                let action = section.item_attribute_value(j, gio::MENU_ATTRIBUTE_ACTION, None);
+                names.extend(action.and_then(|a| a.get::<String>()));
+            }
+        }
+        for name in names.iter().filter(|n| n.contains("spelling")) {
+            let _ = popover.activate_action(name, None);
+        }
+        window.destroy();
+        names
+    }
+
+    #[gtk::test]
+    fn spelling() {
+        adw::init().unwrap();
+        let mut menu = surf_engine::ContextMenu {
+            editable: true,
+            misspelled: Some("helo".into()),
+            suggestions: (0..7).map(|i| format!("hello{i}")).collect(),
+            ..Default::default()
+        };
+        let count = |names: &[String]| names.iter().filter(|n| n.starts_with("ctx.spelling-")).count();
+        // five of them, and the dictionary
+        assert_eq!(count(&run_all(&menu)), 6);
+        menu.suggestions.clear();
+        assert!(run_all(&menu).contains(&"ctx.spelling-none".to_string()));
+        menu.editable = false;
+        assert_eq!(count(&run_all(&menu)), 0);
+    }
 }

@@ -1028,4 +1028,33 @@ mod tests {
         assert!(Bookmarks::at(&path).items().is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+
+    #[gtk::test]
+    fn a_folder_with_bookmarks_is_asked_about() {
+        adw::init().unwrap();
+        let button = gtk::Button::with_label("Full");
+        let window = adw::Window::builder().content(&button).build();
+        window.present();
+        store().add_folder("Full");
+        store().add("One", "https://one.full.example/");
+        store().move_to("https://one.full.example/", "Full");
+        let delete = || {
+            folder_menu(button.upcast_ref(), 0.0, 0.0, "Full");
+            let mut children = button.observe_children().iter::<gtk::glib::Object>().flatten().collect::<Vec<_>>();
+            children.retain(|c| c.is::<gtk::PopoverMenu>());
+            let menu = children.pop().and_downcast::<gtk::PopoverMenu>().unwrap();
+            menu.activate_action("folder.delete", None).unwrap();
+            window.visible_dialog().and_downcast::<adw::AlertDialog>()
+        };
+        let dialog = delete().unwrap();
+        assert!(dialog.body().starts_with("The 1 bookmark in it"));
+        crate::test_widgets::button(&dialog, "Delete").emit_clicked();
+        assert!(!store().folders().contains(&"Full".to_string()));
+        assert!(store().find("https://one.full.example/").is_none());
+        dialog.force_close();
+        store().add_folder("Full");
+        assert!(delete().is_none());
+        assert!(!store().folders().contains(&"Full".to_string()));
+        window.destroy();
+    }
 }

@@ -488,6 +488,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
                 remove.connect_clicked(move |_| confirm_remove(&p, &id, &name, |_| {}));
                 row.add_suffix(&remove);
                 let switch = gtk::Switch::builder().active(e.enabled).valign(gtk::Align::Center).build();
+                switch.update_property(&[gtk::accessible::Property::Label(&e.manifest.name)]);
                 let id = e.id.clone();
                 switch.connect_active_notify(move |s| {
                     if registry().set_enabled(&id, s.is_active()).is_ok() {
