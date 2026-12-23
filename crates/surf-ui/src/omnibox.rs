@@ -102,7 +102,9 @@ const CSS: &str = "
 ";
 
 /// Adds suggestions to `entry`, shown in `layer` (an overlay over the
-/// window's content). `go` opens an address.
+/// window's content). `go` opens an address. They work as long as what is
+/// returned is kept (it holds the entry: not by the entry itself).
+#[must_use]
 pub fn attach(
     entry: &gtk::Entry,
     layer: &gtk::Overlay,
@@ -110,7 +112,7 @@ pub fn attach(
     private: bool,
     go: Rc<dyn Fn(&str)>,
     page: impl Fn() -> Option<String> + 'static,
-) {
+) -> Rc<dyn std::any::Any> {
     thread_local!(static STYLED: Cell<bool> = const { Cell::new(false) });
     if !STYLED.replace(true) {
         let provider = gtk::CssProvider::new();
@@ -257,10 +259,7 @@ pub fn attach(
             inner.hide();
         }
     });
-    // lives as long as the entry
-    entry.connect_destroy(move |_| {
-        let _ = &inner;
-    });
+    inner
 }
 
 /// `text` after typing on while `typed` was completed to `full`: what was

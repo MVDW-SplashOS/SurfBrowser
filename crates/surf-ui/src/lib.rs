@@ -4,6 +4,7 @@
 pub mod address;
 pub mod app_links;
 pub mod appimage;
+pub mod background;
 pub mod bookmarks;
 mod bookmarks_file;
 mod bookmarks_manager;

@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::http;
 
-use crate::appimage;
+use crate::{appimage, background};
 
 const RELEASES: &str = "https://api.github.com/repos/MVDW-SplashOS/SurfBrowser/releases?per_page=100";
 /// Downloads come from here, whatever the list says.
@@ -195,11 +195,8 @@ pub fn start(wanted: impl Fn() -> Wanted + 'static) {
     }
     let wanted = Rc::new(wanted);
     let w = wanted.clone();
-    glib::timeout_add_seconds_local_once(FIRST, move || check(&w));
-    glib::timeout_add_seconds_local(EVERY, move || {
-        check(&wanted);
-        glib::ControlFlow::Continue
-    });
+    background::after(FIRST, move || check(&w));
+    background::every(EVERY, move || check(&wanted));
 }
 
 fn check(wanted: &Rc<impl Fn() -> Wanted + 'static>) {
@@ -207,8 +204,8 @@ fn check(wanted: &Rc<impl Fn() -> Wanted + 'static>) {
     let Some(image) = appimage::image().filter(|_| !busy && wanted() != Wanted::Never) else { return };
     let wanted = wanted.clone();
     glib::spawn_future_local(async move {
-        match gio::spawn_blocking(move || look(&image)).await {
-            Ok(Ok(Some(new))) => {
+        match gio::spawn_blocking(move || look(&image)).await.unwrap_or_else(|_| Err("the check stopped".into())) {
+            Ok(Some(new)) => {
                 let found = State::Found(new.clone());
                 if STATE.with_borrow(|s| *s == found) {
                     return;
@@ -217,14 +214,13 @@ fn check(wanted: &Rc<impl Fn() -> Wanted + 'static>) {
                 let refused = REFUSED.with_borrow(|r| r.as_ref() == Some(&new.sha256));
                 if wanted() == Wanted::Install && !refused { fetch(new) } else { set(found) }
             }
-            Ok(Ok(None)) => {
+            Ok(None) => {
                 log::debug!("update: this AppImage is the newest");
                 if STATE.with_borrow(|s| *s != State::Nothing) {
                     set(State::Nothing);
                 }
             }
-            Ok(Err(e)) => log::warn!("update: cannot look for a new AppImage: {e}"),
-            Err(_) => log::warn!("update: the check stopped"),
+            Err(e) => log::warn!("update: cannot look for a new AppImage: {e}"),
         }
     });
 }

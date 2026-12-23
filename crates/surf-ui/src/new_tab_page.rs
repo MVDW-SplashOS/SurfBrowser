@@ -144,8 +144,9 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView, session: Session, open_new
     overlay.add_overlay(&page);
 
     let fill = {
-        let (grid, view, open_new_tab) = (grid.clone(), view.downgrade(), open_new_tab.clone());
+        let (grid, view, open_new_tab) = (grid.downgrade(), view.downgrade(), open_new_tab.clone());
         move || {
+            let Some(grid) = grid.upgrade() else { return };
             while let Some(child) = grid.first_child() {
                 grid.remove(&child);
             }
@@ -156,8 +157,10 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView, session: Session, open_new
         }
     };
     let update = {
-        let (page, fill) = (page.clone(), Rc::new(fill));
+        // (weak: the history, which tells of changes, outlives the tab)
+        let (page, fill) = (page.downgrade(), Rc::new(fill));
         move |view: &WebView| {
+            let Some(page) = page.upgrade() else { return };
             let uri = view.uri();
             let blank = (uri.is_empty() || uri == "about:blank") && view.load_error() == 0 && !view.opened_by_page();
             if blank {

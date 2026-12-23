@@ -227,7 +227,7 @@ pub fn check_updates() {
     if !Registry::open(&root).updates_due(std::time::SystemTime::now()) {
         return;
     }
-    let _ = std::thread::Builder::new().name("extension updates".into()).spawn(move || {
+    crate::background::thread("extension updates", move || {
         let updated = Registry::open(&root).check_updates(&fetch);
         if !updated.is_empty() {
             log::info!("extensions updated (used from the next start): {}", updated.join(", "));
@@ -505,8 +505,12 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
         })
     };
     fill();
-    let f = fill.clone();
-    connect_changed(move || f());
+    let f = Rc::downgrade(&fill);
+    connect_changed(move || {
+        if let Some(f) = f.upgrade() {
+            f();
+        }
+    });
 
     let add = adw::PreferencesGroup::builder().title("Add Extensions").build();
     let store = adw::ActionRow::builder()
@@ -516,11 +520,9 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
         .build();
     store.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
     let o = open_tab.clone();
-    let dialog_cell: Rc<OnceCell<adw::Dialog>> = Rc::default();
-    let d = dialog_cell.clone();
-    store.connect_activated(move |_| {
+    store.connect_activated(move |row| {
         o("https://chromewebstore.google.com/category/extensions");
-        if let Some(d) = d.get() {
+        if let Some(d) = row.ancestor(adw::Dialog::static_type()).and_downcast::<adw::Dialog>() {
             d.close();
         }
     });
@@ -549,7 +551,10 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
     view.add_top_bar(&banner);
     view.set_content(Some(&page));
     let dialog = adw::Dialog::builder().title("Extensions").content_width(560).content_height(620).child(&view).build();
-    let _ = dialog_cell.set(dialog.clone());
+    // the rows follow the changes as long as the dialog is there
+    dialog.connect_closed(move |_| {
+        let _ = &fill;
+    });
     dialog.present(Some(parent));
 }
 

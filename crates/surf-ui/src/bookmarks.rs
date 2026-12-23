@@ -516,9 +516,10 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
         .css_classes(["toolbar", "bookmarks-bar"])
         .build();
     let fill = {
-        let row = row.clone();
-        let scroller = scroller.clone();
+        // (weak: the store, which tells of changes, outlives the window)
+        let (row, scroller) = (row.downgrade(), scroller.downgrade());
         move || {
+            let (Some(row), Some(scroller)) = (row.upgrade(), scroller.upgrade()) else { return };
             while let Some(child) = row.first_child() {
                 row.remove(&child);
             }

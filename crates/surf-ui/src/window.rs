@@ -239,6 +239,8 @@ pub(crate) struct Inner {
     toolbar: adw::ToolbarView,
     layer: gtk::Overlay,
     fullscreen_pill: Rc<FullscreenPill>,
+    /// The address bar's (omnibox.rs).
+    suggestions: RefCell<Option<Rc<dyn std::any::Any>>>,
     /// The browser is in fullscreen (F11), not only a page: it stays so
     /// when a page leaves its own.
     browser_fullscreen: Cell<bool>,
@@ -581,6 +583,7 @@ impl BrowserWindow {
             toolbar: toolbar.clone(),
             layer,
             fullscreen_pill,
+            suggestions: RefCell::default(),
             browser_fullscreen: Cell::new(false),
             find,
             user_closed: RefCell::default(),
@@ -1737,7 +1740,10 @@ impl Inner {
         });
         let this = Rc::downgrade(self);
         let page = move || this.upgrade().and_then(|t| t.current()).map(|v| address_of(&v));
-        omnibox::attach(&self.entry, &self.layer, self.prefs.clone(), self.private, go, page);
+        let suggestions = omnibox::attach(&self.entry, &self.layer, self.prefs.clone(), self.private, go, page);
+        self.suggestions.replace(Some(suggestions));
+        let name = self.log_name();
+        self.layer.add_weak_ref_notify_local(move || log::info!("{name}: freed"));
         let this = Rc::downgrade(self);
         self.entry.connect_activate(move |entry| {
             let Some(this) = this.upgrade() else { return };
@@ -2972,17 +2978,13 @@ impl Inner {
             p.close();
             glib::Propagation::Proceed
         });
-        let w = pip.downgrade();
+        let (this, w) = (Rc::downgrade(self), pip.downgrade());
         popup.connect_closed(move |_| {
-            if let Some(w) = w.upgrade() {
-                w.destroy();
-            }
-        });
-        let this = Rc::downgrade(self);
-        pip.connect_destroy(move |pip| {
+            let Some(w) = w.upgrade() else { return };
             if let Some(this) = this.upgrade() {
-                this.pips.borrow_mut().retain(|(_, w)| w != pip);
+                this.pips.borrow_mut().retain(|(_, pip)| *pip != w);
             }
+            w.destroy();
         });
         // Alt+P again ends it
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();

@@ -111,13 +111,17 @@ class Web:
                 kind = "text/html; charset=utf-8"
                 if isinstance(page, tuple):
                     kind, page = page
-                data = page.encode() if isinstance(page, str) else page
+                # (bytes in parts: each a second after the one before)
+                parts = page if isinstance(page, list) else [page.encode() if isinstance(page, str) else page]
+                data = b"".join(parts)
                 self.send_response(status)
                 for k, v in {"content-type": kind, "content-length": str(len(data)), **headers}.items():
                     self.send_header(k, v)
                 self.end_headers()
                 if self.command != "HEAD":
-                    self.wfile.write(data)
+                    for i, part in enumerate(parts):
+                        time.sleep(1 if i else 0)
+                        self.wfile.write(part)
 
             do_GET = do_POST = do_HEAD = answer
 

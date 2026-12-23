@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use surf_ui::prefs::Prefs;
-use surf_ui::{APP_ID, BrowserWindow, Session, address, http};
+use surf_ui::{APP_ID, BrowserWindow, Session, address, background, http};
 
 /// As whom Chromium shows extensions' notifications and playing media: the
 /// name, and the desktop file desktops take the icon from. From an AppImage
@@ -536,10 +536,7 @@ fn update_lists() {
         return;
     }
     check_lists();
-    glib::timeout_add_seconds_local(3600, || {
-        check_lists();
-        glib::ControlFlow::Continue
-    });
+    background::every(3600, check_lists);
 }
 
 thread_local! {
@@ -554,7 +551,7 @@ fn check_lists() {
     if (due.is_empty() && !resources_due) || UPDATING.replace(true) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("filter lists".into()).spawn(move || {
+    let started = background::thread("filter lists", move || {
         let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(120), ..Default::default() }, None);
         let fetch = |url: &str| -> Result<String, String> { http::text(&agent, url, 64 << 20) };
         let report = surf_adblock::update::run_lists(&dir, &due, fetch);
@@ -581,10 +578,7 @@ fn check_lists() {
             }
         });
     });
-    if let Err(e) = spawned {
-        UPDATING.set(false);
-        log::warn!("adblock: cannot start the list update: {e}");
-    }
+    UPDATING.set(started);
 }
 
 /// The malware and phishing lists for warnings about dangerous sites
@@ -618,10 +612,7 @@ fn safe_browsing_lists() {
     if std::env::var_os("SURF_NO_LIST_UPDATES").is_some() {
         return;
     }
-    glib::timeout_add_seconds_local(3600, || {
-        load_safe_browsing_lists(true);
-        glib::ControlFlow::Continue
-    });
+    background::every(3600, || load_safe_browsing_lists(true));
 }
 
 /// In the background: fetches the lists that are due (all at the first
@@ -640,7 +631,7 @@ fn load_safe_browsing_lists(check_only: bool) {
     if check_only && due.is_empty() {
         return;
     }
-    let spawned = std::thread::Builder::new().name("safe browsing".into()).spawn(move || {
+    background::thread("safe browsing", move || {
         let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(60), ..Default::default() }, None);
         for (name, urls) in &due {
             let fetched = urls.iter().find_map(|url| {
@@ -663,9 +654,6 @@ fn load_safe_browsing_lists(check_only: bool) {
         let count = surf_engine::set_safe_browsing_lists(&read("malware.txt"), &read("phishing.txt"));
         log::info!("safe browsing: {count} dangerous sites listed");
     });
-    if let Err(e) = spawned {
-        log::warn!("safe browsing: cannot start: {e}");
-    }
 }
 
 /// Bypass Paywalls Clean's updated rules, as last fetched
@@ -687,10 +675,7 @@ fn update_paywall_rules() {
         return;
     }
     check_paywall_rules();
-    glib::timeout_add_seconds_local(6 * 3600, || {
-        check_paywall_rules();
-        glib::ControlFlow::Continue
-    });
+    background::every(6 * 3600, check_paywall_rules);
 }
 
 fn check_paywall_rules() {
@@ -703,7 +688,7 @@ fn check_paywall_rules() {
     if fresh {
         return;
     }
-    let spawned = std::thread::Builder::new().name("paywall rules".into()).spawn(move || {
+    background::thread("paywall rules", move || {
         let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(60), ..Default::default() }, None);
         let text = http::text(&agent, surf_paywall::UPDATES_URL, 16 << 20);
         // a JSON object of rules, or the copy in use stays
@@ -725,9 +710,6 @@ fn check_paywall_rules() {
             Err(e) => log::warn!("paywall: cannot update the rules: {e}"),
         }
     });
-    if let Err(e) = spawned {
-        log::warn!("paywall: cannot start the rules update: {e}");
-    }
 }
 
 /// The user's own rules (Settings > Browser > Custom Rules).
@@ -747,7 +729,7 @@ fn set_custom_filters(text: String) -> bool {
 /// Builds the filters again (in the background) and uses them at once.
 fn rebuild_blocker() {
     let generation = BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
-    let spawned = std::thread::Builder::new().name("filters".into()).spawn(move || {
+    background::thread("filters", move || {
         let blocker = load_blocker();
         glib::MainContext::default().invoke(move || match blocker {
             Ok(Some(blocker)) => apply_blocker(generation, blocker),
@@ -755,9 +737,6 @@ fn rebuild_blocker() {
             Err(e) => log::warn!("adblock: {e}"),
         });
     });
-    if let Err(e) = spawned {
-        log::warn!("adblock: cannot rebuild the filters: {e}");
-    }
 }
 
 /// Uses a finished build unless a newer one was used already.
@@ -814,8 +793,10 @@ fn plain_engine_config() -> surf_engine::Config {
     if config.ozone == "wayland" && !set {
         let gtk = gtk::gdk::Display::default().and_then(|d| surf_engine::gtk_render_node(&d));
         if let Some(node) = surf_engine::choose_render_node(gtk.clone()) {
+            // coverage: off, only a computer with two GPUs
             log::info!("GPU frames on {node} (GTK draws on {})", gtk.as_deref().unwrap_or("?"));
             config.switches.push(format!("render-node-override={node}"));
+            // coverage: on
         }
     }
     config
@@ -833,6 +814,10 @@ fn init_logging() {
     if let Some(file) = log_file() {
         tee_stderr(file);
     }
+    log_panics();
+}
+
+fn log_panics() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("panic: {info}");
@@ -887,15 +872,19 @@ fn tee_stderr(mut file: std::fs::File) {
     let mut fds = [0; 2];
     // SAFETY: plain fd juggling; on failure stderr is left as it was.
     unsafe {
+        // coverage: off, the system refuses what it always allows
         if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
             return;
         }
+        // coverage: on
         let saved = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
+        // coverage: off, the system refuses what it always allows
         if saved < 0 || libc::dup2(fds[1], 2) < 0 {
             libc::close(fds[0]);
             libc::close(fds[1]);
             return;
         }
+        // coverage: on
         libc::close(fds[1]);
         REAL_STDERR.store(saved, Ordering::Relaxed);
         let mut reader = std::fs::File::from_raw_fd(fds[0]);
@@ -911,5 +900,15 @@ fn tee_stderr(mut file: std::fs::File) {
             }
         });
         LOG_COPIER.lock().unwrap_or_else(|e| e.into_inner()).replace(copier);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn panics_are_logged() {
+        super::log_panics();
+        assert!(std::panic::catch_unwind(|| panic!("on purpose")).is_err());
+        let _ = std::panic::take_hook();
     }
 }

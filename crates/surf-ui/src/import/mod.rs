@@ -59,8 +59,13 @@ pub fn show(window: &gtk::Window, welcome: bool) {
         nav.add(&import_page(&state));
     }
     dialog.set_child(Some(&nav));
-    let s = state.clone();
-    dialog.connect_closed(move |_| s.finish());
+    // (the closed dialog lets go of it, and it of the dialog)
+    let state = Cell::new(Some(state));
+    dialog.connect_closed(move |_| {
+        if let Some(state) = state.take() {
+            state.finish();
+        }
+    });
     dialog.present(Some(window));
 }
 
@@ -234,9 +239,10 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
     combo.connect_selected_notify(move |c| l(c.selected()));
     look(0);
 
-    let f = Rc::downgrade(flow);
+    let (f, combo) = (Rc::downgrade(flow), combo.downgrade());
     button.connect_clicked(move |_| {
-        let (Some(flow), Some(found)) = (f.upgrade(), read.borrow_mut().take()) else { return };
+        let (Some(flow), Some(combo)) = (f.upgrade(), combo.upgrade()) else { return };
+        let Some(found) = read.borrow_mut().take() else { return };
         let source = flow.sources.get(combo.selected() as usize).map(Source::label).unwrap_or_default();
         let summary = apply(
             &flow,
