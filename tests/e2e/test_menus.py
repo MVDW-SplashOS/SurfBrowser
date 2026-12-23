@@ -94,16 +94,22 @@ class BookmarkMenusTest(SurfTest):
         surf.click("Save", "button")
         until("the folder", lambda: "Fresh" in open(file).read())
         time.sleep(0.5)
-        for action in ("open-tab", "open-window", "open-private", "edit"):
-            surf.point(surf.find("First", "button"), 3)
-            time.sleep(0.5)
-            names = {a for w in surf.window.tree() for a in w.actions() if a.startswith(("bookmark.", "mark."))}
-            found = [a for a in names if a.endswith("." + action)]
-            if found:
-                surf.menu(found[0])
-                time.sleep(0.7)
-            surf.keys("Esc")
-            self.tearDown()
+        for action, done in (
+            ("bm.tab", lambda: len(surf.tabs()) == 2),
+            ("bm.window", lambda: len(surf.windows()) == 2),
+            ("bm.private", lambda: len(surf.windows()) == 2 and surf.all("Private Window")),
+            ("bm.edit", lambda: surf.fields("Name")),
+        ):
+            with self.subTest(action):
+                surf.point(surf.windows()[0].all("First", "button")[0], 3)
+                surf.menu(action, close=action == "bm.tab")
+                until("what it does", done)
+                if len(surf.windows()) == 2:
+                    surf.windows()[-1].act("win.close-window")
+                    until("the window to close", lambda: len(surf.windows()) == 1)
+                    surf.keys("Esc")  # (the menu)
+                    time.sleep(0.4)
+        surf.keys("Esc")
 
 
 class MoreDevToolsTest(SurfTest):
