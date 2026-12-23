@@ -20,6 +20,7 @@ const SECTIONS: [Section; 5] = [
             ("New Window", "app.new-window"),
             ("New Private Window", "app.new-private-window"),
             ("New Tor Window", "app.new-tor-window"),
+            ("Close Window", "win.close-window"),
             ("Full Screen", "win.fullscreen"),
         ],
     ),

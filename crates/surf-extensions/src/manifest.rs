@@ -26,6 +26,9 @@ pub struct Manifest {
     pub keyword: Option<String>,
     /// It adds panels to Chromium's DevTools.
     pub devtools: bool,
+    /// Private windows run it on its own ("incognito": "split"): only then
+    /// its pages can open there.
+    pub split: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,6 +198,7 @@ impl Manifest {
             new_tab: v["chrome_url_overrides"]["newtab"].as_str().filter(|p| !p.is_empty()).map(String::from),
             keyword: Some(text(&v["omnibox"]["keyword"]).trim().to_lowercase()).filter(|k| !k.is_empty()),
             devtools: v["devtools_page"].is_string(),
+            split: v["incognito"] == "split",
         }
     }
 
@@ -303,6 +307,12 @@ mod tests {
         assert_eq!(m.icon.as_deref(), Some("b.png"));
         assert!(m.action.as_ref().unwrap().popup.is_none());
         assert_eq!(m.warnings(), vec!["Read and change your data on mail.example.com"]);
+    }
+
+    #[test]
+    fn on_its_own_in_private_windows() {
+        let split = |v: &str| Manifest::from_value(&serde_json::json!({ "name": "x", "incognito": v }), None).split;
+        assert!(split("split") && !split("spanning"));
     }
 
     #[test]

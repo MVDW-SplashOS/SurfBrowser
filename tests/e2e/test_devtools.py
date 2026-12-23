@@ -312,3 +312,45 @@ class ManyRequestsTest(SurfTest):
         surf.containing("0 requests")
         surf.click("Clear", "button")
         surf.containing("Requests show here")
+
+
+class SelectedElementTest(SurfTest):
+    """What is inspected stays inspected while the page changes it."""
+
+    pages = {
+        "/": "<!doctype html><title>Chosen</title><style>.big { font-size: 40px } @layer x { }</style>"
+        "<body><p id=p>text</p><p id=q class=big>text</p><div id=far></div>",
+        "/bare": "<!doctype html><title>Bare</title><body><xx-y id=x>text</xx-y>",
+    }
+
+    def inspect(self, path, element):
+        page = self.surf.go(self.web.url(path))
+        self.surf.press(page, element, 3)
+        self.surf.menu("ctx.inspect")
+        self.surf.find("Close DevTools (F12)")
+        self.addCleanup(self.surf.keys, "F12")
+        return page
+
+    def test_its_styles_follow(self):
+        surf = self.surf
+        page = self.inspect("/", "#p")
+        surf.containing("display: block")
+        page.js("p.style.color = 'teal'; 0")
+        surf.containing("color: teal")
+        page.js("p.className = 'big'; 0")
+        surf.containing("font-size: 40px")
+        page.js("p.removeAttribute('class'); 0")
+        surf.gone(lambda n: "font-size: 40px" in n)
+        page.js("p.style.color = 'navy'; 0")
+        surf.containing("color: navy")
+        page.js("p.firstChild.data = 'other'; 0")
+        time.sleep(0.5)
+        page.js("p.style.color = 'olive'; 0")
+        surf.containing("color: olive")
+
+    def test_another_page(self):
+        surf = self.surf
+        self.inspect("/", "#q")
+        surf.containing("font-size: 40px")
+        surf.go(self.web.url("/bare"))
+        surf.gone(lambda n: "font-size: 40px" in n)

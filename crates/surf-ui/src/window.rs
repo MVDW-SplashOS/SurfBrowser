@@ -1231,6 +1231,7 @@ impl Inner {
                 }
             }),
         );
+        ui::action(app, w, "win", "close-window", &["<Control><Shift>w"], with(|s| s.window.close()));
         ui::action(app, w, "win", "search-tabs", &["<Control><Shift>a"], with(|s| s.search_tabs()));
         ui::action(app, w, "win", "reopen-tab", &["<Control><Shift>t"], with(|s| s.reopen_closed()));
         ui::action(

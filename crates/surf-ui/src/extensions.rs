@@ -593,11 +593,8 @@ fn details(parent: &gtk::Widget, e: &Extension) {
     let shortcuts = commands(&e.id);
     let group = adw::PreferencesGroup::builder().title("Keyboard Shortcuts").build();
     for (name, description, shortcut) in &shortcuts {
-        let title = match (description.as_str(), name.starts_with("_execute_")) {
-            ("", true) => "Use the extension",
-            ("", false) => name,
-            (d, _) => d,
-        };
+        // (only `_execute_action` may be without one)
+        let title = if description.is_empty() { "Use the extension" } else { description };
         let row = adw::ActionRow::builder().title(glib::markup_escape_text(title)).activatable(true).build();
         let label = gtk::Label::builder().css_classes(["dim-label"]).build();
         let show = |label: &gtk::Label, shortcut: &str| {

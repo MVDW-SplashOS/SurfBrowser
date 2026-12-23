@@ -795,14 +795,24 @@ class Surf:
         self.input.click(*self.spot(page, selector), button, times)
 
 
-def crx(files):
-    """An extension as the Web Store packs it (signed with a new key): its
-    id and the package."""
+KEYS = {}
+
+
+def crx(files, key=None):
+    """An extension as the Web Store packs it (signed with a new key, or the
+    one of this name: another version of it): its id and the package."""
     with tempfile.TemporaryDirectory() as folder:
         def openssl(*args, text=None):
             return subprocess.run(["openssl", *args], input=text, check=True, capture_output=True, cwd=folder).stdout
 
-        openssl("genrsa", "-out", "key", "2048")
+        if key in KEYS:
+            with open(os.path.join(folder, "key"), "wb") as f:
+                f.write(KEYS[key])
+        else:
+            openssl("genrsa", "-out", "key", "2048")
+            if key:
+                with open(os.path.join(folder, "key"), "rb") as f:
+                    KEYS[key] = f.read()
         key = openssl("rsa", "-in", "key", "-pubout", "-outform", "DER")
         with zipfile.ZipFile(os.path.join(folder, "zip"), "w") as z:
             for name, text in files.items():

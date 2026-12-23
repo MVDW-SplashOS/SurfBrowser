@@ -33,10 +33,19 @@ struct Node {
     shadow: String,
     /// No shadow root or frame document among its children.
     shadow_free: Cell<bool>,
+    /// What shows it now, while its row is in view.
+    label: glib::WeakRef<gtk::Label>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The protocol's list of names and values, one after the other.
+fn attributes(v: &Value) -> Vec<(String, String)> {
+    let list: Vec<&str> =
+        v.get("attributes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    list.as_chunks::<2>().0.iter().map(|[name, value]| (name.to_string(), value.to_string())).collect()
 }
 
 fn node_of(item: &glib::Object) -> Option<Rc<Node>> {
@@ -379,13 +388,16 @@ impl Elements {
                 (expander.child().and_downcast::<gtk::Label>(), node_of(row.upcast_ref()))
             {
                 label.set_markup(&node.markup());
+                node.label.set(Some(&label));
             }
         });
         factory.connect_unbind(|_, item| {
-            if let Some(expander) =
-                item.downcast_ref::<gtk::ListItem>().and_then(|i| i.child()).and_downcast::<gtk::TreeExpander>()
-            {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+            if let Some(expander) = item.child().and_downcast::<gtk::TreeExpander>() {
                 expander.set_list_row(None);
+            }
+            if let Some(node) = item.item().and_then(|r| node_of(&r)) {
+                node.label.set(None);
             }
         });
     }
@@ -445,17 +457,6 @@ impl Elements {
 
     /// Reads a protocol Node (and the children it carries) into the tree.
     fn parse(&self, v: &Value, parent: i64, store: Option<gio::ListStore>) -> Rc<Node> {
-        let mut attrs = Vec::new();
-        if let Some(list) = v.get("attributes").and_then(Value::as_array) {
-            for pair in list.chunks(2) {
-                if let [k, val] = pair {
-                    attrs.push((
-                        k.as_str().unwrap_or_default().to_string(),
-                        val.as_str().unwrap_or_default().to_string(),
-                    ));
-                }
-            }
-        }
         let node = Rc::new(Node {
             id: v.get("nodeId").and_then(Value::as_i64).unwrap_or(0),
             parent: Cell::new(parent),
@@ -463,11 +464,12 @@ impl Elements {
             name: str_of(v, "nodeName").to_string(),
             local: str_of(v, "localName").to_string(),
             value: RefCell::new(str_of(v, "nodeValue").to_string()),
-            attrs: RefCell::new(attrs),
+            attrs: RefCell::new(attributes(v)),
             child_count: Cell::new(v.get("childNodeCount").and_then(Value::as_i64).unwrap_or(0)),
             children: store.unwrap_or_else(gio::ListStore::new::<glib::BoxedAnyObject>),
             loaded: Cell::new(false),
             requested: Cell::new(false),
+            label: glib::WeakRef::new(),
             shadow: match str_of(v, "shadowRootType") {
                 "" => "#shadow-root".into(),
                 t => format!("#shadow-root ({t})"),
@@ -514,24 +516,48 @@ impl Elements {
         self.session.send("DOM.requestChildNodes", json!({ "nodeId": node.id, "depth": 1 }));
     }
 
-    /// Redraws a node's row (its parent's list says it changed).
-    fn refresh(&self, node: &Rc<Node>) {
+    /// Shows a node's row again. The row stays: open, and chosen.
+    fn redraw(&self, node: &Node) {
+        if let Some(label) = node.label.upgrade() {
+            label.set_markup(&node.markup());
+        }
+    }
+
+    /// Makes a node's row anew: whether a row can be opened is only asked
+    /// when it is made.
+    fn renew(&self, node: &Rc<Node>) {
         let parent = self.nodes.borrow().get(&node.parent.get()).cloned();
         let Some(parent) = parent else { return };
         let store = &parent.children;
         for i in 0..store.n_items() {
             if store.item(i).and_then(|o| node_of(&o)).is_some_and(|n| Rc::ptr_eq(&n, node)) {
+                let chosen = self.selected.get() == node.id;
                 store.items_changed(i, 1, 1);
+                // (the chosen row went with the old one)
+                if chosen && let Some(at) = self.position_where(|n| n.id == node.id) {
+                    self.selection.set_selected(at);
+                }
                 return;
             }
         }
     }
 
-    /// Redraws a node's row when it changed shape (redrawing an open row
-    /// would close it).
+    /// Shows what changed of a node (`before`: its shape until now).
     fn reshape(&self, node: &Rc<Node>, before: (bool, Option<String>)) {
-        if node.shape() != before {
-            self.refresh(node);
+        let (expandable, text) = node.shape();
+        if expandable != before.0 {
+            self.renew(node);
+        } else if text != before.1 {
+            self.redraw(node);
+        }
+    }
+
+    /// The attributes of a node changed: its row, and its styles when those
+    /// are shown.
+    fn attributes_changed(self: &Rc<Self>, node: &Node) {
+        self.redraw(node);
+        if node.id == self.selected.get() {
+            self.load_styles(node.id);
         }
     }
 
@@ -874,8 +900,9 @@ impl Elements {
             }
             "DOM.childNodeCountUpdated" => {
                 if let Some(n) = node("nodeId") {
+                    let shape = n.shape();
                     n.child_count.set(id_of("childNodeCount"));
-                    self.refresh(&n);
+                    self.reshape(&n, shape);
                 }
             }
             "DOM.attributeModified" => {
@@ -888,37 +915,38 @@ impl Elements {
                             None => attrs.push((name, value)),
                         }
                     }
-                    self.refresh(&n);
-                    if n.id == self.selected.get() {
-                        self.load_styles(n.id);
-                    }
+                    self.attributes_changed(&n);
                 }
             }
             "DOM.attributeRemoved" => {
                 if let Some(n) = node("nodeId") {
                     let name = str_of(p, "name");
                     n.attrs.borrow_mut().retain(|(k, _)| k != name);
-                    self.refresh(&n);
+                    self.attributes_changed(&n);
                 }
             }
             "DOM.characterDataModified" => {
                 if let Some(n) = node("nodeId") {
-                    *n.value.borrow_mut() = str_of(p, "characterData").to_string();
-                    self.refresh(&n);
-                    // text shown in its element's row
+                    // (short text is shown in its element's row)
                     let parent = self.nodes.borrow().get(&n.parent.get()).cloned();
-                    if let Some(parent) = parent.filter(|p| p.inline_text().is_some()) {
-                        self.refresh(&parent);
+                    let shape = parent.as_ref().map(|p| p.shape());
+                    *n.value.borrow_mut() = str_of(p, "characterData").to_string();
+                    self.redraw(&n);
+                    if let (Some(parent), Some(shape)) = (parent, shape) {
+                        self.reshape(&parent, shape);
                     }
                 }
             }
+            // a script set `element.style`: what it is now has to be asked
             "DOM.inlineStyleInvalidated" => {
-                let selected = self.selected.get();
-                if p.get("nodeIds")
-                    .and_then(Value::as_array)
-                    .is_some_and(|ids| ids.iter().any(|i| i.as_i64() == Some(selected)))
-                {
-                    self.load_styles(selected);
+                for id in p.get("nodeIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64) {
+                    let weak = Rc::downgrade(self);
+                    self.session.call("DOM.getAttributes", json!({ "nodeId": id }), move |r| {
+                        let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
+                        let Some(n) = e.nodes.borrow().get(&id).cloned() else { return };
+                        *n.attrs.borrow_mut() = attributes(&r);
+                        e.attributes_changed(&n);
+                    });
                 }
             }
             "CSS.styleSheetAdded" => {
@@ -970,6 +998,7 @@ mod tests {
             children: gio::ListStore::new::<glib::BoxedAnyObject>(),
             loaded: Cell::new(false),
             requested: Cell::new(false),
+            label: glib::WeakRef::new(),
             shadow: shadow.into(),
             shadow_free: Cell::new(true),
         };

@@ -304,10 +304,21 @@ pub(crate) fn close_extension_pages(extension: &str) {
     }
 }
 
+/// Whether a private window can show `url`: the pages of most extensions
+/// belong to the normal session.
+fn can_be_private(url: &str) -> bool {
+    url.strip_prefix("chrome-extension://").is_none_or(|rest| {
+        let id = rest.split('/').next().unwrap_or_default();
+        crate::extensions::loaded().iter().any(|e| e.id == id && e.manifest.split)
+    })
+}
+
 fn create_tab(m: Value) {
     let key = str_of(&m, "window");
     // (the one named may be closing: Chromium still has it)
-    let target = window(key).filter(|w| !w.is_closing()).or_else(current_window);
+    let target = window(key)
+        .filter(|w| !w.is_closing() && (!w.is_private() || can_be_private(str_of(&m, "url"))))
+        .or_else(current_window);
     let Some(target) = target else {
         // no browser window (all private or none): open one
         let url = str_of(&m, "url").to_owned();
