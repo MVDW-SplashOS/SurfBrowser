@@ -121,7 +121,9 @@ impl Blitter {
         let dpy = egl.get_current_display().ok_or("GTK is not using EGL")?;
         let extensions = egl
             .query_string(Some(dpy), egl::EXTENSIONS)
+            // coverage: off, only a broken driver fails here
             .map_err(|e| format!("eglQueryString: {e}"))?
+            // coverage: on
             .to_string_lossy()
             .into_owned();
         for needed in ["EGL_EXT_image_dma_buf_import", "EGL_MESA_image_dma_buf_export", "EGL_KHR_gl_texture_2D_image"] {
@@ -202,7 +204,9 @@ impl Blitter {
             );
             let status = gl.check_framebuffer_status(glow::READ_FRAMEBUFFER);
             let result = if status != glow::FRAMEBUFFER_COMPLETE {
+                // coverage: off, only a broken driver fails here
                 Err(format!("source framebuffer incomplete: {status:#x}"))
+                // coverage: on
             } else {
                 let (w, h) = (frame.width as i32, frame.height as i32);
                 gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
@@ -230,7 +234,9 @@ impl Blitter {
                         Ok(row.iter().all(|b| *b == 0))
                     }
                     glow::NO_ERROR => Ok(false),
+                    // coverage: off, only a broken driver fails here
                     e => Err(format!("GL error {e:#x}")),
+                    // coverage: on
                 }
             };
             gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
@@ -337,7 +343,9 @@ impl Blitter {
                     egl::ClientBuffer::from_ptr(tex.0.get() as usize as *mut c_void),
                     &[EGL_NONE],
                 )
+                // coverage: off, only a broken driver fails here
                 .map_err(|e| format!("eglCreateImage(GL texture): {e}"))?;
+            // coverage: on
 
             let (mut fourcc, mut n_planes, mut modifiers) = (0i32, 0i32, [0u64; 4]);
             if (self.export_query)(
@@ -348,7 +356,9 @@ impl Blitter {
                 modifiers.as_mut_ptr(),
             ) == 0
             {
+                // coverage: off, only a broken driver fails here
                 return Err("eglExportDMABUFImageQueryMESA failed".into());
+                // coverage: on
             }
             let n = n_planes.clamp(1, 4) as usize;
             let (mut fds, mut strides, mut offsets) = ([-1i32; 4], [0i32; 4], [0i32; 4]);
@@ -360,7 +370,9 @@ impl Blitter {
                 offsets.as_mut_ptr(),
             ) == 0
             {
+                // coverage: off, only a broken driver fails here
                 return Err("eglExportDMABUFImageMESA failed".into());
+                // coverage: on
             }
             // The exported fds are ours to close. Planes may repeat one fd:
             // dup repeats so each OwnedFd closes exactly once.
@@ -368,7 +380,9 @@ impl Blitter {
             for i in 0..n {
                 let fd = fds[i];
                 if fd < 0 {
+                    // coverage: off, only a broken driver fails here
                     return Err(format!("exported plane {i} has no fd"));
+                    // coverage: on
                 }
                 let fd = if fds[..i].contains(&fd) { libc::dup(fd) } else { fd };
                 owned.push(OwnedFd::from_raw_fd(fd));
@@ -409,8 +423,10 @@ impl Blitter {
         let busy = t.busy.clone();
         // SAFETY: the fds stay open until `busy` is cleared by the release func.
         unsafe { builder.build_with_release_func(move || busy.store(false, Ordering::Release)) }.map_err(|e| {
+            // coverage: off, only a broken driver fails here
             t.busy.store(false, Ordering::Release);
             format!("GdkDmabufTexture: {e}")
+            // coverage: on
         })
     }
 

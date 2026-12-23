@@ -121,7 +121,7 @@ class AppIconTest(SurfTest):
 
 class AboutTest(SurfTest):
     env = {"SURF_TEST_MESSAGES": "1"}
-    pages = {"/": "<title>One</title>"}
+    pages = {"/": "<title>One</title>", "/two": "<title>Two</title>"}
 
     def test_it_says_which(self):
         surf = self.surf
@@ -145,3 +145,22 @@ class AboutTest(SurfTest):
         self.assertIsNone(surf.process.poll())
         with open(os.path.join(surf.data, "bookmarks.json")) as f:
             self.assertIn("theirs.example", f.read())
+
+    def test_tabs_and_groups(self):
+        """What extensions ask of tabs that Surf does not do."""
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.keys("Ctrl+t")
+        surf.go(self.web.url("/two"))
+        both = list(range(1, 9))  # (whichever theirs are)
+        for message in (
+            {"type": "group_tabs", "window": "w1", "browsers": both, "group": 999},
+            {"type": "update_group", "window": "w1", "group": 999, "title": "x"},
+            {"type": "group_tabs", "window": "w1", "browsers": both},
+            {"type": "move_tabs", "browsers": both, "index": 0},
+            {"type": "ungroup_tabs", "browsers": both},
+        ):
+            surf.app_do("test-message", GLib.Variant("s", json.dumps({"request": 99, **message})))
+            time.sleep(0.6)
+        self.assertEqual(sorted(surf.tabs()), ["One", "Two"])
+        self.assertIsNone(surf.process.poll())

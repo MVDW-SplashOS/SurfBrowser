@@ -42,16 +42,22 @@ pub(crate) fn make_udmabuf(drawn: bool) -> Result<(OwnedFd, u32), String> {
     unsafe {
         let memfd = libc::memfd_create(c"surf-selftest".as_ptr(), libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC);
         if memfd < 0 {
+            // coverage: off, the system refuses what it always allows
             return Err(format!("memfd_create: {}", std::io::Error::last_os_error()));
+            // coverage: on
         }
         let memfd = OwnedFd::from_raw_fd(memfd);
         if libc::ftruncate(memfd.as_raw_fd(), size as i64) != 0 {
+            // coverage: off, the system refuses what it always allows
             return Err("ftruncate failed".into());
+            // coverage: on
         }
         let map =
             libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_WRITE, libc::MAP_SHARED, memfd.as_raw_fd(), 0);
         if map == libc::MAP_FAILED {
+            // coverage: off, the system refuses what it always allows
             return Err("mmap failed".into());
+            // coverage: on
         }
         let bytes = std::slice::from_raw_parts_mut(map as *mut u8, size as usize);
         for y in 0..if drawn { H } else { 0 } {
@@ -62,18 +68,24 @@ pub(crate) fn make_udmabuf(drawn: bool) -> Result<(OwnedFd, u32), String> {
         }
         libc::munmap(map, size as usize);
         if libc::fcntl(memfd.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK) != 0 {
+            // coverage: off, the system refuses what it always allows
             return Err("F_SEAL_SHRINK failed".into());
+            // coverage: on
         }
 
         let dev = libc::open(c"/dev/udmabuf".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
         if dev < 0 {
+            // coverage: off, only a computer without udmabuf
             return Err(format!("/dev/udmabuf: {}", std::io::Error::last_os_error()));
+            // coverage: on
         }
         let dev = OwnedFd::from_raw_fd(dev);
         let create = UdmabufCreate { memfd: memfd.as_raw_fd() as u32, flags: UDMABUF_FLAGS_CLOEXEC, offset: 0, size };
         let buf = libc::ioctl(dev.as_raw_fd(), UDMABUF_CREATE, &create);
         if buf < 0 {
+            // coverage: off, the system refuses what it always allows
             return Err(format!("UDMABUF_CREATE: {}", std::io::Error::last_os_error()));
+            // coverage: on
         }
         Ok((OwnedFd::from_raw_fd(buf), stride))
     }
@@ -84,8 +96,10 @@ fn check(name: &str, mismatches: usize) -> bool {
         println!("PASS {name}");
         true
     } else {
+        // coverage: off, only a broken driver draws other pixels
         println!("FAIL {name}: {mismatches} pixels differ");
         false
+        // coverage: on
     }
 }
 
@@ -109,8 +123,10 @@ pub fn run() -> ExitCode {
     let (buf, stride) = match make_udmabuf(true) {
         Ok(b) => b,
         Err(e) => {
+            // coverage: off, only a computer without udmabuf
             println!("FAIL udmabuf: {e}");
             return ExitCode::FAILURE;
+            // coverage: on
         }
     };
     let planes = [InPlane { fd: buf.as_raw_fd(), stride, offset: 0 }];
@@ -160,8 +176,10 @@ pub fn run() -> ExitCode {
                 ok &= check("pool limit", if round == MAX_TARGETS { 0 } else { 1 });
             }
             Err(e) => {
+                // coverage: off, only a broken driver fails to copy
                 println!("FAIL copy round {round}: {e}");
                 return ExitCode::FAILURE;
+                // coverage: on
             }
         }
         if round == MAX_TARGETS {

@@ -117,6 +117,54 @@ class VideoTest(SurfTest):
             until("it to close", lambda: len(surf.windows()) == count)
 
 
+class PipFromSurfTest(SurfTest):
+    """Picture-in-Picture without the page's own button."""
+
+    pages = {
+        "/": VIDEO,
+        "/frame": "<title>Framed</title><iframe src='/' width=600 height=300></iframe>",
+        "/other": "<title>Other</title><script>document.write(`<iframe src='http://127.0.0.1:${location.port}/' width=600 height=300>`)</script>",
+    }
+
+    def go_in_and_out(self, path):
+        self.surf.go(self.web.url(path))
+        self.in_and_out()
+
+    def in_and_out(self):
+        surf = self.surf
+        count = len(surf.windows())
+        time.sleep(2)
+        surf.keys("Alt+p")
+        until("its window", lambda: len(surf.windows()) > count)
+        time.sleep(1)
+        surf.keys("Alt+p")
+        until("it to close", lambda: len(surf.windows()) == count)
+
+    def test_a_page(self):
+        self.go_in_and_out("/")
+
+    def test_a_frame(self):
+        for path in ("/frame", "/other"):  # (the second is another site's)
+            with self.subTest(path):
+                self.go_in_and_out(path)
+        # back to the first, which was kept
+        self.surf.keys("Alt+Left")
+        until("the first", lambda: self.surf.tabs() == ["Framed"])
+        self.in_and_out()
+
+    def test_a_tab_that_closes(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.keys("Ctrl+t")
+        surf.go(self.web.url("/"))
+        count = len(surf.windows())
+        time.sleep(2)
+        surf.do("win.picture-in-picture")
+        until("its window", lambda: len(surf.windows()) > count)
+        surf.do("win.close-tab")
+        until("both to go", lambda: len(surf.windows()) == count and len(surf.tabs()) == 1)
+
+
 class ReaderTest(SurfTest):
     pages = PAGES
 

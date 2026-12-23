@@ -1257,8 +1257,7 @@ impl WebView {
         let host = self.host();
         let run = |frame: &cef::Frame| {
             // Opening the window needs a user gesture (Alt+P, a toolbar
-            // button are not page input): DevTools can give one, in the
-            // main frame
+            // button are not page input): DevTools can give one
             if let (true, Some(host), Some(mut params)) = (frame.is_main() == 1, &host, cef::dictionary_value_create())
             {
                 params.set_string(Some(&"expression".into()), Some(&js));
@@ -1267,7 +1266,7 @@ impl WebView {
                     return;
                 }
             }
-            frame.execute_java_script(Some(&js), Some(&"".into()), 0)
+            self.run_as_clicked(frame.clone(), script.clone())
         };
         if imp.is_picture_in_picture.get() {
             if let Some(frame) = imp.pip_frame.borrow().as_ref().filter(|f| f.is_valid() == 1) {
@@ -1488,8 +1487,7 @@ impl WebView {
             "back" => self.emit_by_name::<()>("show-requested", &[]),
             _ => {}
         }
-        let has = imp.video_frames.borrow().values().any(|f| f.is_valid() == 1);
-        self.set_bool(&imp.has_video, "has-video", has);
+        self.video_frames_changed();
     }
 
     fn set_bool(&self, cell: &Cell<bool>, property: &str, value: bool) {
@@ -1772,8 +1770,8 @@ impl WebView {
         self.notify_favicon();
     }
 
-    /// Another page loads: frames that are gone play nothing (a page left
-    /// while it played may not have got to say so).
+    /// Another page loads: frames that are gone have no video and play
+    /// nothing (a page left while it played may not have got to say so).
     pub(crate) fn forget_gone_frames(&self, browser: &cef::Browser) {
         let mut ids = cef::CefStringList::new();
         browser.frame_identifiers(Some(&mut ids));
@@ -1783,6 +1781,15 @@ impl WebView {
         for frame in gone {
             self.set_frame_audible(&frame, false);
         }
+        // (one kept to go back to tells again when it is shown)
+        self.imp().video_frames.borrow_mut().retain(|id, _| ids.contains(id));
+        self.video_frames_changed();
+    }
+
+    fn video_frames_changed(&self) {
+        let imp = self.imp();
+        let has = imp.video_frames.borrow().values().any(|f| f.is_valid() == 1);
+        self.set_bool(&imp.has_video, "has-video", has);
     }
 
     pub(crate) fn set_frame_audible(&self, frame: &str, audible: bool) {

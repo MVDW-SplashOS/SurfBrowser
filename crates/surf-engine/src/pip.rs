@@ -35,6 +35,8 @@ const PIP_JS: &str = r#"(function (report) {
   document.addEventListener('loadedmetadata', e => {
     if (!sawVideo && e.target instanceof HTMLVideoElement) { sawVideo = true; report('video'); }
   }, true);
+  // (a page that was left can be kept, to go back to)
+  addEventListener('pageshow', () => { if (sawVideo) report('video'); });
   const marked = () => document.querySelector('video[' + MARK + ']');
   const NS = 'http://www.w3.org/2000/svg';
   const PATHS = {

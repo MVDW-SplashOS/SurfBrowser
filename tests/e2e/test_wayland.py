@@ -75,12 +75,13 @@ class SelfTest(Wayland):
     def test_it_passes(self):
         if not os.access("/dev/udmabuf", os.W_OK):
             self.skipTest("needs /dev/udmabuf")
-        env = self.surf.environment()
-        said = subprocess.run([binary(), "--selftest-dmabuf"], env=env, capture_output=True, text=True, timeout=60)
-        if "missing EGL_EXT_image_dma_buf_import" in said.stdout:
-            self.skipTest("the graphics driver has no dmabufs")
-        self.assertEqual(said.returncode, 0, said.stdout + said.stderr)
-        self.assertEqual(said.stdout.count("PASS"), 4, said.stdout)
+        for sync in ("finish", "flush"):
+            env = {**self.surf.environment(), "SURF_SYNC": sync}
+            said = subprocess.run([binary(), "--selftest-dmabuf"], env=env, capture_output=True, text=True, timeout=60)
+            if "missing EGL_EXT_image_dma_buf_import" in said.stdout:
+                self.skipTest("the graphics driver has no dmabufs")
+            self.assertEqual(said.returncode, 0, said.stdout + said.stderr)
+            self.assertEqual(said.stdout.count("PASS"), 4, said.stdout)
 
     def test_without_a_display(self):
         env = {**self.surf.environment(), "WAYLAND_DISPLAY": "none", "DISPLAY": ""}

@@ -70,13 +70,29 @@ impl DevTools {
 
     /// Calls `method`; `reply` gets its result, or the error's message.
     pub fn call(&self, method: &str, params: Value, reply: impl FnOnce(Result<Value, String>) + 'static) {
+        self.call_in(None, method, params, reply);
+    }
+
+    /// [`DevTools::call`] in the session of a frame of another site (see
+    /// `Target.attachedToTarget`).
+    fn call_in(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        reply: impl FnOnce(Result<Value, String>) + 'static,
+    ) {
         let id = NEXT_ID.with(|n| {
             let id = n.get();
             n.set(if id >= i32::MAX - 1 { 0x10_0000 } else { id + 1 });
             id
         });
         self.0.pending.borrow_mut().insert(id, Box::new(reply));
-        let message = json!({ "id": id, "method": method, "params": params }).to_string();
+        let mut message = json!({ "id": id, "method": method, "params": params });
+        if let Some(session) = session {
+            message["sessionId"] = session.into();
+        }
+        let message = message.to_string();
         if self.0.host.as_ref().map_or(0, |h| h.send_dev_tools_message(Some(message.as_bytes()))) == 0
             && let Some(reply) = self.0.pending.borrow_mut().remove(&id)
         {
@@ -102,6 +118,10 @@ impl DevTools {
         id
     }
 
+    fn downgrade(&self) -> WeakInner {
+        Rc::downgrade(&self.0).into()
+    }
+
     pub fn disconnect(&self, id: ListenerId) {
         self.0.listeners.borrow_mut().retain(|(i, _)| *i != id);
     }
@@ -120,6 +140,12 @@ impl Drop for Inner {
 /// A weak handle the observer can hold (CEF wrappers need `Clone`).
 #[derive(Clone)]
 struct WeakInner(Weak<Inner>);
+
+impl WeakInner {
+    fn upgrade(&self) -> Option<DevTools> {
+        self.0.upgrade().map(DevTools)
+    }
+}
 
 impl From<Weak<Inner>> for WeakInner {
     fn from(w: Weak<Inner>) -> Self {
@@ -173,7 +199,63 @@ wrap_dev_tools_message_observer! {
     }
 }
 
+/// The frames at `url` in the answer of `Page.getFrameTree` (those of other
+/// sites are not in it).
+fn frames_at(tree: &Value, url: &str, found: &mut Vec<String>) {
+    let frame = &tree["frame"];
+    if frame["url"] == url
+        && let Some(id) = frame["id"].as_str()
+    {
+        found.push(id.into());
+    }
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        frames_at(child, url, found);
+    }
+}
+
 impl WebView {
+    /// Runs `script` in `frame` as if the user had just clicked there, which
+    /// some things a page does need. (A click in the main frame counts for
+    /// the frames of its own site only.)
+    pub(crate) fn run_as_clicked(&self, frame: cef::Frame, script: String) {
+        let url = CefString::from(&frame.url()).to_string();
+        let run = move || frame.execute_java_script(Some(&script.as_str().into()), Some(&"".into()), 0);
+        let Some(session) = self.devtools() else { return run() };
+        // a script that does nothing, with the user's click: in the frames of
+        // the page's own process, and in the sessions of the others
+        let click = json!({"expression": "0", "userGesture": true});
+        let (weak, u, c) = (session.downgrade(), url.clone(), click.clone());
+        session.connect_event(move |method, params| {
+            if method == "Target.attachedToTarget"
+                && params["targetInfo"]["url"] == u.as_str()
+                && let (Some(session), Some(id)) = (weak.upgrade(), params["sessionId"].as_str())
+            {
+                session.call_in(Some(id), "Runtime.evaluate", c.clone(), |_| {});
+            }
+        });
+        let s = session.clone();
+        session.call("Page.getFrameTree", json!({}), move |r| {
+            let mut frames = Vec::new();
+            frames_at(&r.unwrap_or_default()["frameTree"], &url, &mut frames);
+            for id in frames {
+                let (s2, mut click) = (s.clone(), click.clone());
+                s.call("Page.createIsolatedWorld", json!({"frameId": id, "worldName": "surf"}), move |r| {
+                    click["contextId"] = r.unwrap_or_default()["executionContextId"].clone();
+                    s2.send("Runtime.evaluate", click);
+                });
+            }
+        });
+        // the page's sessions share an agent, which tells once: off first
+        let attach = |on: bool| json!({"autoAttach": on, "waitForDebuggerOnStart": false, "flatten": true});
+        session.send("Target.setAutoAttach", attach(false));
+        session.send("Target.setAutoAttach", attach(true));
+        // (they are answered well before; the session is there until then)
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            run();
+            session.send("Target.setAutoAttach", attach(false));
+        });
+    }
+
     /// A DevTools protocol session with the page, once its browser exists.
     pub fn devtools(&self) -> Option<DevTools> {
         DevTools::new(self.host()?)
@@ -231,5 +313,24 @@ pub(crate) fn shutdown() {
     while WINDOWS.with_borrow(|w| !w.is_empty()) && start.elapsed() < std::time::Duration::from_secs(5) {
         context.iteration(false);
         std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames() {
+        let url = "https://a.example/video";
+        let tree = json!({"frame": {"id": "1", "url": "https://a.example/"}, "childFrames": [
+            {"frame": {"id": "2", "url": url}, "childFrames": [{"frame": {"id": "3", "url": url}}]},
+            {"frame": {"id": "4", "url": "https://a.example/other"}},
+        ]});
+        let mut found = Vec::new();
+        frames_at(&tree, url, &mut found);
+        assert_eq!(found, ["2", "3"]);
+        frames_at(&Value::Null, url, &mut found);
+        assert_eq!(found.len(), 2);
     }
 }
