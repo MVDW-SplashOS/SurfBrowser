@@ -15,6 +15,7 @@
 //! SURF_SAFE_BROWSING_DIR,
 //! RUST_LOG; engine knobs are listed in surf-engine.
 
+mod crash;
 mod migrate;
 mod sign_in;
 
@@ -55,7 +56,7 @@ fn name_audio_stream() {
 }
 
 fn main() -> ExitCode {
-    let code = run();
+    let code = crash::guarded(run);
     finish_log();
     code
 }
@@ -65,6 +66,12 @@ fn run() -> ExitCode {
     if let Some(code) = surf_engine::run_subprocess() {
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
+    // (before the log: that of the Surf that crashed stays)
+    if let Some(file) = std::env::args().find_map(|a| a.strip_prefix("--crash-report=").map(String::from)) {
+        name_app();
+        return crash::ask(&file);
+    }
+    crash::watch();
     // which profile: before anything opens its files
     surf_ui::profiles::init(&std::env::args().collect::<Vec<_>>());
     name_audio_stream();
@@ -155,6 +162,7 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    crash::catch_signals();
 
     // downloads go through SplashOS Downloads
     surf_ui::downloads::install();

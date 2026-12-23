@@ -21,6 +21,10 @@
 # appimagetool: APPIMAGETOOL=, or the one on PATH, or downloaded once into
 # ~/.cache/surf-appimage.
 #
+# splash-report (it offers to send a report when Surf crashes):
+# SPLASH_REPORT_BIN=, or built once from SplashReport's repository into
+# ~/.cache/surf-appimage.
+#
 # Bundled: the libraries the browser and CEF need, except the ones every
 # system has (excludelist, plus gdk-pixbuf, whose loaders are the system's,
 # and systemd's); GTK's settings schemas; the Adwaita icons. The binary's
@@ -91,6 +95,19 @@ if [ -z "$tool" ]; then
         fi
     fi
 fi
+report=${SPLASH_REPORT_BIN:-}
+if [ -z "$report" ]; then
+    rev=55db702273e63c469bb2edab9488aad7609980e4
+    root=${XDG_CACHE_HOME:-$HOME/.cache}/surf-appimage/splash-report-$rev
+    report=$root/bin/splash-report
+    if [ ! -x "$report" ]; then
+        echo "building splash-report $rev"
+        mkdir -p "$root"
+        # (not from here: this checkout's cargo settings are for Surf)
+        (cd "$root" && cargo install --quiet --locked --root "$root" \
+            --git https://github.com/MVDW-SplashOS/SplashReport --rev "$rev" splash-report)
+    fi
+fi
 # appimagetool is an AppImage too: without FUSE it unpacks itself
 command -v fusermount > /dev/null || command -v fusermount3 > /dev/null || export APPIMAGE_EXTRACT_AND_RUN=1
 echo "binary $bin"
@@ -106,6 +123,7 @@ mkdir -p "$lib" "$share/applications" "$share/icons/hicolor/scalable/apps" "$sha
     "$share/glib-2.0/schemas"
 
 install -m755 "$bin" "$lib/surf-browser"
+install -m755 "$report" "$lib/splash-report"
 # CEF's runtime files; not chrome-sandbox: an AppImage cannot keep it setuid
 # (AppRun turns to user namespaces, or no sandbox where there are none)
 for f in "$cef"/*; do
@@ -171,7 +189,9 @@ fi
 # PNG (file managers and thumbnailers do not read SVG there)
 cp "$repo/data/com.splashos.Surf.desktop" "$repo/data/com.splashos.Surf.png" "$app/"
 ln -s com.splashos.Surf.png "$app/.DirIcon"
-install -m755 "$here/AppRun" "$app/AppRun"
+version=$(sed -n 's/^version *= *"\(.*\)".*$/\1/p' "$repo/Cargo.toml" | head -n1)
+sed "s/@VERSION@/$version/" "$here/AppRun" > "$app/AppRun"
+chmod 755 "$app/AppRun"
 
 # built next to OUTPUT and renamed over it: an AppImage that is running
 # from OUTPUT cannot be overwritten ("Text file busy"), but replaced

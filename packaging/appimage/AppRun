@@ -8,4 +8,6 @@ if [ -z "${SURF_NO_SANDBOX:-}" ] && ! unshare -Ur true 2>/dev/null; then
     echo "Surf: this system allows no user namespaces, so pages run without Chromium's sandbox" >&2
     export SURF_NO_SANDBOX=1
 fi
-exec "$APPDIR/usr/lib/surf-browser/surf-browser" "$@"
+surf=$APPDIR/usr/lib/surf-browser/surf-browser
+# when it crashes, the user is asked whether to send a report (SplashReport)
+exec "$APPDIR/usr/lib/surf-browser/splash-report" app --name Surf --version "@VERSION@" --ask "$surf" -- "$surf" "$@"

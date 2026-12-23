@@ -224,6 +224,20 @@ Chromium finds and drives them. "Cast…" under More Tools does it for any page,
 and "Show" chooses what: what the page offers, the tab, or the whole screen
 (the desktop asks which). Tor windows never cast.
 
+### Crash reports of the AppImage
+
+On SplashOS the system reports crashes (when that is on in Settings). From
+the AppImage, [SplashReport](https://github.com/MVDW-SplashOS/SplashReport)'s
+`splash-report app` starts Surf. When Surf crashes it leaves a stack trace
+(`crates/surf-browser/src/crash.rs`), and a window shows the whole report and
+asks. Only "Send Report" sends it, to diagnostics.splashos.com; account names,
+the computer's name, web addresses and network addresses are taken out before
+that. A page that crashes only shows its error page. `SPLASH_REPORT=off` in
+the environment switches it off.
+
+Chromium's part (`libcef.so`) has no unwind tables, so a trace through it stops
+at its first frame.
+
 ### Updates of the AppImage
 
 The AppImage looks every ten minutes for a newer one in this repository's release and
@@ -816,6 +830,7 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL or after GPU frames failed |
 | `SURF_NO_WELCOME` | no welcome and import dialog on the first start |
 | `SURF_TEST_TRANSLATOR` | debug builds: a script in place of the translator (`translate/worker.js`) |
+| `SURF_TEST_EVERY` | debug builds: seconds between the checks that come again (filter lists, updates) |
 | `SURF_TEST_STOCK_CEF` | debug builds: do without what Surf's own CEF adds |
 | `SURF_TEST_NO_FRAMES` | drop frames while GPU frames are tried (tests the fallback) |
 | `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |

@@ -505,7 +505,8 @@ class Surf:
             env.pop(k, None) if v is None else env.update({k: v})
         return env
 
-    def start(self, *args):
+    def start(self, *args, pages=True):
+        """Starts Surf and waits for its window (and its first page)."""
         for d in ("data", "config", "cache", "state", "Downloads"):
             os.makedirs(self.path(d), exist_ok=True)
         self.set(**{"start-page": "about:blank", "search-suggestions": False, **self.settings})
@@ -519,7 +520,8 @@ class Surf:
         until("Surf's window", lambda: self.process.poll() is not None or self.windows(), 60)
         if self.process.poll() is not None:
             raise AssertionError(f"Surf ended ({self.process.returncode}):\n{self.output()[-3000:]}")
-        until("Surf's first page", lambda: self.targets(), 30)
+        if pages:
+            until("Surf's first page", lambda: self.targets(), 30)
         return self
 
     def launch(self, *args, wait=20):
