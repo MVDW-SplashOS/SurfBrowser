@@ -321,4 +321,76 @@ mod tests {
         // fullscreen: fitted, in the middle
         assert_eq!(place((1600.0, 1000.0), (800.0, 400.0), 1.0, true), Some((0.0, 100.0, 1600.0, 800.0)));
     }
+
+    fn texture(w: i32, h: i32) -> gdk::Texture {
+        let bytes = glib::Bytes::from_owned(vec![200u8; (w * h * 4) as usize]);
+        gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, w as usize * 4).upcast()
+    }
+
+    /// Everything drawn, as (x, y, w, h).
+    fn drawn(frame: &PageFrame) -> Option<(f32, f32, f32, f32)> {
+        let snapshot = gtk::Snapshot::new();
+        frame.imp().snapshot(&snapshot);
+        let b = snapshot.to_node()?.bounds();
+        Some((b.x(), b.y(), b.width(), b.height()))
+    }
+
+    fn resize(frame: &PageFrame, w: i32, h: i32) {
+        let _ = (frame.measure(gtk::Orientation::Horizontal, -1), frame.measure(gtk::Orientation::Vertical, -1));
+        frame.allocate(w, h, -1, None);
+    }
+
+    #[gtk::test]
+    fn a_video_zooms_to_fullscreen_and_back() {
+        let sizes = std::rc::Rc::new(Cell::new(0));
+        let count = sizes.clone();
+        let frame = PageFrame::new(move || count.set(count.get() + 1));
+        assert_eq!(drawn(&frame), None);
+        resize(&frame, 400, 300);
+        assert_eq!(sizes.get(), 1);
+        assert!(!frame.set_texture(Some(&texture(400, 300)), 1.0));
+        assert_eq!(drawn(&frame), Some((0.0, 0.0, 400.0, 300.0)));
+        // the video is a part of the page: with it, the view can grow now
+        assert!(frame.start_switch((800, 600), true, Some((100.0, 50.0, 200.0, 100.0))));
+        assert!(frame.is_switching());
+        resize(&frame, 800, 600);
+        // (black all over, the video in the middle of it)
+        assert_eq!(drawn(&frame), Some((0.0, 0.0, 800.0, 600.0)));
+        // a frame of neither size is not shown; the page's own ends it
+        assert!(!frame.set_texture(Some(&texture(500, 300)), 1.0));
+        assert!(frame.is_switching());
+        assert!(frame.set_texture(Some(&texture(800, 600)), 1.0));
+        assert!(!frame.is_switching());
+        // back: the page of before, the video where it was
+        assert!(frame.start_switch((400, 300), false, None));
+        resize(&frame, 400, 300);
+        assert_eq!(drawn(&frame), Some((0.0, 0.0, 400.0, 300.0)));
+        assert!(frame.set_texture(Some(&texture(400, 300)), 1.0));
+        assert!(frame.imp().windowed.borrow().is_none());
+        // to another size than it came from there is no such picture
+        frame.start_switch((800, 600), true, Some((0.0, 0.0, 10.0, 10.0)));
+        assert!(!frame.start_switch((300, 300), false, None));
+        frame.end_switch();
+        // without a video it waits for the frame, and shows both at once
+        assert!(!frame.start_switch((800, 600), true, None));
+        assert!(frame.set_texture(Some(&texture(800, 600)), 1.0));
+        assert!(!frame.set_texture(Some(&texture(800, 600)), 1.0));
+        resize(&frame, 800, 600);
+        assert!(!frame.is_switching());
+        assert_eq!(frame.texture().unwrap().width(), 800);
+    }
+
+    #[gtk::test]
+    fn a_frame_of_another_size() {
+        let frame = PageFrame::new(|| ());
+        resize(&frame, 400, 300);
+        frame.set_texture(Some(&texture(200, 100)), 1.0);
+        // the page's colour fills the rest, or black around it
+        for fit in [true, true, false] {
+            frame.set_fit(fit);
+            assert_eq!(drawn(&frame), Some((0.0, 0.0, 400.0, 300.0)));
+        }
+        frame.set_texture(None, 1.0);
+        assert_eq!(drawn(&frame), None);
+    }
 }

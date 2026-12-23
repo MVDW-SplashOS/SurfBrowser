@@ -614,4 +614,81 @@ mod tests {
             Some("185.220.101.181".to_owned())
         );
     }
+
+    /// A control port that answers with `replies` in turn.
+    fn answering(name: &str, replies: &'static [&'static str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("surf-tor-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std::fs::write(dir.join("controlport"), format!("PORT={}\n", listener.local_addr().unwrap())).unwrap();
+        std::fs::write(dir.join("control_auth_cookie"), b"\x0a\xff").unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            for reply in replies {
+                let mut asked = String::new();
+                lines.read_line(&mut asked).unwrap();
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        dir
+    }
+
+    #[test]
+    fn the_control_port() {
+        let dir = answering(
+            "answers",
+            &[
+                "250 OK\r\n",
+                "250-version=1\r\n250 done\r\n",
+                "250+ns=\r\nr relay\r\n..dot\r\n.\r\n250 OK\r\n",
+                "250+first line\r\nsecond\r\n.\r\n250 OK\r\n",
+                "552 Unrecognized\r\n",
+                "25\r\n",
+            ],
+        );
+        let mut c = Control::open(&dir).unwrap();
+        assert_eq!(c.command("GETINFO version").unwrap(), ["version=1", "done"]);
+        assert_eq!(c.command("GETINFO ns").unwrap(), ["r relay", ".dot"]);
+        assert_eq!(c.command("GETINFO x").unwrap(), ["first line", "second"]);
+        assert_eq!(c.command("GETINFO nothing").unwrap_err().to_string(), "GETINFO: 552 Unrecognized");
+        assert_eq!(c.command("GETINFO x").unwrap_err().to_string(), "bad reply: 25");
+        assert!(c.command("GETINFO x").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+        // refused, and with nothing there
+        let dir = answering("refuses", &["515 Bad authentication\r\n"]);
+        assert!(report(Some(Control::open(&dir)), "a test").is_none());
+        std::fs::write(dir.join("controlport"), "nonsense").unwrap();
+        assert!(Control::open(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(Control::open(&dir).is_err());
+        assert_eq!(report::<()>(None, "a thread that died"), None);
+        assert_eq!(report(Some(Ok(1)), "a test"), Some(1));
+    }
+
+    #[test]
+    fn onion_circuits() {
+        let line = "9 BUILT $AA~a,$BB PURPOSE=HS_CLIENT_REND REND_QUERY=abc OTHER=1 CONFLUX_RTT=x SOCKS_USERNAME=\"abc.onion\"";
+        let found = parse_circuits(&[line.to_string(), "short".into()]);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].onion && found[0].rtt == u64::MAX);
+        assert_eq!(found[0].path[1], ("BB".to_string(), String::new()));
+        assert_eq!(pick_circuit(&[line.to_string()], "abc.onion").unwrap().id, "9");
+        assert_eq!(router_address("r short"), None);
+    }
+
+    #[test]
+    fn countries_next_to_the_program() {
+        let dir = std::env::temp_dir().join(format!("surf-tor-geoip-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("share/tor")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/tor"), "").unwrap();
+        assert!(geoip_args(&dir.join("bin/tor")).is_empty());
+        std::fs::write(dir.join("share/tor/geoip"), "").unwrap();
+        std::fs::write(dir.join("share/tor/geoip6"), "").unwrap();
+        let args = geoip_args(&dir.join("bin/tor"));
+        assert_eq!((args.len(), args[0].to_str()), (4, Some("--GeoIPFile")));
+        assert!(geoip_args(Path::new("/")).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

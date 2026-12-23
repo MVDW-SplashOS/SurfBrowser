@@ -151,6 +151,26 @@ class StockPagesTest(SurfTest):
         until("its tab", lambda: "New" in surf.tabs())
         self.assertTrue(surf.window.name.startswith("First"))  # (behind this one)
 
+    def test_what_it_cannot(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/?without"))
+        surf.do("win.cast")
+        surf.find("Cannot Cast from Here")
+        surf.keys("Esc")
+        surf.gone("Cannot Cast from Here")
+        page.js("document.cookie = 'kept=1; max-age=999'")
+        surf.do("win.clear-data")
+        dialog = surf.dialog("Clear Browsing Data")
+        time.sleep(0.5)
+        self.assertFalse(dialog.all("Cookies and Site Data", "check box"))
+        surf.click("Cancel", "button")
+        surf.gone("Clear Browsing Data", "dialog")
+        surf.do("win.clear-data")
+        time.sleep(0.5)
+        surf.click("Clear", "button")
+        surf.gone("Clear Browsing Data", "dialog")
+        self.assertIn("kept", page.js("document.cookie"))
+
     def test_cut_copy_and_paste(self):
         surf = self.surf
         page = surf.go(self.web.url("/?clipboard"))

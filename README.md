@@ -453,7 +453,7 @@ spikes/             frozen experiments with results (render, patch-stack,
 
 ```sh
 cargo build                 # first build fetches CEF into .cef/ (~1.8 GB)
-cargo test --workspace
+tests/headless.py cargo test --workspace   # (the unit tests need a display; this one is not yours)
 tests/e2e/run.py                # the browser itself (see "End-to-end tests")
 tests/coverage.sh               # line coverage of both
 ./target/debug/surf-browser [URL or search ...]

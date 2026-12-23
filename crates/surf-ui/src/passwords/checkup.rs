@@ -324,4 +324,25 @@ mod tests {
         let h = |s: &str| Some(s.to_string());
         assert_eq!(reuse(&[h("a"), h("b"), h("a"), None, h("a")]), [2, 0, 2, 0, 2]);
     }
+
+    #[gtk::test]
+    fn what_it_found() {
+        use crate::test_widgets::*;
+        adw::init().unwrap();
+        let entry = |site: &str| Entry::in_file(&format!("https://{site}/"), "ann");
+        let entries = [entry("a.example"), entry("b.example"), entry("c.example")];
+        let found = |leaked, reused, weak| Finding { leaked, reused, weak };
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let a = asked.clone();
+        let open: Rc<dyn Fn(&str)> = Rc::new(move |url| a.borrow_mut().push(url.to_string()));
+        let page = fill(&entries, &[found(1234, 1, false), found(0, 2, true), found(0, 0, false)], &open);
+        for text in ["seen 1,234 times", "on 1 other site", "on 2 other sites", "short or simple", "need a change"] {
+            assert!(has(&page, text), "{text}: {:?}", texts(&page));
+        }
+        assert!(has(&page, "3 checked: 1 leaked, 2 reused, 1 weak"));
+        button(&page, "Change Password").emit_clicked();
+        assert_eq!(*asked.borrow(), ["https://a.example/"]);
+        let page = fill(&entries, &[found(0, 0, false), found(0, 0, false), found(0, 0, false)], &open);
+        assert!(has(&page, "Your passwords look safe"));
+    }
 }

@@ -481,6 +481,10 @@ pub fn gtk_render_node(display: &gdk::Display) -> Option<String> {
     if nodes.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("renderD")).count() < 2 {
         return None;
     }
+    draws_on(display)
+}
+
+pub(crate) fn draws_on(display: &gdk::Display) -> Option<String> {
     let ctx = display.create_gl_context().ok()?;
     ctx.set_allowed_apis(gdk::GLAPI::GLES);
     ctx.realize().ok()?;

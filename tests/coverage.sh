@@ -42,10 +42,10 @@ for l in sys.stdin:
     m = json.loads(l)
     if m.get("executable") and m["profile"]["test"]: print(m["executable"])')
     printf '%s\n' "$tests" > "$profiles/tests"
-    # (off the desktop: no display, a session bus of their own)
+    # (off the desktop: a display and a session bus of their own)
     for t in $tests; do
-        env -u WAYLAND_DISPLAY -u DISPLAY LD_LIBRARY_PATH="$target/debug" LLVM_PROFILE_FILE="$profiles/unit/%p-%m.profraw" \
-            PULSE_SERVER=unix:/nonexistent dbus-run-session -- "$t" -q || failed=1
+        LD_LIBRARY_PATH="$target/debug" LLVM_PROFILE_FILE="$profiles/unit/%p-%m.profraw" \
+            tests/headless.py "$t" -q || failed=1
     done
 fi
 if [ -n "$e2e" ]; then

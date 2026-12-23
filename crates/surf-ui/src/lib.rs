@@ -42,6 +42,8 @@ mod site_info;
 pub mod swipe;
 mod tab_groups;
 mod tab_search;
+#[cfg(test)]
+mod test_widgets;
 mod tor_page;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]

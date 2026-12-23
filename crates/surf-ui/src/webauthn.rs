@@ -527,4 +527,131 @@ mod tests {
         assert!(waits(&step.step) && !is_error(&step.step));
         assert!(!shows_dialog("PasskeyAutofill"));
     }
+
+    fn step(name: &str) -> WebAuthnStep {
+        WebAuthnStep {
+            step: name.into(),
+            create: false,
+            site: "example.com".into(),
+            private: false,
+            choices: vec![],
+            priority: None,
+            accounts: vec![],
+            pin: None,
+            qr: None,
+            can_retry: true,
+        }
+    }
+
+    fn prompt() -> Rc<Prompt> {
+        adw::init().unwrap();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let view = glib::WeakRef::new();
+        Rc::new(Prompt { view, dialog: adw::Dialog::new(), content, last: RefCell::default() })
+    }
+
+    fn choice(kind: &str, description: &str) -> WebAuthnChoice {
+        WebAuthnChoice { name: format!("on {kind}"), description: description.into(), kind: kind.into() }
+    }
+
+    #[gtk::test]
+    fn choices_and_accounts() {
+        use crate::test_widgets::*;
+        let p = prompt();
+        let kinds = ["usb", "phone", "password", "this-device", "other"];
+        let choices: Vec<_> = kinds.iter().map(|k| choice(k, if *k == "usb" { "a key" } else { "" })).collect();
+        p.show(WebAuthnStep { choices: choices.clone(), ..step("MechanismSelection") });
+        let rows = all::<adw::ActionRow>(&p.content);
+        assert_eq!(rows.iter().map(|r| r.title().to_string()).collect::<Vec<_>>(), kinds.map(|k| format!("on {k}")));
+        assert_eq!(rows[0].subtitle().as_deref(), Some("a key"));
+        rows[0].emit_by_name::<()>("activated", &[]);
+        // the same again changes nothing
+        p.show(WebAuthnStep { choices: choices.clone(), ..step("MechanismSelection") });
+        assert_eq!(all::<adw::ActionRow>(&p.content)[0], rows[0]);
+        p.show(WebAuthnStep { choices: choices.clone(), priority: Some(1), ..step("SelectPriorityMechanism") });
+        assert!(has(&p.content, "on phone"));
+        button(&p.content, "Continue").emit_clicked();
+        // a code to scan, or anything that is not the phone
+        p.show(WebAuthnStep { choices, qr: Some("FIDO:/1".into()), ..step("CableV2QRCode") });
+        assert_eq!(all::<gtk::Picture>(&p.content).len(), 1);
+        assert_eq!(all::<adw::ActionRow>(&p.content).len(), 4);
+        p.show(step("CableV2QRCode"));
+        assert!(all::<gtk::Picture>(&p.content).is_empty() && all::<adw::ActionRow>(&p.content).is_empty());
+
+        let account = |name: &str, display_name: &str, provider: Option<&str>| surf_engine::WebAuthnAccount {
+            name: name.into(),
+            display_name: display_name.into(),
+            provider: provider.map(str::to_string),
+        };
+        let accounts = vec![
+            account("ann@a", "Ann", Some("Keys")),
+            account("ann@a", "Ann", None),
+            account("", "Ann <3", None),
+            account("bo", "", Some("Keys")),
+            account("cy", "cy", None),
+        ];
+        p.show(WebAuthnStep { accounts, ..step("SelectAccount") });
+        let rows = all::<adw::ActionRow>(&p.content);
+        let shown: Vec<_> = rows.iter().map(|r| (r.title(), r.subtitle().unwrap_or_default())).collect();
+        let shown: Vec<_> = shown.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(shown, [("Ann", "ann@a · Keys"), ("Ann", "ann@a"), ("Ann &lt;3", ""), ("bo", "Keys"), ("cy", "")]);
+        rows[1].emit_by_name::<()>("activated", &[]);
+    }
+
+    #[gtk::test]
+    fn a_pin() {
+        use crate::test_widgets::*;
+        let p = prompt();
+        let pin = |error: Option<&str>, attempts| {
+            Some(surf_engine::WebAuthnPin { min: 4, attempts, error: error.map(str::to_string) })
+        };
+        for (error, attempts, says) in [
+            (Some("wrong"), Some(2), "Wrong PIN. 2 tries left before the key locks."),
+            (Some("short"), Some(8), "The PIN needs at least 4 characters."),
+            (Some("same"), None, "The new PIN must differ"),
+            (Some("invalid"), None, "characters a security key does not take"),
+            (Some("locked"), None, "Fingerprints are locked"),
+            (None, Some(3), "3 tries left"),
+        ] {
+            p.show(WebAuthnStep { pin: pin(error, attempts), ..step("ClientPinEntry") });
+            assert!(has(&p.content, says), "{says}: {:?}", texts(&p.content));
+        }
+        let ok = button(&p.content, "Continue");
+        let fields = all::<adw::PasswordEntryRow>(&p.content);
+        assert_eq!(fields.len(), 1);
+        fields[0].set_text("123");
+        assert!(!ok.is_sensitive());
+        fields[0].emit_by_name::<()>("entry-activated", &[]); // (too short: not sent)
+        fields[0].set_text("1234");
+        assert!(ok.is_sensitive());
+        ok.emit_clicked();
+        assert!(!ok.is_sensitive()); // once
+        // a new one is typed twice
+        p.show(WebAuthnStep { pin: pin(None, None), ..step("ClientPinSetup") });
+        let (ok, fields) = (button(&p.content, "Continue"), all::<adw::PasswordEntryRow>(&p.content));
+        fields[0].set_text("1234");
+        assert!(!ok.is_sensitive());
+        fields[1].set_text("1234");
+        assert!(ok.is_sensitive());
+        fields[1].emit_by_name::<()>("entry-activated", &[]);
+        assert!(!ok.is_sensitive());
+        p.show(step("ClientPinEntry")); // (no PIN asked after all)
+        assert!(all::<adw::PasswordEntryRow>(&p.content).is_empty());
+    }
+
+    #[gtk::test]
+    fn ways_out() {
+        use crate::test_widgets::*;
+        let p = prompt();
+        p.show(step("TimedOut"));
+        button(&p.content, "Close").emit_clicked();
+        button(&p.content, "Try Again").emit_clicked();
+        p.show(step("ClientPinErrorHardBlock"));
+        assert!(!has(&p.content, "Try Again"));
+        p.show(step("BlePowerOnAutomatic"));
+        button(&p.content, "Turn On Bluetooth").emit_clicked();
+        p.show(step("UsbInsertAndActivate"));
+        assert_eq!(all::<adw::Spinner>(&p.content).len(), 1);
+        button(&p.content, "Cancel");
+    }
 }

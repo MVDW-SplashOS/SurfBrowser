@@ -286,4 +286,12 @@ mod tests {
         assert_eq!(empty_words(&DeviceChooser { scanning: true, ..chooser() }).0, "Searching…");
         assert_eq!(empty_words(&DeviceChooser { adapter_off: true, ..chooser() }).0, "Bluetooth Is Off");
     }
+
+    #[test]
+    fn signals() {
+        let icons: std::collections::HashSet<_> = (0..6).map(signal_icon).collect();
+        assert_eq!(icons.len(), 5);
+        assert_eq!(empty_words(&DeviceChooser { unauthorized: true, ..chooser() }).0, "Bluetooth Not Allowed");
+        assert_eq!(empty_words(&DeviceChooser { none: String::new(), ..chooser() }).0, "No compatible devices found");
+    }
 }

@@ -80,3 +80,32 @@ impl Stats {
         self.copy = Duration::ZERO;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_chromium_lends() {
+        let mut planes = Vec::new();
+        let mut info = cef::AcceleratedPaintInfo { plane_count: 2, modifier: 7, ..Default::default() };
+        info.extra.coded_size = cef::Size { width: 30, height: -1 };
+        info.planes[1].stride = 120;
+        let frame = cef_frame(&info, &mut planes);
+        assert_eq!((frame.width, frame.height, frame.modifier, frame.planes.len()), (30, 0, 7, 2));
+        assert_eq!(frame.planes[1].stride, 120);
+        info.plane_count = 99; // (never more than there is room for)
+        assert_eq!(cef_frame(&info, &mut planes).planes.len(), info.planes.len());
+    }
+
+    #[test]
+    fn counts_start_again() {
+        let mut stats = Stats::new("test");
+        stats.dropped();
+        stats.frame(Duration::from_millis(2));
+        assert_eq!((stats.frames, stats.dropped, stats.total), (1, 1, 1));
+        stats.since = Instant::now().checked_sub(Duration::from_secs(4));
+        stats.dropped();
+        assert_eq!((stats.frames, stats.dropped, stats.total), (0, 0, 1));
+    }
+}

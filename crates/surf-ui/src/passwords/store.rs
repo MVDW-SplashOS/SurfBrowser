@@ -19,6 +19,13 @@ pub struct Entry {
     place: Place,
 }
 
+#[cfg(test)]
+impl Entry {
+    pub(crate) fn in_file(origin: &str, username: &str) -> Self {
+        Self { origin: origin.into(), username: username.into(), place: Place::File }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Place {
     Keyring(String),

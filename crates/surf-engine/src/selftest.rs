@@ -13,8 +13,8 @@ use gtk::prelude::*;
 
 use crate::egl::{Blitter, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR, InFrame, InPlane, MAX_TARGETS};
 
-const W: u32 = 96;
-const H: u32 = 64;
+pub(crate) const W: u32 = 96;
+pub(crate) const H: u32 = 64;
 
 /// BGRA bytes of the test pattern at (x, y). Opaque, so premultiplication
 /// does not change it.
@@ -33,8 +33,8 @@ struct UdmabufCreate {
 const UDMABUF_CREATE: libc::c_ulong = 0x4018_7542;
 const UDMABUF_FLAGS_CLOEXEC: u32 = 1;
 
-/// A dmabuf over a memfd holding the pattern. Returns (dmabuf, stride).
-fn make_udmabuf() -> Result<(OwnedFd, u32), String> {
+/// A dmabuf over a memfd holding the pattern, or nothing. Returns (dmabuf, stride).
+pub(crate) fn make_udmabuf(drawn: bool) -> Result<(OwnedFd, u32), String> {
     let stride = W * 4;
     let page = 4096u64;
     let size = ((stride * H) as u64).div_ceil(page) * page;
@@ -54,7 +54,7 @@ fn make_udmabuf() -> Result<(OwnedFd, u32), String> {
             return Err("mmap failed".into());
         }
         let bytes = std::slice::from_raw_parts_mut(map as *mut u8, size as usize);
-        for y in 0..H {
+        for y in 0..if drawn { H } else { 0 } {
             for x in 0..W {
                 let i = (y * stride + x * 4) as usize;
                 bytes[i..i + 4].copy_from_slice(&pattern(x, y));
@@ -106,7 +106,7 @@ pub fn run() -> ExitCode {
     };
     println!("GL renderer: {}", blitter.renderer);
 
-    let (buf, stride) = match make_udmabuf() {
+    let (buf, stride) = match make_udmabuf(true) {
         Ok(b) => b,
         Err(e) => {
             println!("FAIL udmabuf: {e}");

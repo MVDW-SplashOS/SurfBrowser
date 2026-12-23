@@ -295,6 +295,7 @@ pub fn chromium_logins(dir: &Path, work: &Path) -> Result<Logins, String> {
 mod tests {
     use super::*;
     use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+    use std::path::PathBuf;
 
     fn encrypt(password: &[u8], plain: &[u8]) -> Vec<u8> {
         let k = key(password);
@@ -334,5 +335,71 @@ mod tests {
         let mut unknown = b"v11".to_vec();
         unknown.extend(encrypt(b"nobody's", b"x"));
         assert_eq!(keys.decrypt(&unknown, None), None);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("surf-cookies-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn firefox_kinds() {
+        let dir = folder("firefox");
+        assert_eq!(firefox(&dir, &dir.join("work"), 0).unwrap().cookies.len(), 0);
+        let db = rusqlite::Connection::open(dir.join("cookies.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, creationTime,
+             lastAccessed, originAttributes);
+             INSERT INTO moz_cookies VALUES ('.a.example', 'lax', '1', '/', 2000, 0, 0, 1, 5, 6, ''),
+             ('a.example', 'strict', '2', '/', 2000000000000, 1, 1, 2, 5, 6, ''),
+             ('a.example', 'none', '3', '/', 2000, 1, 0, 0, 5, 6, ''),
+             ('a.example', 'unsaid', '4', '/', 2000, 0, 0, 0, 5, 6, ''),
+             ('a.example', 'over', '5', '/', 900, 0, 0, 0, 5, 6, ''),
+             ('', 'nobody', '6', '/', 2000, 0, 0, 0, 5, 6, ''),
+             ('a.example', 'contained', '7', '/', 2000, 0, 0, 0, 5, 6, '^userContextId=1');",
+        )
+        .unwrap();
+        let found = firefox(&dir, &dir.join("work"), 1000).unwrap().cookies;
+        let kinds: Vec<_> = found.iter().map(|c| (c.name.as_str(), c.same_site)).collect();
+        assert_eq!(kinds, [("lax", 1), ("strict", 2), ("none", 0), ("unsaid", -1)]);
+        assert_eq!((found[0].expires, found[1].expires), (2_000_000_000, 2_000_000_000_000_000));
+        // another program's file
+        db.execute_batch("DROP TABLE moz_cookies").unwrap();
+        assert!(firefox(&dir, &dir.join("work"), 0).err().unwrap().starts_with("cookies.sqlite: "));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chromium_plain_and_locked() {
+        let dir = folder("chromium");
+        assert!(chromium(&dir, &dir.join("work"), 0).unwrap().cookies.is_empty());
+        assert!(chromium_logins(&dir, &dir.join("work")).unwrap().0.is_empty());
+        let db = rusqlite::Connection::open(dir.join("Cookies")).unwrap();
+        db.execute_batch("CREATE TABLE other (x)").unwrap();
+        assert!(chromium(&dir, &dir.join("work"), 0).err().unwrap().starts_with("Cookies: "));
+        db.execute_batch(
+            "CREATE TABLE meta (key, value);
+             CREATE TABLE cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly,
+             samesite, creation_utc, last_access_utc, has_expires);
+             INSERT INTO cookies VALUES ('a.example', 'plain', 'x', x'', '/', 99999999999999999, 0, 0, 7, 1, 1, 1),
+             ('a.example', 'newer', '', x'763939313131', '/', 99999999999999999, 0, 0, 0, 1, 1, 1),
+             ('a.example', 'broken', '', x'763130ff', '/', 99999999999999999, 0, 0, 0, 1, 1, 1);",
+        )
+        .unwrap();
+        let found = chromium(&dir, &dir.join("work"), 0).unwrap();
+        assert_eq!((found.cookies.len(), found.cookies[0].value.as_str(), found.cookies[0].same_site), (1, "x", 2));
+        assert_eq!(found.locked, 2);
+        let db = rusqlite::Connection::open(dir.join("Login Data")).unwrap();
+        db.execute_batch("CREATE TABLE other (x)").unwrap();
+        assert!(chromium_logins(&dir, &dir.join("work")).unwrap_err().starts_with("Login Data: "));
+        db.execute_batch(
+            "CREATE TABLE logins (origin_url, username_value, password_value, blacklisted_by_user);
+             INSERT INTO logins VALUES ('https://a.example/', 'ann', x'763939', 0), ('https://b.example/', '', x'', 0);",
+        )
+        .unwrap();
+        assert_eq!(chromium_logins(&dir, &dir.join("work")).unwrap(), (vec![], 1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1061,4 +1061,21 @@ mod tests {
         assert_eq!(time_left(600), "10 min");
         assert_eq!(time_left(3 * 3600 + 120), "3 h 2 min");
     }
+
+    #[test]
+    fn older_lists() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE downloads (id INTEGER PRIMARY KEY, url, path, received, total, state, started)")
+            .unwrap();
+        import_json(&db, "not json");
+        import_json(
+            &db,
+            r#"[{"url": "u1", "path": "/p1", "state": "cancelled"}, {"url": "u2"},
+                {"url": "u3", "path": "/p3", "state": "done", "received": 5, "total": 5, "started": 7}, {"url": "u4", "path": "/p4"}]"#,
+        );
+        let mut st = db.prepare("SELECT id, url, path, received, total, state, started FROM downloads").unwrap();
+        let items: Vec<Item> = st.query_map([], Item::from_row).unwrap().map(Result::unwrap).collect();
+        let kinds: Vec<_> = items.iter().map(|i| (i.url.as_str(), i.state)).collect();
+        assert_eq!(kinds, [("u4", State::Failed), ("u3", State::Done), ("u1", State::Cancelled)]);
+    }
 }

@@ -146,6 +146,16 @@ class BookmarksBarTest(SurfTest):
         folder = surf.find("My Folder", "toggle button")
         folder.click()
         time.sleep(0.5)
+        # one in it opens, and the list goes
+        surf.point(next(b for b in surf.all(role="button") if b.name.startswith("Second") and b.showing), dy=8)
+        surf.page(self.web.url("/two"))
+        # its star takes it out again: an empty folder
+        surf.keys("Ctrl+d")
+        surf.click("Remove", "button")
+        until("it gone", lambda: "Second" not in self.kept())
+        folder = surf.find("My Folder", "toggle button")
+        folder.click()
+        surf.find("This folder is empty")
         surf.keys("Esc")
         surf.point(folder, 3)
         time.sleep(0.5)
@@ -155,8 +165,7 @@ class BookmarksBarTest(SurfTest):
         until("the name", lambda: "Other Name" in self.kept())
         surf.point(surf.find("Other Name", "toggle button"), 3)
         time.sleep(0.5)
-        surf.menu("folder.delete")
-        surf.click("Delete", "button")
+        surf.menu("folder.delete")  # (empty: without a question)
         until("it gone", lambda: "Other Name" not in self.kept())
         self.assertIsInstance(json.loads(self.kept()), dict)
 

@@ -76,11 +76,24 @@ pub fn connect_gpu_frames_failed(f: impl Fn(bool) + 'static) {
     FAILED_LISTENERS.with_borrow_mut(|l| l.push(Rc::new(f)));
 }
 
+#[cfg(not(test))]
+fn cache_dir() -> std::path::PathBuf {
+    glib::user_cache_dir().join("surf-browser")
+}
+
+#[cfg(not(test))]
+fn dri_dir() -> std::path::PathBuf {
+    "/dev/dri".into()
+}
+
+#[cfg(test)]
+use tests::{cache_dir, dri_dir};
+
 /// Kept in the cache with the renderer and the Surf build it failed on: the
 /// next start uses CPU frames from the beginning (a new driver, GPU or build
 /// tries again; one bad build must not keep the GPU off for good).
 fn marker() -> std::path::PathBuf {
-    glib::user_cache_dir().join("surf-browser").join("gpu-frames-failed")
+    cache_dir().join("gpu-frames-failed")
 }
 
 /// This build of Surf: size and time of the program file (the same for every
@@ -109,7 +122,7 @@ fn failed_nodes(marker: &str, build: &str) -> Vec<String> {
 
 /// The GPUs' render nodes (/dev/dri/renderD…).
 fn render_nodes() -> Vec<String> {
-    let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+    let mut nodes: Vec<String> = std::fs::read_dir(dri_dir())
         .map(|d| {
             d.filter_map(Result::ok)
                 .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
@@ -126,7 +139,7 @@ static RENDER_NODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(Non
 
 /// Where the last GPU frames worked: tried first at the next start.
 fn good_node_file() -> std::path::PathBuf {
-    glib::user_cache_dir().join("surf-browser").join("gpu-render-node")
+    cache_dir().join("gpu-render-node")
 }
 
 /// With two GPUs or more, the render node for the engine's frame buffers
@@ -2293,6 +2306,109 @@ mod tests {
         assert!(!page.error(start + FAILING_FOR * 2));
         // errors that stay
         assert!((0..FAILED_FRAMES).any(|_| page.error(start + FAILING_FOR * 4)));
+    }
+
+    /// (of the tests: two graphics cards, a cache of their own)
+    fn test_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("surf-gpu-frames-{}", std::process::id()))
+    }
+
+    pub(super) fn cache_dir() -> std::path::PathBuf {
+        test_dir().join("cache")
+    }
+
+    pub(super) fn dri_dir() -> std::path::PathBuf {
+        test_dir().join("dri")
+    }
+
+    /// The frames themselves, in buffers as the graphics card's.
+    #[gtk::test]
+    fn frames_of_the_graphics_card() {
+        use super::*;
+        use std::os::fd::AsRawFd;
+        assert_eq!(choose_render_node(None), None); // (no card)
+        std::fs::create_dir_all(dri_dir()).unwrap();
+        let cards = ["renderD128", "renderD129"].map(|n| dri_dir().join(n).to_string_lossy().into_owned());
+        std::fs::write(&cards[0], "").unwrap();
+        assert_eq!(choose_render_node(None), None); // (no choice)
+        std::fs::write(&cards[1], "").unwrap();
+        std::fs::write(dri_dir().join("card0"), "").unwrap();
+        assert_eq!(choose_render_node(None).as_ref(), Some(&cards[0]));
+        assert_eq!(choose_render_node(Some(cards[1].clone())).as_ref(), Some(&cards[1]));
+
+        let view = WebView::new();
+        let blitter = match Blitter::new(&WidgetExt::display(&view)) {
+            Ok(b) => b,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let buffers = [crate::selftest::make_udmabuf(true), crate::selftest::make_udmabuf(false)];
+        let [Ok((drawn, stride)), Ok((blank, _))] = buffers else {
+            return eprintln!("skipped: no /dev/udmabuf");
+        };
+        // (software drawing has no card)
+        assert!(crate::egl::draws_on(&WidgetExt::display(&view)).is_none_or(|n| n.starts_with("/dev/dri/")));
+        *FAILED_RENDERER.lock().unwrap() = blitter.renderer.clone();
+        *view.imp().blitter.borrow_mut() = Some(blitter);
+        let told: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let t = told.clone();
+        connect_gpu_frames_failed(move |failed| t.borrow_mut().push(failed));
+        let frame = |fd: i32| {
+            let mut info = cef::AcceleratedPaintInfo { plane_count: 1, ..Default::default() };
+            info.planes[0].fd = fd;
+            info.planes[0].stride = stride;
+            info.extra.coded_size = cef::Size { width: crate::selftest::W as i32, height: crate::selftest::H as i32 };
+            info
+        };
+        let (drawn_frame, blank_frame) = (frame(drawn.as_raw_fd()), frame(blank.as_raw_fd()));
+
+        // one with something in it: this card is the one to use
+        view.on_dmabuf_frame(false, &drawn_frame);
+        assert_eq!(view.imp().picture.get().unwrap().texture().map(|t| t.width()), Some(crate::selftest::W as i32));
+        assert_eq!(std::fs::read_to_string(good_node_file()).unwrap(), cards[1]);
+        view.on_dmabuf_frame(false, &drawn_frame);
+        view.on_dmabuf_frame(true, &drawn_frame);
+        assert!(view.imp().popup.get().unwrap().paintable().is_some());
+        assert_eq!(choose_render_node(None).as_ref(), Some(&cards[1]));
+
+        // nothing but blank ones: not this card, the other at the next start
+        GPU_FRAMES_WORKED.store(false, Ordering::Relaxed);
+        view.imp().judge.replace(FrameJudge::default());
+        for _ in 0..EMPTY_CHECKS {
+            assert!(told.borrow().is_empty());
+            view.on_dmabuf_frame(false, &blank_frame);
+        }
+        assert_eq!(*told.borrow(), [true]);
+        assert!(!good_node_file().exists() && !failed_before(&FAILED_RENDERER.lock().unwrap().clone()));
+        gpu_frames_failed("told once"); // (nothing more)
+        assert_eq!(choose_render_node(Some(cards[1].clone())).as_ref(), Some(&cards[0]));
+
+        // that one fails too: none is left
+        GPU_FRAMES_FAILED.store(false, Ordering::Relaxed);
+        gpu_frames_failed("a test");
+        assert!(failed_before(&FAILED_RENDERER.lock().unwrap().clone()));
+        assert_eq!(choose_render_node(None), None);
+
+        // it draws after all, once
+        RENDER_NODE.lock().unwrap().replace(cards[0].clone());
+        view.on_dmabuf_frame(false, &drawn_frame);
+        assert_eq!(*told.borrow(), [true, true, false]);
+        assert_eq!(choose_render_node(None).as_ref(), Some(&cards[0]));
+        GPU_FRAMES_FAILED.store(true, Ordering::Relaxed);
+        RENDER_NODE.lock().unwrap().replace(cards[1].clone());
+        view.on_dmabuf_frame(false, &drawn_frame);
+        assert!(!marker().exists());
+
+        // no buffer at all, for long enough
+        let broken = frame(-1);
+        view.on_dmabuf_frame(false, &broken);
+        assert!(!GPU_FRAMES_FAILED.load(Ordering::Relaxed));
+        std::thread::sleep(FAILING_FOR);
+        for _ in 0..FAILED_FRAMES {
+            view.on_dmabuf_frame(false, &broken);
+        }
+        assert!(GPU_FRAMES_FAILED.load(Ordering::Relaxed) && marker().exists());
+        GPU_FRAMES_FAILED.store(false, Ordering::Relaxed);
+        std::fs::remove_dir_all(test_dir()).unwrap();
     }
 
     #[test]
