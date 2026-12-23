@@ -197,9 +197,12 @@ fn show_manager(parent: &impl IsA<gtk::Widget>) {
                     .valign(gtk::Align::Center)
                     .css_classes(["flat"])
                     .build();
-                let (f, d, name) = (f.clone(), d.clone(), p.name.clone());
+                let (f, d) = (f.clone(), d.clone());
                 delete.connect_clicked(move |_| {
                     let Some(dialog) = d.upgrade() else { return };
+                    // (it may have been renamed here)
+                    let name = profiles::list().into_iter().find(|p| p.id.as_ref() == Some(&id)).map(|p| p.name);
+                    let name = name.unwrap_or_default();
                     let (f, id) = (f.clone(), id.clone());
                     ask_delete(&dialog, &name, move |dialog| {
                         // its passwords and cards in the keyring go too

@@ -283,5 +283,5 @@ class ExtensionsTest(SurfTest):
         surf.do("win.extensions")
         dialog = surf.dialog("Extensions")
         surf.point(until("its row", lambda: dialog.all(lambda n: n.startswith("Tester")))[0])
-        surf.click("Permissions and Shortcuts") if surf.all("Permissions and Shortcuts") else None
+        surf.click("Permissions and Shortcuts")
         surf.close("Extensions") if surf.all("Extensions", "dialog") else None

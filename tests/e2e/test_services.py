@@ -77,7 +77,7 @@ class DeletedProfileTest(SurfTest):
         until("the name", lambda: self.profiles() == ["Personal", "Office"])
         self.say("yes")
         surf.click(lambda n: n.startswith("Delete This Profile"), "button")
-        surf.answer("Delete “Office”?", "Cancel") if surf.all(lambda n: "Office" in n, "label") else None
+        surf.answer("Delete “Office”?", "Cancel")
         self.assertTrue(os.path.isdir(surf.path("data/surf-browser/profiles/work")))
         self.say("break")
         surf.click(lambda n: n.startswith("Delete This Profile"), "button")
