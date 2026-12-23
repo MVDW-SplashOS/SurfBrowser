@@ -241,6 +241,8 @@ class ExtensionsTest(SurfTest):
             with self.subTest(name):
                 if name == "new":  # (the one of before went with its window)
                     self.ask(page, do="create", url=self.web.url("/new"))
+                    # (one that has not loaded yet is not kept when its window closes)
+                    until("its page", lambda: "New" in surf.tabs())
                     continue
                 self.assertEqual(self.ask(page, do="run", name=name), wanted)
 
