@@ -29,8 +29,7 @@ pub fn set_page_look(zoom: u32, font_size: i32) {
     }
     crate::runtime::when_ready(move || {
         if old_font != font_size {
-            let contexts = [request_context_get_global_context(), crate::client::open_private_context()];
-            contexts.iter().flatten().for_each(apply);
+            crate::client::contexts().iter().for_each(apply);
         }
         if old_zoom != zoom {
             let level = crate::webview::percent_to_level(zoom);

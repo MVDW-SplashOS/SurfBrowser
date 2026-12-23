@@ -379,6 +379,7 @@ wrap_render_process_handler! {
         ) {
             let Some(info) = extra_info else { return };
             crate::quiet::on_browser_created(browser.as_deref(), info);
+            crate::notes::on_browser_created(browser.as_deref(), info);
             crate::paywall::on_browser_created(info);
             crate::shields::on_browser_created(info);
             let version = info.int(Some(&KEY_VERSION.into()));
@@ -406,6 +407,7 @@ wrap_render_process_handler! {
             let (Some(frame), Some(context)) = (frame, context) else { return };
             crate::store::on_context_created(frame, context);
             crate::quiet::on_context_created(browser.as_deref(), context);
+            crate::notes::on_context_created(browser.as_deref(), frame, context);
             crate::media::on_context_created(frame, context);
             crate::pip::on_context_created(frame, context);
             crate::print::on_context_created(frame, context);

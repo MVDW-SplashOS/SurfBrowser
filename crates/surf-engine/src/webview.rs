@@ -306,6 +306,7 @@ mod imp {
     use super::*;
 
     pub(super) type ReadyCallback = Box<dyn FnOnce(&super::WebView)>;
+    pub(super) type WindowFilter = dyn Fn(&super::WebView, &str) -> bool;
 
     #[derive(Default, glib::Properties)]
     #[properties(wrapper_type = super::WebView)]
@@ -385,9 +386,14 @@ mod imp {
         pub(super) close_after_holds: Cell<bool>,
         /// Pages in the in-memory private session (set before the browser starts).
         pub(super) private: Cell<bool>,
+        /// The profile its cookies and storage are in ("": the default one;
+        /// set before the browser starts).
+        pub(super) profile: RefCell<String>,
         /// Pages in the Tor session (also private; set before the browser starts).
         pub(super) tor: Cell<bool>,
         pub(super) context_menu: RefCell<Option<ContextMenu>>,
+        /// Asked before a page's window is made (`set_window_filter`).
+        pub(super) window_filter: RefCell<Option<std::rc::Rc<WindowFilter>>>,
         pub(super) creating: Cell<bool>,
         /// CEF was asked for the browser (creating no longer only waits
         /// for the runtime or for Tor).
@@ -688,6 +694,20 @@ impl WebView {
         let view = Self::new();
         view.imp().private.set(true);
         view
+    }
+
+    /// A page in a profile of its own: what it keeps (cookies, storage,
+    /// cache) is in the folder `name` in [`crate::Config`]'s, apart from
+    /// other profiles and on disk. For apps with more than one account of a
+    /// website. `name`: a-z, 0-9 and "-", or the page is never made.
+    pub fn new_in_profile(name: &str) -> Self {
+        let view = Self::new();
+        view.imp().profile.replace(name.into());
+        view
+    }
+
+    pub(crate) fn profile(&self) -> Option<String> {
+        Some(self.imp().profile.borrow().clone()).filter(|p| !p.is_empty())
     }
 
     pub fn is_private(&self) -> bool {
@@ -1064,7 +1084,7 @@ impl WebView {
         match (self.is_tor(), self.is_private()) {
             (true, _) => Self::new_tor(),
             (_, true) => Self::new_private(),
-            _ => Self::new(),
+            _ => Self::new_in_profile(&self.imp().profile.borrow()),
         }
     }
 
@@ -1193,6 +1213,18 @@ impl WebView {
         })
     }
 
+    /// Asks `f` before the page opens a window at an address ("" or
+    /// about:blank: the page fills it). False: it is not opened, and nothing
+    /// of it is loaded; `f` may hand the address to another app.
+    pub fn set_window_filter(&self, f: impl Fn(&Self, &str) -> bool + 'static) {
+        self.imp().window_filter.replace(Some(std::rc::Rc::new(f)));
+    }
+
+    pub(crate) fn may_open(&self, uri: &str) -> bool {
+        let filter = self.imp().window_filter.borrow().clone();
+        filter.is_none_or(|f| f(self, uri))
+    }
+
     /// Whether a page opened this one: its address may stay about:blank
     /// while the opener writes into it.
     pub fn opened_by_page(&self) -> bool {
@@ -1297,6 +1329,7 @@ impl WebView {
         let view = Self::new();
         view.imp().private.set(opener.is_private());
         view.imp().tor.set(opener.is_tor());
+        view.imp().profile.replace(opener.imp().profile.borrow().clone());
         view.imp().creating.set(true);
         view.imp().requested.set(true);
         view

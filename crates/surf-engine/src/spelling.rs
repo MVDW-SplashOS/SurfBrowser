@@ -53,8 +53,7 @@ pub fn set_spelling(languages: Vec<String>) {
     log::info!("spell checking: {}", if languages.is_empty() { "off".into() } else { languages.join(", ") });
     CHECKED.set(languages);
     crate::runtime::when_ready(|| {
-        let contexts = [request_context_get_global_context(), crate::client::open_private_context()];
-        contexts.iter().flatten().for_each(apply);
+        crate::client::contexts().iter().for_each(apply);
     });
 }
 

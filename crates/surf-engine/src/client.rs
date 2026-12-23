@@ -19,6 +19,8 @@ thread_local! {
     /// The in-memory profile private views share while any is open (one
     /// session, as in other browsers: closing the last private window ends it).
     static PRIVATE: std::cell::RefCell<Option<RequestContext>> = const { std::cell::RefCell::new(None) };
+    /// Profiles next to the default one, by name (`WebView::new_in_profile`).
+    static PROFILES: RefCell<std::collections::HashMap<String, RequestContext>> = RefCell::default();
     /// The Tor session: in memory as the private one, but its own (sites
     /// see neither session from the other) and behind tor's SOCKS port.
     static TOR: std::cell::RefCell<TorContext> = const { std::cell::RefCell::new(TorContext::None) };
@@ -51,6 +53,38 @@ fn private_context() -> Option<RequestContext> {
 /// The private session's, while there is one.
 pub(crate) fn open_private_context() -> Option<RequestContext> {
     PRIVATE.with_borrow(Clone::clone)
+}
+
+/// The profile's context; its files are in a folder of that name.
+fn profile_context(name: &str) -> Option<RequestContext> {
+    PROFILES.with_borrow_mut(|all| {
+        if !all.contains_key(name) {
+            let path = crate::runtime::profile_dir(name)?;
+            // its settings are the private session's: nothing is off
+            let mut handler = PrivateContextHandler::new();
+            let settings = RequestContextSettings {
+                cache_path: path.to_string_lossy().as_ref().into(),
+                persist_session_cookies: 1,
+                ..Default::default()
+            };
+            all.insert(name.into(), request_context_create_context(Some(&settings), Some(&mut handler))?);
+        }
+        all.get(name).cloned()
+    })
+}
+
+/// Every context that takes the user's settings: the default profile's, the
+/// others that are open, and the private session's.
+pub(crate) fn contexts() -> Vec<RequestContext> {
+    let mut all: Vec<RequestContext> = request_context_get_global_context().into_iter().collect();
+    all.extend(PROFILES.with_borrow(|p| p.values().cloned().collect::<Vec<_>>()));
+    all.extend(open_private_context());
+    all
+}
+
+/// Before CEF goes: it wants no context left.
+pub(crate) fn end_profiles() {
+    PROFILES.with_borrow_mut(|p| p.clear());
 }
 
 wrap_request_context_handler! {
@@ -251,7 +285,12 @@ pub(crate) fn create_browser(view: &WebView, uri: &str) {
             }
         });
     }
-    let context = if view.is_private() { private_context() } else { None };
+    let profile = view.profile();
+    let context = match &profile {
+        _ if view.is_private() => private_context(),
+        Some(name) => profile_context(name),
+        None => None,
+    };
     create_browser_in(view, uri, context);
 }
 
@@ -268,9 +307,11 @@ fn create_browser_in(view: &WebView, uri: &str, mut context: Option<RequestConte
     crate::paywall::add_extra_info(&mut extra_info);
     crate::shields::add_extra_info(&mut extra_info);
     crate::quiet::add_extra_info(&mut extra_info, view.is_quiet());
-    if view.is_private() && context.is_none() {
+    crate::notes::add_extra_info(&mut extra_info, view);
+    if (view.is_private() || view.profile().is_some()) && context.is_none() {
         // never fall back to the user's profile (or a page without Tor)
-        log::error!("cannot create the {} session", if view.is_tor() { "Tor" } else { "private" });
+        let session = view.profile().unwrap_or_else(|| if view.is_tor() { "Tor" } else { "private" }.into());
+        log::error!("cannot create the {session} session");
         view.browser_closed();
         return;
     }
@@ -333,6 +374,7 @@ wrap_client! {
             (crate::query::on_browser_message(message)
                 || crate::media::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::print::on_browser_message(self.view.upgrade(), message)
+                || crate::notes::on_browser_message(self.view.upgrade(), message)
                 || crate::logins::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::forms::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::translate::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
@@ -630,6 +672,9 @@ wrap_life_span_handler! {
                     settings.background_color = 0xff00_0000;
                     view.picture_in_picture_window(&popup, size);
                     return 0;
+                }
+                if !view.may_open(&url) {
+                    return 1;
                 }
                 // a real window to the page (window.opener, postMessage, a
                 // form's data), which the UI shows as a tab

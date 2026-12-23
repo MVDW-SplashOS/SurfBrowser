@@ -47,6 +47,7 @@ mod keys;
 mod logins;
 mod media;
 mod menu;
+mod notes;
 mod page_dialogs;
 mod page_frame;
 mod page_look;

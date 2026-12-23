@@ -38,12 +38,22 @@ pub(crate) struct Shared {
     pub adblock_version: std::sync::atomic::AtomicU64,
     ozone: String,
     switches: Vec<String>,
+    cache_dir: PathBuf,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
 pub(crate) fn shared() -> Option<&'static Shared> {
     SHARED.get()
+}
+
+/// Where a profile next to the default one is. Its name becomes a folder:
+/// nothing that leads elsewhere, or is Chromium's own ("Default").
+pub(crate) fn profile_dir(name: &str) -> Option<PathBuf> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    ok.then(|| shared().map(|s| s.cache_dir.join(name))).flatten()
 }
 
 thread_local! {
@@ -100,6 +110,7 @@ impl Runtime {
             adblock_version: std::sync::atomic::AtomicU64::new(1),
             ozone: config.ozone,
             switches: config.switches,
+            cache_dir: config.cache_dir.clone(),
         };
         SHARED.set(shared).map_err(|_| "engine already started")?;
 
@@ -132,6 +143,7 @@ impl Runtime {
     pub fn shutdown(self) {
         crate::translate::shutdown();
         crate::devtools::shutdown();
+        crate::client::end_profiles();
         crate::pump::stop();
         cef::shutdown();
     }
