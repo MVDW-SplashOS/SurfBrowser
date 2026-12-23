@@ -692,4 +692,21 @@ mod tests {
         assert!(!super::fetchable("http://router.lan/"));
         assert!(!super::fetchable("file:///etc/passwd"));
     }
+
+    #[test]
+    fn addresses_of_the_local_network() {
+        for url in ["http://169.254.1.1/", "http://0.0.0.0/", "http://255.255.255.255/", "http://100.64.0.1/"] {
+            assert!(!super::fetchable(url), "{url}");
+        }
+        for url in ["http://[::]/", "http://[fd00::1]/", "http://[fe80::1]/", "http://10.0.0.1/", "http://intranet/"] {
+            assert!(!super::fetchable(url), "{url}");
+        }
+        assert!(super::fetchable("https://100.1.1.1/") && super::fetchable("https://[2001:db8::1]/"));
+    }
+
+    #[test]
+    fn character_sets() {
+        assert_eq!(super::decode(b"caf\xe9", "ISO-8859-1"), "caf\u{e9}");
+        assert_eq!(super::decode("caf\u{e9}".as_bytes(), "utf-8"), "caf\u{e9}");
+    }
 }

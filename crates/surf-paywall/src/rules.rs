@@ -881,4 +881,179 @@ mod tests {
         assert_eq!(defaults["D"]["allow_cookies"], 1);
         assert!(defaults["E"].get("allow_cookies").is_none());
     }
+
+    /// Rules for made-up sites, next to the shipped ones.
+    fn made_up(sites: Value) -> Rules {
+        Rules::new(Some(&sites.to_string()), &[])
+    }
+
+    fn header<'a>(c: &'a Change, name: &str) -> Option<&'a str> {
+        c.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn expressions() {
+        assert!(Re::new("/\\.{domain}\\/a/", "x.example").is_match("www.x.example/a"));
+        assert!(!Re::new("(", "").is_match("("));
+        assert!(Re::of(&json!(1), "").is_none());
+    }
+
+    #[test]
+    fn what_counts_as_set() {
+        for (v, wanted) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(0), false),
+            (json!("x"), true),
+            (json!(""), false),
+            (json!(null), false),
+            (json!([]), true),
+        ] {
+            assert_eq!(truthy(Some(&v)), wanted, "{v}");
+        }
+        assert!(!truthy(None));
+    }
+
+    #[test]
+    fn which_updated_rules_are_used() {
+        let rules = made_up(json!({
+            "New": {"domain": "new.example"},
+            "Old": {"domain": "old.example", "upd_version": "0"},
+            "Later": {"domain": "later.example", "upd_version_min": "9"},
+            "Now": {"domain": "now.example", "upd_version_min": "1"},
+            "None": {"domain": "none.example", "group": ["none.example"], "nofix": 1},
+            "Options": {"domain": "#options_x"},
+            "No domain": {"allow_cookies": 1},
+            "Group": {"domain": "###_made_up", "group": ["a.example", "b.example", "c.example", "d.example"],
+                "exception": [{"domain": "b.example", "allow_cookies": 1}, {"domain": ["c.example"], "nofix": 1}]},
+            "One of it": {"domain": "d.example", "allow_cookies": 1},
+        }));
+        let on = |d: &str| rules.enabled(&format!("https://www.{d}/"));
+        assert!(!rules.is_empty());
+        assert!(on("new.example") && on("now.example") && on("a.example") && on("b.example") && on("d.example"));
+        assert!(!on("old.example") && !on("later.example") && !on("none.example") && !on("c.example"));
+        let no_cookies = |d: &str| rules.request(&format!("https://{d}/"), "", Kind::MainFrame).no_cookies;
+        assert!(no_cookies("a.example") && !no_cookies("b.example") && !no_cookies("d.example"));
+        // an updated rule takes the place of the shipped one with its title
+        let shipped: Value = serde_json::from_str(RULES_JSON).unwrap();
+        let is_site = |r: &Value| r["domain"].as_str().is_some_and(|d| !d.starts_with('#')) && r.get("group").is_none();
+        let (title, _) = shipped["sites"].as_object().unwrap().iter().find(|(_, r)| is_site(r)).unwrap();
+        let rules = made_up(json!({title: {"domain": "instead.example"}}));
+        assert!(rules.enabled("https://instead.example/"));
+        // what is no JSON is not used: the shipped ones are
+        assert_eq!(Rules::new(Some("<html>"), &[]).len(), Rules::new(None, &[]).len());
+    }
+
+    #[test]
+    fn what_requests_become() {
+        let rules = made_up(json!({
+            "A": {"domain": "a.example", "useragent": "bingbot", "referer": "facebook"},
+            "B": {"domain": "b.example", "useragent": "facebookbot", "referer": "twitter"},
+            "C": {"domain": "c.example", "useragent_custom": "Made up", "referer": "google", "random_ip": "eu",
+                "headers_custom": {"X-Made-Up": "yes", "X-Number": 1}},
+            "D": {"domain": "d.example", "referer_custom": "https://e.example/"},
+            "F": {"domain": "f.example", "useragent": "googlebot", "headers_filter": "\\/news\\/"},
+        }));
+        let get = |url: &str| rules.request(url, "", Kind::MainFrame);
+        let c = get("https://a.example/");
+        assert!(header(&c, "User-Agent").unwrap().contains("bingbot"));
+        assert_eq!(c.referer.as_deref(), Some("https://www.facebook.com/"));
+        let c = get("https://b.example/");
+        assert_eq!(header(&c, "User-Agent"), Some(UA_FACEBOOK));
+        assert_eq!(c.referer.as_deref(), Some("https://t.co/"));
+        let c = get("https://c.example/");
+        assert_eq!((header(&c, "User-Agent"), header(&c, "X-Made-Up")), (Some("Made up"), Some("yes")));
+        assert!(header(&c, "X-Forwarded-For").unwrap().starts_with("185.") && header(&c, "X-Number").is_none());
+        assert_eq!(c.referer.as_deref(), Some("https://www.google.com/"));
+        assert_eq!(get("https://d.example/").referer.as_deref(), Some("https://e.example/"));
+        assert!(header(&get("https://f.example/news/1"), "User-Agent").is_some());
+        assert!(header(&get("https://f.example/about"), "User-Agent").is_none());
+        // pictures are asked for as always
+        assert!(rules.request("https://a.example/a.png", "", Kind::Image).headers.is_empty());
+        // one site has its scripts' sheets elsewhere
+        let sheet = "https://assets.bwbx.io/a.css";
+        assert!(!rules.request(sheet, "https://www.bloomberg.com/", Kind::Stylesheet).cancel);
+    }
+
+    #[test]
+    fn inline_scripts() {
+        let rules = made_up(json!({"A": {"domain": "a.example", "block_js_inline": "\\/news\\/"}}));
+        assert!(rules.blocks_inline_scripts("https://a.example/news/1"));
+        assert!(!rules.blocks_inline_scripts("https://a.example/about"));
+        assert!(!rules.blocks_inline_scripts("https://z.example/news/1"));
+        assert!(!rules.blocks_inline_scripts("about:blank"));
+    }
+
+    #[test]
+    fn cookies_that_go() {
+        let rules = made_up(json!({
+            "A": {"domain": "a.example", "remove_cookies_select_hold": ["login"]},
+            "B": {"domain": "b.example", "remove_cookies_select_drop": ["meter"]},
+            "C": {"domain": "c.example", "allow_cookies": 1},
+        }));
+        let a = rules.cookies_to_remove("https://www.a.example/").unwrap();
+        assert!(a.removes(".a.example", "meter") && !a.removes("a.example", "login"));
+        let b = rules.cookies_to_remove("https://b.example/").unwrap();
+        assert!(b.removes("www.b.example", "meter") && !b.removes("b.example", "other"));
+        assert!(rules.cookies_to_remove("https://c.example/").is_none());
+        assert!(rules.cookies_to_remove("https://z.example/").is_none());
+    }
+
+    #[test]
+    fn what_page_scripts_get() {
+        let rules = made_up(json!({
+            "A": {"domain": "a.example", "allow_cookies": 1, "amp_unhide": 1, "cs_block": 1, "ld_json": "a|b",
+                "cs_code": "[{\"rm_elem\": \"x\"}]", "add_ext_link": "a|b", "add_ext_link_type": "made up"},
+            "B": {"domain": "b.example", "cs_code": [{"rm_elem": "y"}], "cs_all_frames": 1},
+            "C": {"domain": "c.example", "cs_code": "text"},
+        }));
+        let a = rules.page("https://a.example/");
+        assert!(a.dompurify && !a.all_frames);
+        assert_eq!(
+            a.data.clone().unwrap(),
+            json!({"amp_unhide": 1, "cs_block": 1, "ld_json": "a|b", "cs_code": [{"rm_elem": "x"}],
+                "add_ext_link": {"css": "a|b", "type": "made up"}})
+        );
+        let code = crate::page_scripts(&a, rules.version()).0.unwrap();
+        assert!(code.contains("var DOMPurify = (function"));
+        let b = rules.page("https://b.example/");
+        assert!(b.all_frames && !b.dompurify);
+        assert_eq!(b.data.unwrap()["cs_code"], json!([{"rm_elem": "y"}]));
+        assert!(rules.page("https://c.example/").data.unwrap().get("cs_code").is_none());
+        assert_eq!(rules.page("about:blank"), Page::default());
+        // the one kind of script that goes before the page's own
+        let early = Page { once_var: true, ..Page::default() };
+        assert!(crate::page_scripts(&early, "1").1.unwrap().contains("go();"));
+    }
+
+    #[test]
+    fn a_site_that_joins_a_group() {
+        let mut rules = made_up(json!({"Group": {"domain": "###_made_up", "group": ["a.example"],
+            "exception": [{"domain": "b.example", "allow_cookies": 1}]}}));
+        let join = |domain: &str| Flex { domain: domain.into(), group: "###_made_up".into(), nofix: false };
+        assert!(rules.add_flex(&join("b.example")) && rules.add_flex(&join("c.example")));
+        assert!(!rules.add_flex(&join("c.example")), "it is one already");
+        assert!(!rules.request("https://b.example/", "", Kind::MainFrame).no_cookies);
+        assert!(rules.request("https://c.example/", "", Kind::MainFrame).no_cookies);
+    }
+
+    #[test]
+    fn languages() {
+        for (host, wanted) in [
+            ("www.thelocal.de", "en"),
+            ("a.com.br", "es.pt"),
+            ("a.de", "de"),
+            ("a.se", "fi.se"),
+            ("a.es", "es.pt"),
+            ("a.fr", "fr"),
+            ("a.it", "it"),
+            ("a.nl", "nl"),
+            ("a.pl", "pl"),
+            ("a.example", "en"),
+        ] {
+            assert_eq!(local_script(host, &HashMap::new()), wanted, "{host}");
+            let page = Page { data: Some(json!({})), local: wanted, ..Page::default() };
+            assert!(crate::page_scripts(&page, "1").0.is_some());
+        }
+    }
 }

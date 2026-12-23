@@ -220,5 +220,7 @@ mod tests {
             Some("https://www.example.com/a b")
         );
         assert_eq!(amp_redirect("https://www.google.com/search?q=amp"), None);
+        assert_eq!(amp_redirect("https://a-example.cdn.ampproject.org/xx/s/a.example/"), None);
+        assert_eq!(amp_redirect("https://a.example/amp/s/"), None);
     }
 }
