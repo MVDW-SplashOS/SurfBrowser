@@ -953,4 +953,48 @@ mod tests {
         assert_eq!(super::truncate(&"x".repeat(130)).chars().count(), super::MAX_TEXT + 1);
         assert_eq!(super::esc("a&b<"), "a&amp;b&lt;");
     }
+
+    #[gtk::test]
+    fn every_kind_of_row() {
+        use super::*;
+        adw::init().unwrap();
+        let node = |kind, name: &str, value: &str, shadow: &str| Node {
+            id: 1,
+            parent: Cell::new(0),
+            kind,
+            name: name.into(),
+            local: String::new(),
+            value: RefCell::new(value.into()),
+            attrs: RefCell::default(),
+            child_count: Cell::new(0),
+            children: gio::ListStore::new::<glib::BoxedAnyObject>(),
+            loaded: Cell::new(false),
+            requested: Cell::new(false),
+            shadow: shadow.into(),
+            shadow_free: Cell::new(true),
+        };
+        let manager = adw::StyleManager::default();
+        for scheme in [adw::ColorScheme::ForceDark, adw::ColorScheme::ForceLight] {
+            manager.set_color_scheme(scheme);
+            let p = palette();
+            assert_eq!(node(9, "", "", "").markup(), "#document");
+            assert!(node(11, "", "", "#shadow-root (open)").markup().contains("#shadow-root (open)"));
+            assert_eq!(node(7, "a&b", "", "").markup(), "a&amp;b");
+            assert!(node(3, "", " hi ", "").markup().contains("\"hi\""));
+            assert!(node(8, "", "note", "").markup().contains(p.comment));
+            assert!(node(10, "html", "", "").markup().contains("&lt;!DOCTYPE html"));
+            assert!(node(1, "BR", "", "").markup().ends_with("&gt;</span>"));
+        }
+        assert_ne!(
+            {
+                manager.set_color_scheme(adw::ColorScheme::ForceDark);
+                palette().tag
+            },
+            {
+                manager.set_color_scheme(adw::ColorScheme::ForceLight);
+                palette().tag
+            }
+        );
+        manager.set_color_scheme(adw::ColorScheme::Default);
+    }
 }

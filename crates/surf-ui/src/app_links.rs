@@ -153,3 +153,36 @@ fn launch(view: &WebView, app: &gio::AppInfo, link: &AppLink) {
         present(view, &dialog);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    fn an_app_that_does_not_start() {
+        adw::init().unwrap();
+        let view = WebView::new();
+        let window = adw::Window::builder().content(&view).build();
+        window.present();
+        let app =
+            gio::AppInfo::create_from_commandline("/nonexistent/app %u", Some("Gone"), gio::AppInfoCreateFlags::NONE)
+                .unwrap();
+        let link = AppLink {
+            scheme: "gone".into(),
+            url: "gone:x".into(),
+            origin: String::new(),
+            own_site: false,
+            clicked: true,
+        };
+        launch(&view, &app, &link);
+        let dialog = window.visible_dialog().and_downcast::<adw::AlertDialog>().unwrap();
+        assert_eq!(dialog.heading().as_deref(), Some("Could Not Open the App"));
+        dialog.force_close();
+        window.destroy();
+        // told no twice is told no once
+        refuse(&view);
+        refuse(&view);
+        assert!(refused(&view));
+        assert_eq!(REFUSED.with_borrow(|r| r.len()), 1);
+    }
+}

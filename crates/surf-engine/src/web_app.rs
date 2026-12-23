@@ -174,4 +174,14 @@ mod tests {
         assert_eq!(from_manifest(&other, "https://app.example/x").unwrap().url, "https://app.example/x");
         assert_eq!(from_manifest(&json!({"url": ""}), "https://app.example/x"), None);
     }
+
+    #[test]
+    fn odd_icons() {
+        let list = json!([
+            {"src": "mono.png", "purpose": "monochrome", "sizes": "256x256"},
+            {"src": "any.svg", "sizes": "any"},
+            {"src": "none.png"},
+        ]);
+        assert_eq!(icons(&list, "https://a.example/"), ["https://a.example/any.svg", "https://a.example/none.png"]);
+    }
 }

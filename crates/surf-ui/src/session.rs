@@ -299,7 +299,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
-    #[test]
+    #[gtk::test]
     fn what_was_offered_goes() {
         let window = |url: &str| SavedWindow {
             tabs: vec![SavedTab { url: url.into(), ..SavedTab::default() }],

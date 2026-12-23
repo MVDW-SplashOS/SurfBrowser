@@ -561,4 +561,13 @@ mod tests {
         std::fs::create_dir_all(address_file()).unwrap();
         assert!(addresses().is_empty());
     }
+
+    #[test]
+    fn expiries() {
+        assert_eq!(expiry("4/28"), Some(("04".into(), "2028".into())));
+        assert_eq!(expiry("0428"), expiry("2028-04"));
+        for bad in ["", "428", "13/28", "4/1999"] {
+            assert_eq!(expiry(bad), None, "{bad}");
+        }
+    }
 }

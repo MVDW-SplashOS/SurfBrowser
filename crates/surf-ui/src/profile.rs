@@ -132,4 +132,23 @@ mod tests {
         assert!(dir.join("adblock/lists/a.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn says_what_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("surf-profile-stays-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(empty_dir(&dir, &[])); // (there is none)
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "x").unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        // (root may do anything)
+        if std::fs::write(dir.join("b"), "x").is_err() {
+            assert!(!empty_dir(&dir, &[]));
+        }
+        mode(0o700);
+        assert!(empty_dir(&dir, &[]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

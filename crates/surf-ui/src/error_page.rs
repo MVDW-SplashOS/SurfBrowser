@@ -319,4 +319,15 @@ mod tests {
         );
         assert!(super::certificate_problem(-200, "a.example").contains("a.example"));
     }
+
+    #[test]
+    fn certificates() {
+        let problems: Vec<String> = [-200, -201, -202, -203, -206, -207, -210, -299]
+            .iter()
+            .map(|c| super::certificate_problem(*c, "x"))
+            .collect();
+        for (i, p) in problems.iter().enumerate() {
+            assert!(!p.is_empty() && !problems[..i].contains(p), "{p}");
+        }
+    }
 }

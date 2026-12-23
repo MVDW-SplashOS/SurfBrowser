@@ -133,4 +133,27 @@ mod tests {
         assert_eq!(host("file:///etc/passwd"), None);
         assert_eq!(host("https://..").as_deref(), None);
     }
+
+    #[gtk::test]
+    fn imports_other_formats() {
+        let ppm = b"P6 1 1 255\n\xff\x00\x00".to_vec();
+        let bytes = glib::Bytes::from(&[255u8, 0, 0, 255][..]);
+        let t = gdk::MemoryTexture::new(1, 1, gdk::MemoryFormat::R8g8b8a8, &bytes, 4);
+        let (png, tiff) = (t.save_to_png_bytes().to_vec(), t.save_to_tiff_bytes().to_vec());
+        let name = format!("tiff{}.example", std::process::id());
+        let icons = vec![
+            ("".to_string(), png.clone()),
+            (".hidden".to_string(), png.clone()),
+            ("a/b".to_string(), png.clone()),
+            ("bad.example".to_string(), b"not an image".to_vec()),
+            (name.clone(), tiff),
+            (name.clone(), ppm),
+        ];
+        assert_eq!(import(&icons), 1);
+        let file = dir().join(format!("{name}.png"));
+        assert!(std::fs::read(&file).unwrap().starts_with(b"\x89PNG"));
+        assert!(image(&format!("https://{name}/")).paintable().is_some());
+        assert!(image("https://nothing.example/").icon_name().is_some());
+        std::fs::remove_file(file).unwrap();
+    }
 }

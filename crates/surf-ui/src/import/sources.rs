@@ -800,4 +800,34 @@ mod tests {
         assert_eq!(labels, ["Chromium (Person 1)", "Chromium (Work)"]);
         std::fs::remove_dir_all(&home).unwrap();
     }
+
+    #[test]
+    fn broken_databases() {
+        let dir = temp("broken");
+        let work = temp("broken-work");
+        for name in ["places.sqlite", "favicons.sqlite", "Favicons", "History"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::write(dir.join("Bookmarks"), "{}").unwrap();
+        let said = |r: Result<(), String>, name: &str| assert!(r.unwrap_err().starts_with(name), "{name}");
+        said(firefox_icons(&dir, &work).map(|_| ()), "favicons.sqlite: ");
+        said(chromium_icons(&dir, &work).map(|_| ()), "Favicons: ");
+        said(read_firefox(&dir, &work, 0).map(|_| ()), "places.sqlite: ");
+        said(read_chromium(&dir, &work, 0).map(|_| ()), "History: ");
+        assert!(open_copy(&dir.join("none"), &work).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn odd_bookmarks() {
+        let node = serde_json::json!({"children": [
+            {"type": "separator"}, {"type": "url", "url": "javascript:1"},
+            {"type": "url", "url": "https://a.example/", "name": ""}
+        ]});
+        let mut out = Vec::new();
+        walk_chromium(&node, true, "", &mut Vec::new(), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "https://a.example/");
+    }
 }

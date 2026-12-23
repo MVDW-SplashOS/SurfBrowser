@@ -166,3 +166,20 @@ pub(crate) fn on_message(message: &Value) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    fn what_a_page_copied() {
+        let bytes = glib::Bytes::from(&[1u8, 2, 3, 255][..]);
+        let png = gdk::MemoryTexture::new(1, 1, gdk::MemoryFormat::R8g8b8a8, &bytes, 4).save_to_png_bytes();
+        let png = base64::engine::general_purpose::STANDARD.encode(png);
+        let all = provider(&json!({"png": png, "html": "<b>x</b>", "text": "x"})).unwrap().formats();
+        assert!(all.contain_mime_type("text/html"));
+        assert!(all.contains_type(gdk::Texture::static_type()) && all.contains_type(String::static_type()));
+        assert!(provider(&json!({"png": "not base64!"})).is_none());
+        assert!(provider(&json!({"png": "AAAA"})).is_none());
+    }
+}

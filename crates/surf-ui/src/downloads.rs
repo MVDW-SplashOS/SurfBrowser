@@ -645,4 +645,9 @@ mod tests {
         assert_eq!(ids("https://example.com/index.php"), ["page", "page-html"]);
         assert_eq!(ids("https://example.com/paper.pdf"), ["file"]);
     }
+
+    #[test]
+    fn a_page_without_a_name() {
+        assert_eq!(file_name("", "about:blank", "html"), "page.html");
+    }
 }

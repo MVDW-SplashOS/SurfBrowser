@@ -658,4 +658,22 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert_eq!((e[0].url.as_str(), e[1].visits, e[1].title.as_str()), ("https://b.example/", 3, "A"));
     }
+
+    #[test]
+    fn days() {
+        let now = glib::DateTime::now_local().unwrap();
+        assert_eq!(day_label(&now), "Today");
+        assert_eq!(day_label(&now.add_days(-1).unwrap()), "Yesterday");
+        let old = glib::DateTime::from_local(2020, 3, 5, 12, 0, 0.0).unwrap();
+        assert!(day_label(&old).contains(" 5 ") && day_label(&old).ends_with("2020"));
+    }
+
+    #[test]
+    fn nothing_to_look_for() {
+        let h = History::at(&temp());
+        assert!(h.search("  ", 5).is_empty());
+        assert!(contains_ci("anything", "") && contains_ci("CAF\u{c9}", "caf\u{e9}") && !contains_ci("a", "b"));
+        let visits = [("about:blank".to_string(), String::new(), 5), ("https://a.example/".to_string(), "A".into(), 5)];
+        assert_eq!(h.import(&visits), 1);
+    }
 }
