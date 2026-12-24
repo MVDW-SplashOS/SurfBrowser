@@ -1,6 +1,6 @@
 # Makes the content blocker's scriptlets and redirect stubs (resources.json)
-# from the newest uBlock Origin release, once a day, and publishes them on
-# the fixed "adblock-resources" release. The browser fetches that file daily
+# from the newest uBlock Origin release, every six hours, and publishes them on
+# the fixed "adblock-resources" release. The browser fetches that file twice a day
 # (surf-adblock update.rs, RESOURCES_URL): site fixes in uBO's lists,
 # YouTube's above all, call scriptlets that only new uBO releases have, and
 # the copy in the package is only as new as the package.
@@ -9,7 +9,7 @@ name: adblock resources
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 5 * * *"
+    - cron: "17 */6 * * *"
   push:
     branches:
       - main

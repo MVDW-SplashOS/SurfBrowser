@@ -25,14 +25,15 @@ pub const LISTS: &[(&str, &str)] = &[
 ];
 
 /// The scriptlets and redirect stubs (`resources.json`), made from the
-/// newest uBlock Origin release once a day by this project's
+/// newest uBlock Origin release a few times a day by this project's
 /// `adblock-resources` workflow. The package has a copy, but only as new as
 /// the package; site fixes (YouTube's above all) need current scriptlets.
 pub const RESOURCES_URL: &str =
     "https://github.com/MVDW-SplashOS/SurfBrowser/releases/download/adblock-resources/resources.json";
-const RESOURCES_AGE: Duration = Duration::from_secs(24 * 3600);
+/// As long as uBO's quick fixes, whose rules call these scriptlets.
+const RESOURCES_AGE: Duration = Duration::from_secs(12 * 3600);
 
-/// Whether `dir`'s resources.json is missing or older than a day.
+/// Whether `dir`'s resources.json is missing or older than [`RESOURCES_AGE`].
 pub fn resources_due(dir: &Path, now: SystemTime) -> bool {
     let Ok(when) = std::fs::metadata(dir.join("resources.json")).and_then(|m| m.modified()) else { return true };
     // (a file from the future, a clock that went back, is fresh)
