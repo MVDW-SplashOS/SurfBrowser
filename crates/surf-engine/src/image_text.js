@@ -24,6 +24,11 @@
   const priority = own(CSSStyleDeclaration.prototype.getPropertyPriority);
   const cut = own(String.prototype.slice), said = own(Selection.prototype.toString);
   const extent = own(Selection.prototype.setBaseAndExtent), forget = own(Selection.prototype.removeAllRanges);
+  const within = own(ShadowRoot.prototype.getSelection);
+  const anchor = get(Selection, 'anchorNode'), anchorAt = get(Selection, 'anchorOffset');
+  const focus = get(Selection, 'focusNode'), focusAt = get(Selection, 'focusOffset');
+  const rangeFrom = own(Range.prototype.setStart), rangeTo = own(Range.prototype.setEnd);
+  const rangeRect = own(Range.prototype.getBoundingClientRect);
   const selection = own(getSelection), setData = own(DataTransfer.prototype.setData);
   const path = own(Event.prototype.composedPath), stop = own(Event.prototype.stopImmediatePropagation);
   const later = setTimeout.bind(window), every = setInterval.bind(window);
@@ -256,9 +261,73 @@
 
   // ---- what is selected
   // { img, src, t, a, b, words: what the selection says } and its layer:
-  // the marks, and the text to select, which is not seen.
-  let shown = null;
-  const WORDS = 'position:absolute;inset:0;overflow:hidden;opacity:0;white-space:pre;font:4px/1 sans-serif;user-select:text';
+  // the marks, and the text to select, which is not seen but is where the
+  // image has it: what puts something at selected text (SplashOS's points to
+  // grab, screen readers) looks for it there.
+  let shown = null, away = false;
+  // (`away`: the pointer is not on the page. Nothing is taken from the page
+  // then, and what asks for the text at a point finds it.)
+  const layWords = (s, move = '', auto = away) => setCss(css(s.words), `position:absolute;left:0;top:0;width:${s.t.w}px;height:${s.t.h}px;transform-origin:0 0;transform:${move} ${s.fit};opacity:0;user-select:text;pointer-events:${auto ? 'auto' : 'none'}`);
+  // Every letter as wide as in the image, in lines that lie as they do there.
+  const LINE = 'position:absolute;left:0;top:0;white-space:pre;transform-origin:0 0;';
+  const write = (words, t) => {
+    const nodes = [], spans = [], sizes = [];
+    for (let i = 0; i < t.lines.length; i++) {
+      const l = t.lines[i], line = make(doc, 'div'), q = l.quad;
+      const high = max(1, hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]));
+      // (written from the right)
+      const back = l.cells.length > 1 && l.cells[1][0] < l.cells[0][0];
+      sizes[i] = { line, high, css: `${LINE}height:${high}px;font:${high / 1.2}px/${high}px sans-serif;direction:${back ? 'rtl' : 'ltr'};` };
+      setCss(css(line), sizes[i].css);
+      nodes[i] = [];
+      spans[i] = [];
+      for (let k = 0; k < l.text.length; k++) {
+        const span = make(doc, 'span'), node = makeText(doc, l.text[k]);
+        append(span, node);
+        append(line, span);
+        spans[i][k] = span;
+        nodes[i][k] = node;
+      }
+      if (l.after) append(line, nodes[i][l.text.length] = makeText(doc, l.after));
+      append(words, line);
+    }
+    return { nodes, spans, lines: sizes, spread: () => {
+      // (first all that is measured, then all that changes)
+      const k = rect(words).width / t.w || 1, wide = [];
+      for (let i = 0; i < spans.length; i++) {
+        wide[i] = [];
+        for (let j = 0; j < spans[i].length; j++) wide[i][j] = rect(spans[i][j]).width / k;
+      }
+      for (let i = 0; i < spans.length; i++) {
+        const { line, high, css: how } = sizes[i], { quad: q, cells } = t.lines[i];
+        const long = hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) || 1;
+        const m = [(q[1][0] - q[0][0]) / long, (q[1][1] - q[0][1]) / long, (q[3][0] - q[0][0]) / high, (q[3][1] - q[0][1]) / high, q[0][0], q[0][1]];
+        setCss(css(line), `${how}width:${long}px;transform:matrix(${m.join(',')})`);
+        for (let j = 0; j < spans[i].length; j++) {
+          setStyle(css(spans[i][j]), 'letter-spacing', (cells[j][1] - cells[j][0]) * long - wide[i][j] + 'px');
+        }
+      }
+    } };
+  };
+  // Where a place in the text is in the layer, and the other way.
+  const inLayer = (s, [i, k]) => {
+    const all = s.nodes[i], n = s.t.lines[i].text.length;
+    return k < n ? [all[k], 0] : [all[n - 1], s.t.lines[i].text[n - 1].length];
+  };
+  const inText = (s, node, offset) => {
+    for (let i = 0; i < s.nodes.length; i++) {
+      const letters = s.t.lines[i].text, n = letters.length;
+      if (node === s.lines[i].line) return [i, min(n, offset)];
+      for (let k = 0; k < n; k++) {
+        if (node === s.nodes[i][k]) return [i, offset >= letters[k].length ? k + 1 : k];
+        if (node === s.spans[i][k]) return [i, offset ? k + 1 : k];
+      }
+      if (node === s.nodes[i][n]) return [i, n];
+    }
+    if (node !== s.words) return null;
+    const last = s.nodes.length - 1;
+    return offset <= last ? [offset, 0] : [last, s.t.lines[last].text.length];
+  };
   const follow = () => {
     const s = shown;
     if (!s) return;
@@ -268,26 +337,23 @@
     const o = rect(s.host), clip = p.clip;
     const inset = [clip[1] - p.y, p.x + p.w - clip[2], p.y + p.h - clip[3], clip[0] - p.x].map(v => max(0, v) + 'px').join(' ');
     setCss(css(s.box), `position:absolute;left:${p.x - o.left}px;top:${p.y - o.top}px;width:${p.w}px;height:${p.h}px;clip-path:inset(${inset})`);
+    s.fit = `scale(${p.w / s.t.w},${p.h / s.t.h})`;
+    if (!s.menu) layWords(s);
   };
   const open = (img, t) => {
     close();
     const div = () => make(doc, 'div'), svg = name => makeNS(doc, 'http://www.w3.org/2000/svg', name);
     const host = make(doc, 'surf-image-text');
     setCss(css(host), 'all:initial!important;position:absolute!important;left:0!important;top:0!important;z-index:2147483647!important;pointer-events:none!important;user-select:text!important');
-    // (nothing to read out: it has no place of its own on the image)
-    attr(host, 'aria-hidden', 'true');
     const root = attach(host, { mode: 'closed' }), box = div(), words = div(), shield = div();
     const drawing = svg('svg'), mark = svg('path');
     attr(drawing, 'viewBox', `0 0 ${t.w} ${t.h}`);
     attr(drawing, 'preserveAspectRatio', 'none');
     drawing.style.cssText = 'position:absolute;width:100%;height:100%';
     mark.style.cssText = 'fill:AccentColor;fill-opacity:.4';
-    setCss(css(words), WORDS);
     // while dragging: the pointer keeps its shape, wherever it goes
     setCss(css(shield), 'position:fixed;inset:0;cursor:text;pointer-events:auto');
-    const node = makeText(doc, t.all);
     append(drawing, mark);
-    append(words, node);
     append(box, drawing);
     append(box, words);
     append(root, box);
@@ -296,9 +362,11 @@
     let over = doc.documentElement;
     for (let e = img.parentElement; e; e = e.parentElement) if (e.matches(':modal, :popover-open, :fullscreen')) { over = e; break; }
     append(over, host);
-    shown = { img, src: source(img), t, host, box, node, words, shield, mark, words_said: '', a: null, b: null };
+    const fit = write(words, t);
+    shown = { img, src: source(img), t, host, root, box, nodes: fit.nodes, spans: fit.spans, lines: fit.lines, words, shield, mark, words_said: '', a: null, b: null, fit: '' };
     shown.timer = every(follow, 300);
     follow();
+    if (shown) fit.spread();
   };
   const close = () => {
     const s = shown;
@@ -307,15 +375,17 @@
     clearInterval(s.timer);
     remove(s.host);
   };
-  const unit = (t, s) => t.from[s[0]] + t.at[s[0]][s[1]];
-  const select = (a, b) => {
-    const s = shown;
+  const paint = (s, a, b) => {
     s.a = a;
     s.b = b;
     let d = '';
     for (const q of marks(s.t, a, b)) d += 'M' + q.map(p => p.join(' ')).join('L') + 'Z';
     attr(s.mark, 'd', d);
-    extent(selection(window), s.node, unit(s.t, a), s.node, unit(s.t, b));
+  };
+  const select = (a, b) => {
+    const s = shown, [from, i] = inLayer(s, a), [to, k] = inLayer(s, b);
+    paint(s, a, b);
+    extent(selection(window), from, i, to, k);
     s.words_said = said(selection(window));
   };
   // The user let go: the menu can offer it too.
@@ -331,15 +401,16 @@
     }
     report(string({ text: s.words_said, parts: out }));
   };
-  // For the menu to be about the selection, its letters must be where the
-  // pointer is (elsewhere they are small, in a corner of the image).
+  // For the menu to be about the selection, one of its letters must be where
+  // the pointer is (that can be between two lines).
   const under = (s, x, y) => {
-    const first = before(s.a, s.b) ? s.a : s.b, at = unit(s.t, first), letter = new Range();
-    letter.setStart(s.node, at);
-    letter.setEnd(s.node, at + 1);
-    const r = letter.getBoundingClientRect(), o = rect(s.words), k = 8;
+    const [[i, k0]] = parts(s.t, s.a, s.b), node = s.nodes[i][k0], letter = new Range();
+    rangeFrom(letter, node, 0);
+    rangeTo(letter, node, s.t.lines[i].text[k0].length);
+    const r = rangeRect(letter), o = rect(s.words), k = 8;
     const to = (p, from, size, origin) => p - origin - (from + size / 2 - origin) * k;
-    setCss(css(s.words), `${WORDS};overflow:visible;pointer-events:auto;transform-origin:0 0;transform:translate(${to(x, r.x, r.width, o.x)}px,${to(y, r.y, r.height, o.y)}px) scale(${k})`);
+    s.menu = true;
+    layWords(s, `translate(${to(x, r.x, r.width, o.x)}px,${to(y, r.y, r.height, o.y)}px) scale(${k})`, true);
   };
   const marked = (x, y) => {
     const s = shown, p = s && s.a && place(s.img);
@@ -390,8 +461,14 @@
     if (hovered && last && !press && known[source(hovered)] === k) shape(spotted(hovered, last.x, last.y) ? last.e : null);
   };
 
+  const pointer = here => {
+    if (away !== here) return;
+    away = !here;
+    if (shown) layWords(shown);
+  };
   const hear = (name, f) => addEventListener(name, e => { if (e.isTrusted) f(e); }, true);
   hear('pointerdown', e => {
+    pointer(true);
     press = late = null;
     swallow = false;
     if (e.pointerType === 'touch') return;
@@ -400,7 +477,7 @@
       const s = shown;
       under(s, e.clientX, e.clientY);
       press = { menu: true };
-      later(() => { setCss(css(s.words), WORDS); if (press && press.menu) press = null; }, 500);
+      later(() => { s.menu = false; layWords(s); if (press && press.menu) press = null; }, 500);
       return;
     }
     if (e.button !== 0 || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -440,6 +517,7 @@
     return true;
   };
   hear('pointermove', e => {
+    pointer(true);
     if (e.pointerType === 'touch') return;
     if (move(e)) stop(e);
     else if (!e.buttons) look(e);
@@ -472,10 +550,20 @@
     });
   }
   hear('dragstart', e => { if (press && !press.menu) e.preventDefault(); });
-  hear('pointerout', e => { if (!e.relatedTarget && !press) { hovered = null; shape(null); } });
+  hear('pointerout', e => { if (!e.relatedTarget && !press) { hovered = null; shape(null); pointer(false); } });
 
   doc.addEventListener('selectionchange', () => {
-    if (shown && !(press && press.begun) && said(selection(window)) !== shown.words_said) close();
+    const s = shown;
+    if (!s || (press && press.begun)) return;
+    const now = said(selection(window));
+    if (now === s.words_said) return;
+    // another part of the same text (a point at its end was dragged)
+    const of = now && within(s.root);
+    const a = of && anchor(of) && inText(s, anchor(of), anchorAt(of)), b = a && inText(s, focus(of), focusAt(of));
+    if (!b || (a[0] === b[0] && a[1] === b[1])) return close();
+    paint(s, a, b);
+    s.words_said = now;
+    selected();
   }, true);
   // only the words: how they look here is nothing to paste
   hear('copy', e => {
