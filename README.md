@@ -135,6 +135,19 @@ work; with SplashOS's CEF it reports each step to Surf (`surf-engine/src/webauth
 (conditional mediation) get them in the list of accounts there: "Use a
 Passkey…".
 
+### Text in images
+
+Right-click an image → **Text in Image…** shows it with its text to select
+(double click: a word, three times: the line): copy it, search for it in a new
+tab, or translate it. [SplashOCR](https://github.com/MVDW-SplashOS/SplashOCR)
+reads it on this computer (the program `splash-ocr`; without it the item is
+not there). Translate puts the text in a page of its own in the user's runtime
+folder, which Surf translates as any other, also here; it asks for the
+languages when it is not sure (`surf-ui/src/image_text.rs`,
+`translate/mod.rs`). SplashMedia's Text in Picture opens such pages too,
+and searches with `surf-browser --search=WORDS`. Tor
+windows do not translate.
+
 ### Devices, task manager, memory saver, reader view
 
 Sites that ask for a USB, serial, HID or Bluetooth device (WebUSB, Web

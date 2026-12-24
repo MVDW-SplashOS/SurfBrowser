@@ -21,6 +21,7 @@ surf-engine.workspace = true
 cef-dll-sys.workspace = true
 surf-extensions.workspace = true
 ureq.workspace = true
+splash-ocr-client.workspace = true
 sha1_smol = "1"
 # (gtk-rs moved its Unix-only parts out of gio and glib)
 gio-unix = "0.22"

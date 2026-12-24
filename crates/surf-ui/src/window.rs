@@ -2945,6 +2945,15 @@ impl Inner {
                 w.add_tab(&address::search(&words, &self.prefs.search_template()), true);
                 w.window.present();
             }
+            Command::Translate(paragraphs) => match splash_ocr_client::save_page(&paragraphs) {
+                Ok(page) => {
+                    // (translate/mod.rs knows such a page)
+                    let w = self.tab_window();
+                    w.add_tab(&gio::File::for_path(page).uri(), true);
+                    w.window.present();
+                }
+                Err(e) => log::warn!("text of an image: {e}"),
+            },
             Command::SavePage => downloads::save_page(self.window.upcast_ref(), view),
             Command::BookmarkPage => self.bookmark_current(),
             Command::Print => crate::print::print(self.window.upcast_ref(), view, ""),

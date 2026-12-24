@@ -128,7 +128,7 @@ pub(crate) fn on_context_created(frame: &mut Frame, context: &mut V8Context) {
     if url == BASE {
         let code = format!("report => {}(report, '{BASE}')", include_str!("../translate/host.js").trim_end());
         crate::logins::watch(frame, context, HOST, &code.replacen("report => (", "(report) => (", 1));
-    } else if url.starts_with("http") {
+    } else if url.starts_with("http") || url.starts_with("file:") {
         crate::logins::watch(frame, context, TRANSLATE, include_str!("../translate/watch.js"));
     }
 }
@@ -151,6 +151,12 @@ fn language(lang: &str, text: &str) -> Option<String> {
         (Some(f), _) => Some(f.to_string()),
         (None, _) => said,
     }
+}
+
+/// What language a few words are in, and whether that is certain.
+pub fn guess_language(text: &str) -> Option<(String, bool)> {
+    let found = whatlang::detect(text)?;
+    Some((code(found.lang())?.to_string(), found.is_reliable()))
 }
 
 fn code(lang: whatlang::Lang) -> Option<&'static str> {
@@ -558,6 +564,8 @@ mod tests {
         assert_eq!(language("zh-TW", "").as_deref(), Some("zh-Hant"));
         assert_eq!(language("no", "").as_deref(), Some("nb"));
         assert_eq!(language("", "Menu"), None);
+        assert_eq!(guess_language(dutch), Some(("nl".into(), true)));
+        assert_eq!(guess_language("12 + 3"), None);
     }
 
     #[test]

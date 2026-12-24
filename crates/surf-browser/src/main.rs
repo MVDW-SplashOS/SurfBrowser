@@ -102,8 +102,12 @@ fn run() -> ExitCode {
     let prefs = Prefs::load();
     set_custom_filters(prefs.custom_filters());
     let search = prefs.search_template();
-    let uris: Vec<String> =
-        args.iter().skip(1).filter(|a| !a.starts_with("--")).filter_map(|a| address::to_uri(a, &search)).collect();
+    // (--search=WORDS: from other apps, never taken as an address)
+    let uri = |a: &String| match a.strip_prefix("--search=") {
+        Some(words) => Some(address::search(words, &search)),
+        None => address::to_uri(a, &search).filter(|_| !a.starts_with("--")),
+    };
+    let uris: Vec<String> = args.iter().skip(1).filter_map(uri).collect();
 
     // a website installed as an app (web_apps.rs)
     let web_app = args.iter().find_map(|a| a.strip_prefix("--app=")).and_then(surf_ui::web_apps::find);

@@ -19,6 +19,8 @@ pub enum Command {
     TorWindow(String),
     /// Search the web for the words, in a new tab.
     Search(String),
+    /// These paragraphs as a page, translated.
+    Translate(Vec<String>),
     BookmarkPage,
     SavePage,
     Print,
@@ -105,6 +107,11 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
                     })
                 }),
             );
+            if splash_ocr_client::available() {
+                let (v5, s5, run5) = (v.clone(), src.clone(), run.clone());
+                let open = move || crate::image_text::open(&v5, &s5, run5.clone());
+                add(&s, "Text in Image…", "image-text", true, Box::new(open));
+            }
         }
         let (v2, s2) = (v.clone(), src.clone());
         add(&s, &format!("Copy {noun} Address"), "media-copy", openable, Box::new(move || v2.copy_text(&s2)));
