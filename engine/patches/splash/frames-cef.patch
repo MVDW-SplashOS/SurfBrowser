@@ -1,0 +1,51 @@
+--- a/libcef/browser/osr/render_widget_host_view_osr.cc
++++ b/libcef/browser/osr/render_widget_host_view_osr.cc
+@@ -36,6 +36,7 @@
+ #include "content/browser/bad_message.h"
+ #include "content/browser/gpu/gpu_data_manager_impl.h"
+ #include "content/browser/renderer_host/delegated_frame_host.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "content/browser/renderer_host/dip_util.h"
+ #include "content/browser/renderer_host/input/motion_event_web.h"
+ #include "content/browser/renderer_host/input/synthetic_gesture_target_base.h"
+@@ -1091,6 +1092,11 @@
+   }
+ }
+ 
++void CefRenderWidgetHostViewOSR::OnFrameDropped() {
++  // (the client's next request is for a frame of the new GPU process)
++  begin_frame_request_state_.Cancel();
++}
++
+ void CefRenderWidgetHostViewOSR::OnRenderFrameMetadataChangedAfterActivation(
+     base::TimeTicks activation_time) {
+   auto metadata =
+@@ -1265,10 +1271,16 @@
+   }
+ 
+   if (compositor_) {
++    // SplashOS: a GPU process that ends takes the acknowledgement with it.
++    // Without the drop handler the request stayed pending for good, and the
++    // page was never drawn again.
+     compositor_->IssueExternalBeginFrame(
+         begin_frame_args,
+-        base::BindOnce(&CefRenderWidgetHostViewOSR::OnFrameComplete,
+-                       weak_ptr_factory_.GetWeakPtr()));
++        mojo::WrapCallbackWithDropHandler(
++            base::BindOnce(&CefRenderWidgetHostViewOSR::OnFrameComplete,
++                           weak_ptr_factory_.GetWeakPtr()),
++            base::BindOnce(&CefRenderWidgetHostViewOSR::OnFrameDropped,
++                           weak_ptr_factory_.GetWeakPtr())));
+   } else {
+     begin_frame_request_state_.Cancel();
+   }
+--- a/libcef/browser/osr/render_widget_host_view_osr.h
++++ b/libcef/browser/osr/render_widget_host_view_osr.h
+@@ -218,6 +218,7 @@
+   void CancelSuccessfulPresentationTimeRequestForHostAndDelegate() override;
+ 
+   void OnFrameComplete(const viz::BeginFrameAck& ack);
++  void OnFrameDropped();
+ 
+   // RenderFrameMetadataProvider::Observer implementation.
+   void OnRenderFrameMetadataChangedBeforeActivation(
