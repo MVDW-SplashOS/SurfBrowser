@@ -34,6 +34,7 @@ use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::resources::{PermissionMask, Resource};
 
+mod conditions;
 pub mod update;
 
 /// uBO's own lists may use trusted scriptlets (`requiresTrust`); that is how
@@ -246,7 +247,7 @@ type ListsAndResources = (Vec<List>, Vec<Resource>);
 
 const CACHE_FILE: &str = "engine.bin";
 /// Bump when the cache layout or the way engines are built changes.
-const CACHE_MAGIC: &[u8] = b"surf-adblock-cache 1\n";
+const CACHE_MAGIC: &[u8] = b"surf-adblock-cache 2\n";
 
 /// FNV-1a over everything an engine is built from (stable across builds,
 /// unlike std's hasher).
@@ -305,7 +306,7 @@ fn filter_set(lists: &[List], rule_types: RuleTypes) -> FilterSet {
             permissions: if list.trusted { TRUSTED } else { PermissionMask::default() },
             ..Default::default()
         };
-        set.add_filter_list(list.text.clone(), opts);
+        set.add_filter_list(conditions::apply(&list.text), opts);
     }
     set
 }
@@ -469,6 +470,29 @@ site.test##+js(trusted-set-constant, trustedFlag, 42)
         assert!(page(true).contains(r#"trustedSetConstant("trustedFlag", "42")"#));
     }
 
+    /// As uBO has it: one of its YouTube rules is for Firefox alone.
+    #[test]
+    fn rules_for_other_browsers_are_left_out() {
+        let text = "\
+!#if !env_mv3
+!#if env_firefox
+site.test##+js(set-constant, forFirefox, true)
+||firefox.test^
+!#else
+site.test##+js(set-constant, forOthers, true)
+||others.test^
+!#endif
+!#endif
+";
+        let b = Blocker::new(&[List { name: "test".into(), text: text.into(), trusted: true }], resources());
+        let script =
+            Cosmetic::from_blobs(b.cosmetic_blob(), b.resources_json()).unwrap().page("http://site.test/").script;
+        assert!(script.contains("forOthers") && !script.contains("forFirefox"));
+        let check = |url| b.check(url, "http://site.test/", "script", "get");
+        assert_eq!(check("http://firefox.test/a.js"), Decision::Allow);
+        assert_eq!(check("http://others.test/a.js"), Decision::Block);
+    }
+
     #[test]
     fn cache_roundtrip() {
         let root = std::env::temp_dir().join(format!("surf-adblock-cache-{}", std::process::id()));
@@ -497,7 +521,7 @@ site.test##+js(trusted-set-constant, trustedFlag, 42)
         assert!(!rebuilt.summary().contains("cached"));
         assert_eq!(rebuilt.check("http://new.test/x.js", page, "script", "get"), Decision::Block);
         // a broken cache is only a rebuild
-        std::fs::write(cache.join(CACHE_FILE), b"surf-adblock-cache 1\ngarbage").unwrap();
+        std::fs::write(cache.join(CACHE_FILE), b"surf-adblock-cache 2\ngarbage").unwrap();
         assert!(!Blocker::load_dirs_cached(&[&dir], &cache, Vec::new()).unwrap().unwrap().summary().contains("cached"));
         let _ = std::fs::remove_dir_all(root);
     }
