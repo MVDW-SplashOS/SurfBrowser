@@ -39,12 +39,36 @@ const PNG_JS: &str = "(async (b64, type) => { \
     return await new Promise((ok, no) => { const r = new FileReader(); \
       r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(png); }); })";
 
+/// An image of a page.
+struct Image {
+    /// Decoded, unless nobody could.
+    texture: Option<gdk::Texture>,
+    /// As it came.
+    mime: String,
+    bytes: Vec<u8>,
+}
+
 impl WebView {
     /// Puts the image at `src` (the page's) on the clipboard; `done` hears
     /// whether it could.
     pub fn copy_image(&self, src: &str, done: impl FnOnce(Result<(), String>) + 'static) {
+        let view = self.downgrade();
+        self.image(src, move |image| {
+            let Some(view) = view.upgrade() else { return };
+            done(image.and_then(|i| view.set_clipboard(i)));
+        });
+    }
+
+    /// The image at `src` (the page's), decoded.
+    pub fn image_texture(&self, src: &str, done: impl FnOnce(Result<gdk::Texture, String>) + 'static) {
+        self.image(src, move |image| {
+            done(image.and_then(|i| i.texture.ok_or_else(|| format!("not an image ({})", i.mime))));
+        });
+    }
+
+    fn image(&self, src: &str, done: impl FnOnce(Result<Image, String>) + 'static) {
         if let Some(image) = data_url(src) {
-            return self.put_image(image, done);
+            return self.decode_image(image, done);
         }
         let Some(devtools) = self.devtools() else { return done(Err("The page is not open".into())) };
         let (view, url) = (self.downgrade(), src.to_string());
@@ -53,7 +77,7 @@ impl WebView {
             let src = url;
             let Some(view) = view.upgrade() else { return };
             if let Some(image) = found {
-                return view.put_image(image, done);
+                return view.decode_image(image, done);
             }
             // not one it loaded: the page fetches it
             let expression = format!("{FETCH_JS}({})", Value::String(src.clone()));
@@ -63,41 +87,40 @@ impl WebView {
                 drop(session);
                 let image = r.ok().and_then(|v| v["result"]["value"].as_str().and_then(data_url));
                 match (weak.upgrade(), image) {
-                    (Some(view), Some(image)) => view.put_image(image, done),
+                    (Some(view), Some(image)) => view.decode_image(image, done),
                     _ => done(Err(format!("{src}: the image could not be read"))),
                 }
             });
         });
     }
 
-    /// Decodes the image (GDK, else Chromium) and puts it on the clipboard.
-    fn put_image(&self, (mime, bytes): (String, Vec<u8>), done: impl FnOnce(Result<(), String>) + 'static) {
+    /// Decodes the image: GDK, else Chromium.
+    fn decode_image(&self, (mime, bytes): (String, Vec<u8>), done: impl FnOnce(Result<Image, String>) + 'static) {
         if let Some(texture) = texture(&bytes) {
-            return done(self.set_clipboard(Some(texture), &mime, bytes));
+            return done(Ok(Image { texture: Some(texture), mime, bytes }));
         }
         let Some(devtools) = self.devtools().filter(|_| mime.starts_with("image/")) else {
-            return done(self.set_clipboard(None, &mime, bytes));
+            return done(Ok(Image { texture: None, mime, bytes }));
         };
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let expression = format!("{PNG_JS}({}, {})", Value::String(b64), Value::String(mime.clone()));
         let params = json!({"expression": expression, "awaitPromise": true, "returnByValue": true});
-        let (session, view) = (devtools.clone(), self.downgrade());
+        let session = devtools.clone();
         devtools.call("Runtime.evaluate", params, move |r| {
             drop(session);
-            let Some(view) = view.upgrade() else { return };
             let png = r.ok().and_then(|v| v["result"]["value"].as_str().and_then(data_url));
             if png.is_none() {
-                log::info!("copy image: {mime} not decoded: copied as it is");
+                log::info!("image: {mime} not decoded");
             }
-            done(view.set_clipboard(png.and_then(|(_, png)| texture(&png)), &mime, bytes));
+            done(Ok(Image { texture: png.and_then(|(_, png)| texture(&png)), mime, bytes }));
         });
     }
 
-    fn set_clipboard(&self, texture: Option<gdk::Texture>, mime: &str, bytes: Vec<u8>) -> Result<(), String> {
+    fn set_clipboard(&self, Image { texture, mime, bytes }: Image) -> Result<(), String> {
         let mut providers: Vec<_> = texture.iter().map(|t| gdk::ContentProvider::for_value(&t.to_value())).collect();
         // (as it came too: image/webp, image/gif… for apps that take those)
         if mime.starts_with("image/") {
-            providers.push(gdk::ContentProvider::for_bytes(mime, &glib::Bytes::from_owned(bytes)));
+            providers.push(gdk::ContentProvider::for_bytes(&mime, &glib::Bytes::from_owned(bytes)));
         }
         if providers.is_empty() {
             return Err(format!("not an image ({mime})"));

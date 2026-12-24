@@ -119,7 +119,7 @@ pub use tor::{
     start as retry_tor, tor_status,
 };
 pub use touch::{Phase, Swipe, set_swipe_handler};
-pub use translate::{TranslationEvent, TranslationModel, set_translation_handler, unpack};
+pub use translate::{TranslationEvent, TranslationModel, guess_language, set_translation_handler, unpack};
 pub use web_app::WebAppInfo;
 pub use webauthn::{
     OfferedPasskey, PasskeyOffer, WebAuthnAccount, WebAuthnChoice, WebAuthnPin, WebAuthnStep,

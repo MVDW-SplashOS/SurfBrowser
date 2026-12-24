@@ -2140,6 +2140,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
+name = "splash-ocr-client"
+version = "0.1.0"
+source = "git+https://github.com/MVDW-SplashOS/SplashOCR#c1e4ebb85de582c8fad2c1168c58e7c748b1d33d"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2263,6 +2271,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1_smol",
+ "splash-ocr-client",
  "surf-engine",
  "surf-extensions",
  "ureq",

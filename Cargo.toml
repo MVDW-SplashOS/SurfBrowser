@@ -41,4 +41,6 @@ cbc = "0.2"
 fancy-regex = "0.22"
 # filter list updates and other fetches (surf-ui http.rs); rustls on aws-lc,
 # as download-cef has it for the build already
+# text in images: what splash-ocr reads, and selecting it
+splash-ocr-client = { git = "https://github.com/MVDW-SplashOS/SplashOCR" }
 ureq = { version = "3", default-features = false, features = ["rustls"] }

@@ -85,6 +85,10 @@ fn on_event(view: &WebView, event: TranslationEvent) {
     match event {
         TranslationEvent::Page(language) => {
             update(view, |p| *p = Page { language: language.clone(), turn: p.turn + 1, ..Page::default() });
+            // text of an image, opened as a page for this
+            if let Some(text) = splash_ocr_client::saved_text(&view.uri()).filter(|_| !view.is_tor()) {
+                return translate_text(view, language, &text);
+            }
             if let Some(from) = language.filter(|l| always().contains(l)) {
                 let to = own_language();
                 if from != to {
@@ -98,6 +102,20 @@ fn on_event(view: &WebView, event: TranslationEvent) {
             }
         }
         TranslationEvent::Failed(why) => update(view, |p| p.status = Status::Failed(why)),
+    }
+}
+
+/// To the user's language, or asks when it is not sure what it is in.
+fn translate_text(view: &WebView, language: Option<String>, text: &str) {
+    let guess = surf_engine::guess_language(text).filter(|(l, _)| models::name(l).is_some());
+    let sure = language.is_some() || guess.as_ref().is_some_and(|g| g.1);
+    let to = own_language();
+    match language.or(guess.map(|g| g.0)) {
+        Some(from) if sure && from != to => translate(view, &from, &to),
+        from => {
+            update(view, |p| p.language = from);
+            let _ = view.activate_action("win.translate", None);
+        }
     }
 }
 
