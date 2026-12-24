@@ -67,19 +67,17 @@ jobs:
 
       - name: Vendor the crate dependencies
         run: |
-          cargo vendor --locked vendor > /dev/null
+          # cargo prints the source replacement for every source it vendored:
+          # crates.io and each git dependency (splash-ocr-client).
           # keep CEF_PATH ([env]); the recipe sets its own
-          cat >> .cargo/config.toml << 'EOF2'
-
-          [source.crates-io]
-          replace-with = "vendored-sources"
-
-          [source.vendored-sources]
-          directory = "vendor"
-          EOF2
+          cargo vendor --locked vendor > vendor-config.toml
+          { echo; cat vendor-config.toml; } >> .cargo/config.toml
+          cat .cargo/config.toml
 
       - name: Verification build (offline, vendored)
-        run: cargo build --release --offline -p surf-browser
+        # an empty cargo home, as on the build machine: crates or git checkouts
+        # that the vendor step downloaded must not hide a missing one
+        run: CARGO_HOME="$(mktemp -d)" cargo build --release --offline -p surf-browser
 
       - name: Content blocking data
         run: |
