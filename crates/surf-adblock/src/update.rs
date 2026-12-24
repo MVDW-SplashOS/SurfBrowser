@@ -198,6 +198,19 @@ mod tests {
     }
 
     #[test]
+    fn scriptlets_are_as_fresh_as_the_quick_fixes() {
+        // new rules call new scriptlets: these must not come later
+        let quick_fixes = expires("! Title: uBlock filters – Quick fixes\n! Expires: 12 hours\n");
+        assert!(RESOURCES_AGE <= quick_fixes);
+        let dir = temp("fresh-resources");
+        std::fs::write(dir.join("resources.json"), "[]").unwrap();
+        let now = SystemTime::now();
+        assert!(!resources_due(&dir, now + quick_fixes - Duration::from_secs(3600)));
+        assert!(resources_due(&dir, now + quick_fixes + Duration::from_secs(60)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn lists_say_when_they_expire() {
         assert_eq!(expires("[Adblock Plus 2.0]\n! Expires: 12 hours\n"), Duration::from_secs(12 * 3600));
         assert_eq!(

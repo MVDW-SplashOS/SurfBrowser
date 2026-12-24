@@ -1,5 +1,6 @@
 """Content blocking, dangerous sites, and HTTPS."""
 
+import base64
 import json
 import os
 import time
@@ -47,6 +48,47 @@ class BlockingTest(SurfTest):
             lambda: surf.go(self.web.url("/")).js("getComputedStyle(document.querySelector('#p')).display") == "none",
             30,
         )
+
+
+class StubsTest(SurfTest):
+    """Blocked requests answered with a stub (`$redirect`): the page can read
+    it however it asks. YouTube asks doubleclick.net with cookies; a stub that
+    fails there tells it of a content blocker."""
+
+    pages = {
+        "/": "<title>Videos</title>",
+        "http://surf-ads.net/id": (200, {"Access-Control-Allow-Origin": "*"}, ("text/plain", "from the site")),
+    }
+
+    @classmethod
+    def before(cls):
+        folder = os.path.join(cls.surf.data, "adblock")
+        os.makedirs(os.path.join(folder, "lists"))
+        with open(os.path.join(folder, "lists/test.txt"), "w") as f:
+            f.write("! Title: Test\n||surf-ads.net^$xmlhttprequest,redirect=noop.txt\n")
+        stub = {"name": "noop.txt", "aliases": [], "kind": {"mime": "text/plain"}, "content": base64.b64encode(b"stub").decode()}
+        with open(os.path.join(folder, "resources.json"), "w") as f:
+            json.dump([stub], f)
+
+    ASK = "fetch('http://surf-ads.net/id', {credentials: '%s'}).then(r => r.text(), e => 'failed: ' + e.message)"
+
+    def test_with_and_without_cookies(self):
+        page = self.surf.go(self.web.url("/"))
+        for credentials in ("omit", "include"):
+            with self.subTest(credentials=credentials):
+                self.assertEqual(page.js(self.ASK % credentials), "stub")
+        self.assertFalse([u for _, u in self.web.requests if "surf-ads.net" in u])
+
+    def test_from_a_sandboxed_frame(self):
+        """Its origin is the word null."""
+        page = self.surf.go(self.web.url("/"))
+        script = f"{self.ASK % 'include'}.then(t => parent.postMessage(t, '*'))"
+        answer = page.js(
+            "new Promise(r => { addEventListener('message', e => r(e.data), {once: true});"
+            " const f = document.createElement('iframe'); f.sandbox = 'allow-scripts';"
+            f" f.srcdoc = '<script>' + {json.dumps(script)} + '</' + 'script>'; document.body.append(f) }})"
+        )
+        self.assertEqual(answer, "stub")
 
 
 class DangerousSitesTest(SurfTest):
