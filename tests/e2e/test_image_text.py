@@ -136,6 +136,8 @@ class ImageTextTest(SurfTest):
         self.drag("#i", (self.letter(3), 31), (self.letter(7), 31))
         self.selected("chat")
         self.assertEqual(self.page.js("document.querySelector('surf-image-text').shadowRoot"), None)
+        # (apps that put something at selected text would put it elsewhere)
+        self.assertEqual(self.page.js("document.querySelector('surf-image-text').ariaHidden"), "true")
         self.assertNotIn("dragstart", self.page.js("log"))
         self.assertNotIn("click", self.page.js("log"))
         # on to the next line, and backwards
