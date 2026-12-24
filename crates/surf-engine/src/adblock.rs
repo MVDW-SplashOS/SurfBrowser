@@ -146,7 +146,9 @@ fn decide(frame: Option<&Frame>, request: &Request, initiator: Option<&CefString
         Decision::Allow => return None,
         Decision::Block => Action::Block,
         Decision::Rewrite(to) => Action::Rewrite(to),
-        Decision::Respond { mime, body } => Action::Respond(mime, Arc::new(body)),
+        Decision::Respond { mime, body } => {
+            Action::Respond(mime, Arc::new(body), allowed_origin(initiator.map(|s| s.to_string())))
+        }
     };
     log::debug!("adblock {rtype} {url}: {action:?}");
     Some(action)
@@ -155,7 +157,8 @@ fn decide(frame: Option<&Frame>, request: &Request, initiator: Option<&CefString
 enum Action {
     Block,
     Rewrite(String),
-    Respond(String, Arc<Vec<u8>>),
+    /// type, body, the origin that may read it
+    Respond(String, Arc<Vec<u8>>, String),
 }
 
 impl std::fmt::Debug for Action {
@@ -163,7 +166,7 @@ impl std::fmt::Debug for Action {
         match self {
             Action::Block => write!(f, "block"),
             Action::Rewrite(to) => write!(f, "rewrite to {to}"),
-            Action::Respond(mime, body) => write!(f, "stub {mime} ({} bytes)", body.len()),
+            Action::Respond(mime, body, _) => write!(f, "stub {mime} ({} bytes)", body.len()),
         }
     }
 }
@@ -204,8 +207,8 @@ wrap_resource_request_handler! {
             _request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             match self.action.as_deref() {
-                Some(Action::Respond(mime, body)) => {
-                    Some(StubResponse::new(mime.clone(), body.clone(), Arc::new(Mutex::new(0))))
+                Some(Action::Respond(mime, body, origin)) => {
+                    Some(StubResponse::new(mime.clone(), body.clone(), origin.clone(), Arc::new(Mutex::new(0))))
                 }
                 _ => None,
             }
@@ -236,15 +239,25 @@ wrap_resource_request_handler! {
     }
 }
 
+const ANY_ORIGIN: &str = "*";
+
+/// Who may read a stub. The page that asked, by name: a request with cookies
+/// (YouTube's to doubleclick.net) fails on `*`, and a stub that fails is what
+/// pages look for to find a content blocker.
+fn allowed_origin(initiator: Option<String>) -> String {
+    initiator.filter(|o| !o.is_empty()).unwrap_or_else(|| ANY_ORIGIN.to_string())
+}
+
 /// An answer of our own.
 pub(crate) fn respond(mime: &str, body: Arc<Vec<u8>>) -> ResourceHandler {
-    StubResponse::new(mime.to_string(), body, Arc::new(Mutex::new(0)))
+    StubResponse::new(mime.to_string(), body, ANY_ORIGIN.to_string(), Arc::new(Mutex::new(0)))
 }
 
 wrap_resource_handler! {
     struct StubResponse {
         mime: String,
         body: Arc<Vec<u8>>,
+        origin: String,
         offset: Arc<Mutex<usize>>,
     }
 
@@ -271,7 +284,10 @@ wrap_resource_handler! {
                 response.set_status(200);
                 response.set_status_text(Some(&"OK".into()));
                 response.set_mime_type(Some(&self.mime.as_str().into()));
-                response.set_header_by_name(Some(&"Access-Control-Allow-Origin".into()), Some(&"*".into()), 1);
+                response.set_header_by_name(Some(&"Access-Control-Allow-Origin".into()), Some(&self.origin.as_str().into()), 1);
+                if self.origin != ANY_ORIGIN {
+                    response.set_header_by_name(Some(&"Access-Control-Allow-Credentials".into()), Some(&"true".into()), 1);
+                }
             }
             if let Some(len) = response_length {
                 *len = self.body.len() as i64;
@@ -523,10 +539,19 @@ mod tests {
     }
 
     #[test]
+    fn stubs_name_the_page_that_asked() {
+        assert_eq!(allowed_origin(Some("https://www.youtube.com".into())), "https://www.youtube.com");
+        // a sandboxed frame's origin is the word null, there as well
+        assert_eq!(allowed_origin(Some("null".into())), "null");
+        assert_eq!(allowed_origin(Some(String::new())), "*");
+        assert_eq!(allowed_origin(None), "*");
+    }
+
+    #[test]
     fn actions_in_the_log() {
         assert_eq!(format!("{:?}", Action::Block), "block");
         assert_eq!(format!("{:?}", Action::Rewrite("https://a/".into())), "rewrite to https://a/");
-        let stub = Action::Respond("text/javascript".into(), Arc::new(b"1;".to_vec()));
+        let stub = Action::Respond("text/javascript".into(), Arc::new(b"1;".to_vec()), "https://a".into());
         assert_eq!(format!("{stub:?}"), "stub text/javascript (2 bytes)");
     }
 }
