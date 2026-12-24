@@ -96,7 +96,8 @@ impl WebView {
 
     /// Decodes the image: GDK, else Chromium.
     fn decode_image(&self, (mime, bytes): (String, Vec<u8>), done: impl FnOnce(Result<Image, String>) + 'static) {
-        if let Some(texture) = texture(&bytes) {
+        // (GDK shows a photo as it was stored, not as it was held)
+        if let Some(texture) = texture(&bytes).filter(|_| !turned(&bytes)) {
             return done(Ok(Image { texture: Some(texture), mime, bytes }));
         }
         let Some(devtools) = self.devtools().filter(|_| mime.starts_with("image/")) else {
@@ -133,6 +134,43 @@ impl WebView {
 /// The image, if GDK decodes it (PNG, JPEG, TIFF, and what gdk-pixbuf can).
 fn texture(bytes: &[u8]) -> Option<gdk::Texture> {
     gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok()
+}
+
+/// Whether a JPEG says (Exif) that it is to be turned before it is shown.
+fn turned(jpeg: &[u8]) -> bool {
+    let mut rest = match jpeg.strip_prefix(b"\xff\xd8") {
+        Some(r) => r,
+        None => return false,
+    };
+    // the parts before the picture itself: a mark, a length, what is in it
+    while let [0xff, mark, high, low, ..] = *rest {
+        let end = 2 + u16::from_be_bytes([high, low]) as usize;
+        if mark == 0xda {
+            return false;
+        }
+        if mark == 0xe1
+            && let Some(tiff) = rest.get(4..end).and_then(|p| p.strip_prefix(b"Exif\0\0"))
+        {
+            return orientation(tiff).is_some_and(|o| (2..=8).contains(&o));
+        }
+        rest = rest.get(end..).unwrap_or_default();
+    }
+    false
+}
+
+fn orientation(tiff: &[u8]) -> Option<u32> {
+    let big = tiff.starts_with(b"MM");
+    let number = |at: usize, n: usize| {
+        let b = tiff.get(at..at.checked_add(n)?)?;
+        let add = |all: u32, b: &u8| all << 8 | *b as u32;
+        Some(if big { b.iter().fold(0, add) } else { b.iter().rev().fold(0, add) })
+    };
+    let list = number(4, 4)? as usize;
+    let entry = |i: usize| list.checked_add(2 + i * 12);
+    (0..number(list, 2)? as usize)
+        .map_while(entry)
+        .find(|e| number(*e, 2) == Some(0x112))
+        .and_then(|e| number(e + 8, 2))
 }
 
 /// A data: URL's type and bytes.
@@ -209,6 +247,22 @@ mod tests {
         let svg = data_url("data:image/svg+xml,%3Csvg%2F%3E").unwrap();
         assert_eq!((svg.0.as_str(), svg.1.as_slice()), ("image/svg+xml", b"<svg/>".as_slice()));
         assert_eq!(data_url("https://a.example/b.png"), None);
+    }
+
+    #[test]
+    fn turned_photos() {
+        let photo = |tiff: &[u8]| {
+            let part = [b"Exif\0\0", tiff].concat();
+            let length = (part.len() as u16 + 2).to_be_bytes();
+            [b"\xff\xd8\xff\xe0\0\x04ab\xff\xe1", &length[..], &part, b"\xff\xda\0\x02"].concat()
+        };
+        assert!(turned(&photo(b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0")));
+        assert!(turned(&photo(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x08\0\0\0")));
+        assert!(!turned(&photo(b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x01\0\0")));
+        for broken in [&b"MM\0*\xff\xff\xff\xff"[..], b"", b"II"] {
+            assert!(!turned(&photo(broken)));
+        }
+        assert!(!turned(b"\xff\xd8\xff\xe1\xff\xff") && !turned(b"\x89PNG"));
     }
 
     #[test]

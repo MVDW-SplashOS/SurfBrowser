@@ -392,6 +392,7 @@ mod imp {
         /// Pages in the Tor session (also private; set before the browser starts).
         pub(super) tor: Cell<bool>,
         pub(super) context_menu: RefCell<Option<ContextMenu>>,
+        pub(super) image_words: RefCell<Option<crate::image_text::ImageWords>>,
         /// Asked before a page's window is made (`set_window_filter`).
         pub(super) window_filter: RefCell<Option<std::rc::Rc<WindowFilter>>>,
         pub(super) creating: Cell<bool>,
@@ -1059,6 +1060,14 @@ impl WebView {
         if let Some(frame) = self.imp().login_frame.borrow().as_ref() {
             crate::logins::fill(frame, origin, username, password);
         }
+    }
+
+    pub(crate) fn set_image_words(&self, words: Option<crate::image_text::ImageWords>) {
+        self.imp().image_words.replace(words);
+    }
+
+    pub(crate) fn image_words(&self) -> Option<crate::image_text::ImageWords> {
+        self.imp().image_words.borrow().clone()
     }
 
     pub(crate) fn set_translation(&self, models: Option<Translation>) {

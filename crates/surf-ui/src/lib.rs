@@ -24,7 +24,7 @@ mod find_bar;
 pub mod forms;
 mod fullscreen_pill;
 pub mod history;
-mod image_text;
+pub mod image_text;
 pub mod import;
 mod keyring;
 mod new_tab_page;

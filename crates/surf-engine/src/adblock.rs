@@ -355,7 +355,7 @@ wrap_render_process_handler! {
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             if let Some(message) = message.as_deref()
-                && (crate::quiet::on_renderer_message(browser.as_deref(), message) || crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message))
+                && (crate::quiet::on_renderer_message(browser.as_deref(), message) || crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message) || crate::image_text::on_renderer_message(message))
             {
                 return 1;
             }
@@ -390,8 +390,9 @@ wrap_render_process_handler! {
             &self,
             _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
-            _context: Option<&mut V8Context>,
+            context: Option<&mut V8Context>,
         ) {
+            crate::image_text::on_context_released(context);
             if let Some(frame) = frame {
                 crate::media::on_context_released(frame);
                 crate::pip::on_context_released(frame);
@@ -413,6 +414,7 @@ wrap_render_process_handler! {
             crate::print::on_context_created(frame, context);
             crate::logins::on_context_created(frame, context);
             crate::translate::on_context_created(frame, context);
+            crate::image_text::on_context_created(frame, context);
             crate::video_area::on_context_created(frame, context);
             crate::shields::on_context_created(browser.as_deref(), frame, context);
             let top = crate::shields::renderer_top_url(browser.as_deref(), frame);
