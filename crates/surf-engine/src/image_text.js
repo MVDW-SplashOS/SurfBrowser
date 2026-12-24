@@ -274,6 +274,8 @@
     const div = () => make(doc, 'div'), svg = name => makeNS(doc, 'http://www.w3.org/2000/svg', name);
     const host = make(doc, 'surf-image-text');
     setCss(css(host), 'all:initial!important;position:absolute!important;left:0!important;top:0!important;z-index:2147483647!important;pointer-events:none!important;user-select:text!important');
+    // (nothing to read out: it has no place of its own on the image)
+    attr(host, 'aria-hidden', 'true');
     const root = attach(host, { mode: 'closed' }), box = div(), words = div(), shield = div();
     const drawing = svg('svg'), mark = svg('path');
     attr(drawing, 'viewBox', `0 0 ${t.w} ${t.h}`);
