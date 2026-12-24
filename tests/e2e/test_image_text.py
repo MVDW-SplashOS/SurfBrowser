@@ -136,8 +136,13 @@ class ImageTextTest(SurfTest):
         self.drag("#i", (self.letter(3), 31), (self.letter(7), 31))
         self.selected("chat")
         self.assertEqual(self.page.js("document.querySelector('surf-image-text').shadowRoot"), None)
-        # (apps that put something at selected text would put it elsewhere)
-        self.assertEqual(self.page.js("document.querySelector('surf-image-text').ariaHidden"), "true")
+        # what puts something at selected text finds it where the image has it
+        x, y, w, h = self.page.js(
+            "(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(), i = document.querySelector('#i').getBoundingClientRect();"
+            " return [r.x - i.x, r.y - i.y, r.width, r.height] })()"
+        )
+        for has, wanted in ((x, self.letter(3)), (y, 20), (x + w, self.letter(7)), (y + h, 42)):
+            self.assertAlmostEqual(has, wanted, delta=2)
         self.assertNotIn("dragstart", self.page.js("log"))
         self.assertNotIn("click", self.page.js("log"))
         # on to the next line, and backwards
@@ -156,6 +161,22 @@ class ImageTextTest(SurfTest):
         until("the search", lambda: any("?q=chat" in t["url"] for t in surf.targets("page")))
         surf.keys("Ctrl+w")
         until("one tab", lambda: len(surf.tabs()) == 1)
+
+    def test_1e_another_part_of_it(self):
+        """What the points at the ends do (over the accessibility bus)."""
+        self.read()
+        self.drag("#i", (self.letter(3), 31), (self.letter(7), 31))
+        self.selected("chat")
+        self.surf.keys("Shift+Right")
+        self.surf.keys("Shift+Right")
+        self.selected("chat e")
+        # still marked, and what the menu is about
+        self.assertTrue(self.page.js("!!document.querySelector('surf-image-text')"))
+        self.surf.keys("Ctrl+c")
+        self.page.js("document.body.insertAdjacentHTML('afterbegin', '<textarea id=t></textarea>'); t.focus()")
+        self.surf.keys("Ctrl+v")
+        until("it is pasted", lambda: self.page.js("t.value") == "chat e")
+        self.page.js("t.remove()")
 
     def test_1a_the_page_stays_as_it_was(self):
         surf = self.surf
