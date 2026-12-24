@@ -86,6 +86,44 @@ class UpdateTest(SurfTest):
         until("the new file", lambda: open(self.image, "rb").read() == self.new, 30)
 
 
+class CheckForUpdatesTest(UpdateTest):
+    """The main menu's Check for Updates, with looking by itself off."""
+
+    settings = {"appimage-updates": "never"}
+    LIST = "[Adblock Plus 2.0]\n" + "".join(f"||ads{i}.example^\n" for i in range(20))
+
+    def asked_for(self, part):
+        return [u for _, u in self.web.requests if part in u]
+
+    def check(self):
+        self.surf.app_do("check-for-updates")
+        self.surf.find("Check for Updates", role=None)
+
+    def test_it_is_installed(self):
+        surf, web = self.surf, self.web
+        self.assertFalse(self.asked_for("api.github.com") + self.asked_for("easylist"))
+        # nothing answers for the lists yet
+        self.check()
+        surf.containing("There is a new version of Surf", wait=30)
+        surf.containing("Some filter lists could not be fetched")
+        surf.click("Close", "button")
+        surf.find("Update", "button")
+        # all there, fetched again though new; and this Surf is the newest
+        for site in ("easylist.to/easylist/", "ublockorigin.github.io/uAssetsCDN/filters/"):
+            for name in ("easylist", "easyprivacy", "filters.min", "privacy.min", "unbreak.min", "quick-fixes.min", "badware.min"):
+                web.pages[f"https://{site}{name}.txt"] = self.LIST
+        resource = {"aliases": [], "kind": {"mime": "application/javascript"}, "content": ""}
+        web.pages["https://github.com/MVDW-SplashOS/SurfBrowser/releases/download/adblock-resources/resources.json"] = json.dumps(
+            [{"name": f"none{i}.js", **resource} for i in range(20)])  # fmt: skip
+        web.pages["https://api.github.com/repos/MVDW-SplashOS/SurfBrowser/releases"] = ("application/json", "[]")
+        for times in (2, 3):
+            self.check()
+            surf.containing("Surf is up to date.", wait=30)
+            surf.containing("The filter lists are up to date.")
+            surf.click("Close", "button")
+            self.assertEqual(len(self.asked_for("easylist/easylist.txt")), times)
+
+
 class RefusedUpdateTest(UpdateTest):
     """What was downloaded is not what GitHub said: the old one stays."""
 
