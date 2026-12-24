@@ -106,7 +106,7 @@ class CheckForUpdatesTest(UpdateTest):
         self.check()
         surf.containing("There is a new version of Surf", wait=30)
         surf.containing("Some filter lists could not be fetched")
-        surf.click("Close", "button")
+        surf.answer("There is a new version of Surf", "Close")
         surf.find("Update", "button")
         # all there, fetched again though new; and this Surf is the newest
         for site in ("easylist.to/easylist/", "ublockorigin.github.io/uAssetsCDN/filters/"):
@@ -120,7 +120,7 @@ class CheckForUpdatesTest(UpdateTest):
             self.check()
             surf.containing("Surf is up to date.", wait=30)
             surf.containing("The filter lists are up to date.")
-            surf.click("Close", "button")
+            surf.answer("Surf is up to date.", "Close")
             self.assertEqual(len(self.asked_for("easylist/easylist.txt")), times)
 
 
