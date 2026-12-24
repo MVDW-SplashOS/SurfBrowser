@@ -262,7 +262,8 @@ at its first frame.
 The AppImage looks every ten minutes for a newer one in this repository's release and
 says so in a bar; "Install" downloads it, checks its checksum, replaces the
 file in place and offers a restart (`surf-ui/src/update.rs`). Settings can
-make it install by itself or never look. Packages are left to the
+make it install by itself or never look. Main menu → Check for Updates looks
+at once, for the filter lists too. Packages are left to the
 distribution.
 
 ### Importing from another browser
@@ -709,8 +710,8 @@ the background, into the user's folder:
 - each list in `surf_adblock::update::LISTS` once it is older than its own
   `! Expires:` line says (12 hours for uBO's quick fixes, where YouTube's
   fixes land first; a few days for the others);
-- `resources.json` once a day, from the `adblock-resources` release, which
-  the `adblock-resources` workflow rebuilds daily from the newest uBlock
+- `resources.json` twice a day, from the `adblock-resources` release, which
+  the `adblock-resources` workflow rebuilds every six hours from the newest uBlock
   Origin release (lists call scriptlets only new uBO versions have).
 
 The user's own rules (Settings > Apps > Browser > Custom Rules, uBO /
@@ -730,7 +731,8 @@ shows what the engine makes of a list for a page.
 
 New filters apply at once, to open tabs too (the renderers get them in a
 message). A download that fails, or isn't what it should be, leaves the old
-copy in place. `SURF_NO_LIST_UPDATES` turns this off. The package's own
+copy in place. Main menu → Check for Updates fetches everything at once.
+`SURF_NO_LIST_UPDATES` turns off what happens by itself. The package's own
 copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
 ### Site Settings

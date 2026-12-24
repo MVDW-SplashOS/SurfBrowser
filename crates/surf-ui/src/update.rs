@@ -200,29 +200,114 @@ pub fn start(wanted: impl Fn() -> Wanted + 'static) {
 }
 
 fn check(wanted: &Rc<impl Fn() -> Wanted + 'static>) {
-    let busy = STATE.with_borrow(|s| matches!(s, State::Downloading(_) | State::Installed));
-    let Some(image) = appimage::image().filter(|_| !busy && wanted() != Wanted::Never) else { return };
-    let wanted = wanted.clone();
+    if wanted() != Wanted::Never {
+        let wanted = wanted.clone();
+        look_again(move || wanted(), false, |_| {});
+    }
+}
+
+/// What came of a check.
+#[derive(Debug, Clone, PartialEq)]
+enum Checked {
+    /// No AppImage: the distribution updates Surf.
+    Packaged,
+    Newest,
+    /// The bar in the windows offers it, or says how far it is.
+    New,
+    Failed(String),
+}
+
+fn busy() -> bool {
+    STATE.with_borrow(|s| matches!(s, State::Downloading(_) | State::Installed))
+}
+
+/// `asked`: by the user, who may try again what failed before.
+fn look_again(wanted: impl Fn() -> Wanted + 'static, asked: bool, done: impl FnOnce(Checked) + 'static) {
+    let Some(image) = appimage::image() else { return done(Checked::Packaged) };
+    if busy() {
+        return done(Checked::New);
+    }
     glib::spawn_future_local(async move {
-        match gio::spawn_blocking(move || look(&image)).await.unwrap_or_else(|_| Err("the check stopped".into())) {
+        let found = gio::spawn_blocking(move || look(&image)).await.unwrap_or_else(|_| Err("the check stopped".into()));
+        // (another check was faster, and its download runs)
+        if busy() {
+            return done(Checked::New);
+        }
+        done(match found {
             Ok(Some(new)) => {
                 let found = State::Found(new.clone());
-                if STATE.with_borrow(|s| *s == found) {
-                    return;
+                let refused = !asked && REFUSED.with_borrow(|r| r.as_ref() == Some(&new.sha256));
+                let install = wanted() == Wanted::Install && !refused;
+                if STATE.with_borrow(|s| *s != found) || (asked && install) {
+                    log::info!("update: a new AppImage, {}", new.sha256);
+                    if install { fetch(new) } else { set(found) }
                 }
-                log::info!("update: a new AppImage, {}", new.sha256);
-                let refused = REFUSED.with_borrow(|r| r.as_ref() == Some(&new.sha256));
-                if wanted() == Wanted::Install && !refused { fetch(new) } else { set(found) }
+                Checked::New
             }
             Ok(None) => {
                 log::debug!("update: this AppImage is the newest");
                 if STATE.with_borrow(|s| *s != State::Nothing) {
                     set(State::Nothing);
                 }
+                Checked::Newest
             }
-            Err(e) => log::warn!("update: cannot look for a new AppImage: {e}"),
+            Err(e) => {
+                log::warn!("update: cannot look for a new AppImage: {e}");
+                Checked::Failed(e)
+            }
+        });
+    });
+}
+
+/// Told whether all filter lists came.
+pub type ListsCame = Box<dyn FnOnce(bool)>;
+/// Fetches the filter lists.
+pub type FetchLists = Box<dyn FnOnce(ListsCame)>;
+
+/// "Check for Updates": looks now, whatever the settings say about looking
+/// by itself, for a new Surf and new filter lists (`lists`: none with content
+/// blocking off), and says what came of it.
+pub fn check_now(parent: Option<&gtk::Window>, wanted: impl Fn() -> Wanted + 'static, lists: Option<FetchLists>) {
+    let dialog = adw::AlertDialog::new(Some("Check for Updates"), Some("Checking…"));
+    dialog.add_response("close", "Close");
+    dialog.present(parent);
+    // the two answers, in any order
+    type Answers = (Option<Checked>, Option<Option<bool>>);
+    let answers: Rc<RefCell<Answers>> = Rc::default();
+    let weak = dialog.downgrade();
+    let show = Rc::new(move |answers: &Answers| {
+        if let (Some(dialog), (Some(surf), Some(lists))) = (weak.upgrade(), answers) {
+            dialog.set_body(&summary(surf, *lists));
         }
     });
+    let (a, s) = (answers.clone(), show.clone());
+    look_again(wanted, true, move |surf| {
+        a.borrow_mut().0 = Some(surf);
+        s(&a.borrow());
+    });
+    let listed = move |all: Option<bool>| {
+        answers.borrow_mut().1 = Some(all);
+        show(&answers.borrow());
+    };
+    match lists {
+        Some(fetch) => fetch(Box::new(move |all| listed(Some(all)))),
+        None => listed(None),
+    }
+}
+
+fn summary(surf: &Checked, lists: Option<bool>) -> String {
+    let surf = match surf {
+        Checked::Packaged => "Surf is updated together with your system.".to_string(),
+        Checked::Newest => "Surf is up to date.".to_string(),
+        Checked::New => "There is a new version of Surf: see the bar at the top of the window.".to_string(),
+        Checked::Failed(e) => format!("Could not look for a new version of Surf: {e}"),
+    };
+    let lists = match lists {
+        Some(true) => "The filter lists are up to date.",
+        Some(false) => "Some filter lists could not be fetched. The ones you had stay in use.",
+        None => return surf,
+    };
+    format!("{surf}\n\n{lists}")
 }
 
 fn fetch(new: Image) {
@@ -334,6 +419,16 @@ mod tests {
         other["browser_download_url"] = json!("https://example.com/Surf-x86_64.AppImage");
         assert_eq!(newest(&json!([{"assets": [other]}])), None);
         assert_eq!(newest(&json!({"message": "rate limit"})), None);
+    }
+
+    #[test]
+    fn what_a_check_says() {
+        assert_eq!(summary(&Checked::Newest, None), "Surf is up to date.");
+        let both = summary(&Checked::New, Some(true));
+        assert!(both.contains("new version") && both.contains("lists are up to date"));
+        let failed = summary(&Checked::Failed("no network".into()), Some(false));
+        assert!(failed.contains("no network") && failed.contains("could not be fetched"));
+        assert!(summary(&Checked::Packaged, None).contains("your system"));
     }
 
     #[gtk::test]

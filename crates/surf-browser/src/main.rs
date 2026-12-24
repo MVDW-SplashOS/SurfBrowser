@@ -265,6 +265,18 @@ fn run() -> ExitCode {
     surf_ui::style_private_windows();
     surf_ui::ui::install_icon();
     surf_ui::ui::about(&app, APP_ID, "Surf");
+    let p = prefs.clone();
+    let updates = gio::SimpleAction::new("check-for-updates", None);
+    updates.connect_activate(glib::clone!(
+        #[weak]
+        app,
+        move |_, _| {
+            let lists = p.block_ads().then(|| Box::new(fetch_all_lists) as surf_ui::update::FetchLists);
+            let p = p.clone();
+            surf_ui::update::check_now(app.active_window().as_ref(), move || p.updates(), lists);
+        }
+    ));
+    app.add_action(&updates);
     // A window left the app: it closed (gtk_window_destroy; its "destroy"
     // waits for references that BROWSER_WINDOWS holds).
     app.connect_window_removed(|_, window| {
@@ -554,6 +566,8 @@ fn update_lists() {
 
 thread_local! {
     static UPDATING: Cell<bool> = const { Cell::new(false) };
+    /// Told when the update that runs is done: whether everything came.
+    static WAITING: RefCell<Vec<surf_ui::update::ListsCame>> = const { RefCell::new(Vec::new()) };
 }
 
 fn check_lists() {
@@ -561,9 +575,30 @@ fn check_lists() {
     let now = std::time::SystemTime::now();
     let due = surf_adblock::update::due_lists(&dir, now);
     let resources_due = surf_adblock::update::resources_due(&dir, now);
-    if (due.is_empty() && !resources_due) || UPDATING.replace(true) {
+    if !due.is_empty() || resources_due {
+        fetch_lists(due, resources_due);
+    }
+}
+
+/// Every list and the scriptlets now, however new they are ("Check for
+/// Updates"); `done` is told whether all came.
+fn fetch_all_lists(done: surf_ui::update::ListsCame) {
+    WAITING.with_borrow_mut(|w| w.push(done));
+    fetch_lists(surf_adblock::update::LISTS.to_vec(), true);
+}
+
+fn lists_fetched(all: bool) {
+    UPDATING.set(false);
+    for done in WAITING.take() {
+        done(all);
+    }
+}
+
+fn fetch_lists(due: Vec<(&'static str, &'static str)>, resources_due: bool) {
+    if UPDATING.replace(true) {
         return;
     }
+    let dir = shared_data_dir("SURF_ADBLOCK_DIR", "adblock");
     let started = background::thread("filter lists", move || {
         let agent = http::agent(http::Timeouts { connect: Some(20), whole: Some(120), ..Default::default() }, None);
         let fetch = |url: &str| -> Result<String, String> { http::text(&agent, url, 64 << 20) };
@@ -573,25 +608,31 @@ fn check_lists() {
             log::warn!("adblock: cannot update {name}: {why}");
         }
         let mut changed = !report.updated.is_empty();
+        let mut all = report.failed.is_empty();
         if resources_due {
             match surf_adblock::update::fetch_resources(&dir, fetch) {
                 Ok(()) => {
                     log::info!("adblock: updated the scriptlets (resources.json)");
                     changed = true;
                 }
-                Err(e) => log::warn!("adblock: cannot update the scriptlets: {e}"),
+                Err(e) => {
+                    log::warn!("adblock: cannot update the scriptlets: {e}");
+                    all = false;
+                }
             }
         }
         let generation = BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
         let blocker = if changed { load_blocker().ok().flatten() } else { None };
         glib::MainContext::default().invoke(move || {
-            UPDATING.set(false);
             if let Some(blocker) = blocker {
                 apply_blocker(generation, blocker);
             }
+            lists_fetched(all);
         });
     });
-    UPDATING.set(started);
+    if !started {
+        lists_fetched(false);
+    }
 }
 
 /// The malware and phishing lists for warnings about dangerous sites

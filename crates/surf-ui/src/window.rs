@@ -402,7 +402,12 @@ impl BrowserWindow {
         if !private {
             browser.append(Some("Clear Browsing Data…"), Some("win.clear-data"));
         }
-        section(&[("Settings", "win.settings"), ("Keyboard Shortcuts", "win.shortcuts"), ("About Surf", "app.about")]);
+        section(&[
+            ("Settings", "win.settings"),
+            ("Keyboard Shortcuts", "win.shortcuts"),
+            ("Check for Updates", "app.check-for-updates"),
+            ("About Surf", "app.about"),
+        ]);
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .tooltip_text("Main Menu")
