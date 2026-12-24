@@ -126,7 +126,7 @@ wrap_cookie_visitor! {
                     path: c.path.to_string(),
                     secure: c.secure != 0,
                     http_only: c.httponly != 0,
-                    expires: (c.has_expires != 0).then(|| (c.expires.val - BASE_OFFSET) / 1_000_000),
+                    expires: (c.has_expires != 0).then_some((c.expires.val - BASE_OFFSET) / 1_000_000),
                 });
             }
             if count + 1 >= total
