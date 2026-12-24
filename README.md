@@ -137,16 +137,22 @@ Passkey…".
 
 ### Text in images
 
-Right-click an image → **Text in Image…** shows it with its text to select
-(double click: a word, three times: the line): copy it, search for it in a new
-tab, or translate it. [SplashOCR](https://github.com/MVDW-SplashOS/SplashOCR)
-reads it on this computer (the program `splash-ocr`; without it the item is
-not there). Translate puts the text in a page of its own in the user's runtime
-folder, which Surf translates as any other, also here; it asks for the
-languages when it is not sure (`surf-ui/src/image_text.rs`,
-`translate/mod.rs`). SplashMedia's Text in Picture opens such pages too,
-and searches with `surf-browser --search=WORDS`. Tor
-windows do not translate.
+Text in an image is selected as the page's own: drag over it, or click twice
+(a word) or three times (the line). Then Ctrl+C copies it, and the menu
+searches for it or translates it. Nothing shows that an image is read:
+`surf-engine/src/image_text.js` notices the image the pointer rests on, the
+browser gets its pixels as Copy Image does, and
+[SplashOCR](https://github.com/MVDW-SplashOS/SplashOCR) reads it on this
+computer (the program `splash-ocr`; without it images are only images;
+`surf-ui/src/image_text.rs`). A drag that is faster than that selects as soon
+as the text is known. Clicks, and drags that do not begin on text, stay the
+page's, and a page gets nothing of what an image of another site says until
+the user selects it.
+
+Translate puts the text in a page of its own in the user's runtime folder,
+which Surf translates as any other, also here; it asks for the languages when
+it is not sure (`translate/mod.rs`). SplashMedia opens such pages too, and
+searches with `surf-browser --search=WORDS`. Tor windows do not translate.
 
 ### Devices, task manager, memory saver, reader view
 

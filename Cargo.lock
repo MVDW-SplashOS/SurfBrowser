@@ -2142,7 +2142,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "splash-ocr-client"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashOCR#c1e4ebb85de582c8fad2c1168c58e7c748b1d33d"
+source = "git+https://github.com/MVDW-SplashOS/SplashOCR#822a3beb3a1c505dd6ee20a61fdec4006d43b6c2"
 dependencies = [
  "serde_json",
 ]

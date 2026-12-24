@@ -79,7 +79,9 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         model.append_section(None, &s);
     }
 
-    if let Some(media) = &menu.media {
+    // (Chromium finds the image below its selected text too: it is about the text)
+    let words = view.image_selection(&menu.selection).filter(|_| !menu.selection.trim().is_empty());
+    if let Some(media) = menu.media.as_ref().filter(|_| words.is_none()) {
         let noun = match media.kind {
             MediaKind::Image => "Image",
             MediaKind::Video => "Video",
@@ -107,11 +109,6 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
                     })
                 }),
             );
-            if splash_ocr_client::available() {
-                let (v5, s5, run5) = (v.clone(), src.clone(), run.clone());
-                let open = move || crate::image_text::open(&v5, &s5, run5.clone());
-                add(&s, "Text in Image…", "image-text", true, Box::new(open));
-            }
         }
         let (v2, s2) = (v.clone(), src.clone());
         add(&s, &format!("Copy {noun} Address"), "media-copy", openable, Box::new(move || v2.copy_text(&s2)));
@@ -166,6 +163,12 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         add(&s, "Copy", "copy", true, Box::new(move || v1.copy_text(&sel)));
         let label = format!("Search the Web for “{}”", quote(&menu.selection));
         add(&s, &label, "search", true, cmd(Command::Search, menu.selection.clone()));
+        // text of an image is not translated with its page
+        if let Some(lines) = words.filter(|_| session != Session::Tor) {
+            let paragraphs = splash_ocr_client::joined(lines);
+            let run1 = run.clone();
+            add(&s, "Translate", "translate", true, Box::new(move || run1(Command::Translate(paragraphs.clone()))));
+        }
         model.append_section(None, &s);
     }
 

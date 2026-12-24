@@ -1,10 +1,11 @@
-"""Text in Image: the menu item, its dialog, and where the text goes. The
+"""Text in images: selecting it as other text, and where it goes. The
 reader (splash-ocr) is made up; SplashOCR has tests of its own."""
 
 import hashlib
 import json
 import os
 import struct
+import time
 import zlib
 
 from surf import SurfTest, until
@@ -37,7 +38,20 @@ def reader(lines):
 
 class ImageTextTest(SurfTest):
     pages = {
-        "/": "<title>One</title><img id=i src=/i.png><img id=none src=/none.png width=50 height=50 alt=none>",
+        "/": """<title>One</title><style>body { margin: 20px } img { display: block; margin: 0 0 20px }</style>
+            <script>
+              window.log = [];
+              for (const n of ['click', 'pointercancel', 'dragstart', 'mousemove'])
+                addEventListener(n, e => log.push(n), true);
+            </script>
+            <img id=i src=/i.png>
+            <a href="#there"><img id=link src=/i.png?link></a>
+            <div id=under style="position: relative; width: 300px; height: 150px; overflow: hidden">
+              <img src=/i.png?under style="width: 300px; height: 100px; object-fit: cover">
+              <button style="position: absolute; inset: 0; width: 100%; background: none; border: 0"></button>
+            </div>
+            <p id=p>Text of the page itself</p>
+            <div style="height: 2000px"></div>""",
         "/two": "<title>Two</title>two",
         "/i.png": ("image/png", png(400, 200)),
     }
@@ -47,7 +61,7 @@ class ImageTextTest(SurfTest):
         surf = cls.surf
         program = surf.path("splash-ocr")
         with open(program, "w") as f:
-            f.write(f"#!/bin/sh\nhead -c 23 > '{surf.path('asked')}'\ncat > /dev/null\ncat '{surf.path('says')}'\n")
+            f.write(f"#!/bin/sh\nhead -c 23 > '{surf.path('asked')}'\ncat > /dev/null\nsleep $(cat '{surf.path('wait')}')\ncat '{surf.path('says')}'\n")
         os.chmod(program, 0o755)
         with open(surf.path("worker.js"), "w") as f:
             f.write(WORKER)
@@ -67,36 +81,129 @@ class ImageTextTest(SurfTest):
         self.says(LINES)
         self.page = self.surf.go(self.web.url("/"))
 
-    def says(self, lines):
+    def says(self, lines, wait=0):
+        self.write(reader(lines), wait)
+
+    def write(self, says, wait=0):
         with open(self.surf.path("says"), "w") as f:
-            f.write(reader(lines))
+            f.write(says)
+        with open(self.surf.path("wait"), "w") as f:
+            f.write(str(wait))
 
-    def open(self, selector="#i"):
-        self.surf.press(self.page, selector, 3)
-        self.surf.menu("ctx.image-text", close=False)
-        self.surf.dialog("Text in Image")
+    # Points of the picture (400 × 200): the first line is at 31, the second
+    # at 61, and the letters go from 20 to 380.
+    def at(self, selector, x, y):
+        self.page.js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        ox, oy = self.surf.origin(self.page)
+        px, py = self.page.js(
+            f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect();"
+            " return [r.x, r.y] })()"
+        )
+        return ox + px + x, oy + py + y
 
-    def button(self, name):
-        return until(name, lambda: next((b for b in self.surf.all(name, "button") if b.enabled), None))
+    def letter(self, k, line=0):
+        return 20 + 360 * k / len(LINES[line])
 
-    def test_1_copy_and_search(self):
+    def read(self, selector="#i"):
+        """The pointer rests on it until the text is known."""
+        x, y = self.at(selector, self.letter(2), 31)
+        time.sleep(1)  # (Chromium drops what comes before a new page has drawn)
+
+        def text_cursor():
+            self.surf.input.move(x + 1, y)
+            self.surf.input.move(x, y)
+            return self.page.js(f"getComputedStyle(document.querySelector({json.dumps(selector)})).cursor") == "text"
+
+        until("the text is read", text_cursor)
+
+    def drag(self, selector, a, b):
+        self.surf.input.drag(*self.at(selector, *a), *self.at(selector, *b))
+
+    def selection(self):
+        return self.page.js("getSelection().toString()")
+
+    def selected(self, words):
+        until(words, lambda: self.selection() == words)
+
+    def test_1_drag_copy_search(self):
         surf = self.surf
         surf.set(search_engine="other", search_url=self.web.url("/two?q=%s"))
-        self.open()
-        self.button("Copy All").click()
-        surf.containing("Text Copied")
+        self.read()
         with open(surf.path("asked"), "rb") as f:
             self.assertEqual(f.read(), b"P7\nWIDTH 400\nHEIGHT 200")
-        self.assertFalse(surf.find("Search", "button").enabled)
-        self.button("Select All").click()
-        self.button("Search").click()
-        until("the search", lambda: any("Le%20chat" in t["url"] or "Le+chat" in t["url"] for t in surf.targets("page")))
-        surf.gone("Text in Image", "dialog")
+        # the page has nothing of it before the user selects it
+        self.assertFalse(self.page.js("!!document.querySelector('surf-image-text')"))
+        self.drag("#i", (self.letter(3), 31), (self.letter(7), 31))
+        self.selected("chat")
+        self.assertEqual(self.page.js("document.querySelector('surf-image-text').shadowRoot"), None)
+        self.assertNotIn("dragstart", self.page.js("log"))
+        self.assertNotIn("click", self.page.js("log"))
+        # on to the next line, and backwards
+        self.drag("#i", (self.letter(4, 1), 61), (self.letter(57), 31))
+        self.selected(LINES[0][57:] + "\n" + LINES[1][:4])
+        surf.keys("Ctrl+c")
+        self.page.js("document.body.insertAdjacentHTML('afterbegin', '<textarea id=t></textarea>'); t.focus()")
+        surf.keys("Ctrl+v")
+        until("it is pasted", lambda: self.page.js("t.value") == LINES[0][57:] + "\n" + LINES[1][:4])
+        self.page.js("t.remove()")
+        # twice: a word; the menu is about the words
+        surf.input.click(*self.at("#i", self.letter(5), 31), times=2)
+        self.selected("chat")
+        surf.input.click(*self.at("#i", self.letter(5), 31), 3)
+        surf.menu("ctx.search")
+        until("the search", lambda: any("?q=chat" in t["url"] for t in surf.targets("page")))
         surf.keys("Ctrl+w")
         until("one tab", lambda: len(surf.tabs()) == 1)
 
+    def test_1a_the_page_stays_as_it_was(self):
+        surf = self.surf
+        self.read("#link")
+        # a drag selects, and does not follow the link
+        self.drag("#link", (self.letter(3), 31), (self.letter(7), 31))
+        self.selected("chat")
+        self.assertEqual(self.page.js("location.hash"), "")
+        # it goes along with the page
+        before = self.page.js("scrollY")
+        surf.input.click(*self.at("#link", 200, 150), 5)
+        until("it scrolled", lambda: self.page.js("scrollY") > before)
+        self.assertEqual(self.selection(), "chat")
+        # a click, also on text, is the page's
+        surf.input.click(*self.at("#link", self.letter(20), 31))
+        until("the link", lambda: self.page.js("location.hash") == "#there")
+        self.assertEqual(self.selection(), "")
+        self.assertFalse(self.page.js("!!document.querySelector('surf-image-text')"))
+        # beside the text the image can still be dragged
+        self.page.js("log.length = 0")
+        self.drag("#link", (200, 150), (260, 170))
+        until("a drag", lambda: "dragstart" in self.page.js("log"))
+        surf.keys("Esc")
+        # and text of the page is selected as before
+        self.page.js("getSelection().removeAllRanges(); document.querySelector('#p').scrollIntoView()")
+        surf.input.click(*self.at("#p", 10, 8), times=2)
+        self.selected("Text")
+
+    def test_1c_under_something_and_cut_off(self):
+        """A button over an image that shows only its middle."""
+        # 400 × 200 covers 300 × 100: as large as 300 × 150, 25 above it
+        self.page.js("document.querySelector('#under').scrollIntoView()")
+        time.sleep(1)
+        y = 61 * 0.75 - 25
+        px = lambda k: self.letter(k, 1) * 0.75  # noqa: E731
+        self.surf.input.move(*self.at("#under", px(1), y))
+        until("the text cursor", lambda: self.page.js("getComputedStyle(document.querySelector('#under button')).cursor") == "text")
+        self.drag("#under", (px(5), y), (px(7), y))
+        self.selected("il")
+
+    def test_1d_faster_than_the_reader(self):
+        """The drag is over before the image is read."""
+        self.says(LINES, wait=2)
+        time.sleep(1)
+        self.drag("#i", (self.letter(3), 31), (self.letter(7), 31))
+        self.assertEqual(self.selection(), "")
+        self.selected("chat")
+
     def test_1b_a_search_from_another_app(self):
-        """SplashMedia's Text in Picture."""
+        """SplashMedia's text in pictures."""
         surf = self.surf
         surf.set(search_engine="other", search_url=self.web.url("/two?q=%s"))
         surf.launch("--search=example.org & more")
@@ -104,10 +211,16 @@ class ImageTextTest(SurfTest):
         surf.keys("Ctrl+w")
         until("one tab", lambda: len(surf.tabs()) == 1)
 
+    def translate(self, a, b):
+        self.read()
+        self.drag("#i", a, b)
+        until("a selection", self.selection)
+        self.surf.input.click(*self.at("#i", self.letter(1), 31), 3)
+        self.surf.menu("ctx.translate")
+
     def test_2_translate(self):
         surf = self.surf
-        self.open()
-        self.button("Translate").click()
+        self.translate((18, 31), (384, 61))
         page = until("the page", lambda: next((t["url"] for t in surf.targets("page") if "/splash-ocr/text-" in t["url"]), None))
         text = lambda: surf.page(page).js("document.body.innerText")  # noqa: E731
         # by itself, and as one paragraph
@@ -120,8 +233,7 @@ class ImageTextTest(SurfTest):
     def test_3_a_few_words_ask_for_the_language(self):
         surf = self.surf
         self.says(["Menu"])
-        self.open()
-        self.button("Translate").click()
+        self.translate((18, 31), (384, 31))
         until("the question", lambda: surf.all("Show Original") or surf.all("Translate", "button"))
         surf.containing("Translated on this computer")
         surf.keys("Esc")
@@ -129,16 +241,16 @@ class ImageTextTest(SurfTest):
         until("one tab", lambda: len(surf.tabs()) == 1)
 
     def test_4_nothing_to_read(self):
-        surf = self.surf
-        self.says([])
-        self.open()
-        surf.containing("No Text in This Image")
-        self.assertFalse(surf.find("Copy All", "button").enabled)
-        surf.close("Text in Image")
-        surf.keys("Esc")  # (the menu: picked over the accessibility bus, it stays open)
-        # the reader fails
-        with open(surf.path("says"), "w") as f:
-            f.write("no")
-        self.open()
-        surf.containing("This Image Cannot Be Read")
-        surf.close("Text in Image")
+        """No text, or a reader that fails: an image as any other."""
+        for says in (lambda: self.says([]), lambda: self.write("no")):
+            says()
+            self.page = self.surf.go(self.web.url("/"))
+            self.page.js("location.reload()")
+            time.sleep(1.5)
+            self.page = self.surf.page(self.web.url("/"))
+            self.surf.input.move(*self.at("#i", self.letter(3), 31))
+            time.sleep(1.5)
+            self.drag("#i", (self.letter(3), 31), (self.letter(7), 60))
+            until("a drag", lambda: "dragstart" in self.page.js("log"))
+            self.assertEqual(self.selection(), "")
+            self.surf.keys("Esc")

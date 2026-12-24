@@ -174,6 +174,7 @@ fn run() -> ExitCode {
     surf_ui::prompts::install();
     surf_ui::app_links::install();
     surf_ui::passwords::install();
+    surf_ui::image_text::install();
     surf_ui::forms::install();
     surf_ui::translate::install();
     surf_ui::cast::install();
