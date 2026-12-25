@@ -225,6 +225,69 @@ class ImageTextTest(SurfTest):
         self.assertEqual(self.selection(), "")
         self.selected("chat")
 
+    def test_1f_the_one_under_the_pointer_first(self):
+        """Going on to another image: that one is read, and then the first
+        goes on where it was, without the pointer."""
+        surf = self.surf
+        # (they differ in size, which is how the reader here knows them)
+        program = surf.path("splash-ocr")
+        with open(program) as f:
+            before = f.read()
+        log = surf.path("read")
+        with open(program, "w") as f:
+            f.write(
+                "#!/bin/sh\nw=$(head -c 12 | tail -c 3)\ncat > /dev/null\n"
+                f"echo begin $w >> '{log}'\n"
+                f"for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.15; echo step $w >> '{log}'; done\n"
+                f"echo end $w >> '{log}'\ncat '{surf.path('says')}'\n"
+            )
+        try:
+            self.web.pages["/a.png"] = ("image/png", png(400, 200))
+            self.web.pages["/b.png"] = ("image/png", png(410, 200))
+            self.web.pages["/more"] = "<title>More</title><body style='margin:20px'><img id=a src=/a.png style='display:block'><img id=b src=/b.png style='display:block;margin-top:20px'><p id=p>text</p>"
+            self.page = surf.go(self.web.url("/more"))
+            time.sleep(1)
+            said = lambda: open(log).read().split("\n")[:-1] if os.path.exists(log) else []  # noqa: E731
+            surf.input.move(*self.at("#a", 200, 150))
+            until("the first begins", lambda: said().count("step 400") >= 2)
+            surf.input.move(*self.at("#b", 200, 150))
+            until("the second begins", lambda: "begin 410" in said())
+            surf.input.move(*self.at("#p", 5, 5))
+            until("both are read", lambda: "end 400" in said() and "end 410" in said())
+            all = said()
+            self.assertLess(all.index("end 410"), all.index("end 400"))
+            # it stood still, and did not begin again
+            self.assertEqual((all.count("begin 400"), all.count("step 400")), (1, 10))
+            between = all[all.index("begin 410") + 1 : all.index("end 410")]
+            self.assertLessEqual(between.count("step 400"), 1, all)
+            # back on the one that waits: it goes first again
+            os.remove(log)
+            self.page.js("location.reload()")
+            time.sleep(1.5)
+            self.page = surf.page(self.web.url("/more"))
+            surf.input.move(*self.at("#a", 200, 150))
+            until("the first begins", lambda: "begin 400" in said())
+            surf.input.move(*self.at("#b", 200, 150))
+            until("the second begins", lambda: "begin 410" in said())
+            surf.input.move(*self.at("#a", 210, 150))
+            until("both are read", lambda: "end 400" in said() and "end 410" in said())
+            all = said()
+            self.assertLess(all.index("end 400"), all.index("end 410"))
+            self.assertEqual((all.count("begin 400"), all.count("begin 410")), (1, 1))
+            # another page: what waits is not read for nobody
+            os.remove(log)
+            self.page.js("location.reload()")
+            time.sleep(1.5)
+            self.page = surf.page(self.web.url("/more"))
+            surf.input.move(*self.at("#a", 200, 150))
+            until("the first begins", lambda: "begin 400" in said())
+            surf.go(self.web.url("/two"))
+            time.sleep(2.5)
+            self.assertNotIn("end 400", said())
+        finally:
+            with open(program, "w") as f:
+                f.write(before)
+
     def test_1b_a_search_from_another_app(self):
         """SplashMedia's text in pictures."""
         surf = self.surf

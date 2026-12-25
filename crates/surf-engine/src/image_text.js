@@ -1,6 +1,7 @@
 // Text in images can be selected as the page's own: drag over it, or click
 // twice (a word) or three times (the line). `ask(json, answer)` has an image
-// read, `report(json)` tells what is selected.
+// read and says which request that is; `ask('{"first": request}')` puts that one
+// before all others (`gone`: nobody waits for it now). `report(json)` tells what is selected.
 //
 // The page must not get at the text of an image of another site before the
 // user selects it, so what handles text uses the browser's own functions, as
@@ -35,7 +36,8 @@
   const { hypot, min, max, abs } = Math;
 
   // ---- what the images say: by address
-  let known = none(null), count = 0;
+  const known = none(null);
+  let count = 0;
   const source = img => img.currentSrc || img.src;
 
   // As splash-ocr-client's Text::json, with all of it as one string: line i
@@ -58,14 +60,20 @@
 
   const want = img => {
     const src = source(img);
-    if (known[src]) return known[src];
-    if (++count > 60) { known = none(null); count = 1; }
-    const k = known[src] = { text: null, done: false };
-    ask(string({ src }), json => {
+    const now = known[src];
+    // (one that waits for others: the pointer is on it again)
+    if (now && !now.done) ask(string({ first: now.id }));
+    if (now) return now;
+    if (++count > 300) {
+      // the one that was read longest ago
+      for (const old in known) if (known[old].done) { delete known[old]; count--; break; }
+    }
+    const k = known[src] = { text: null, done: false, id: 0 };
+    k.id = ask(string({ src }), json => {
       const v = json ? parse(json) : null;
       if (!v) {
-        // another image went first; again when the pointer is still here
-        if (known[src] === k) delete known[src];
+        // too many others went first; again when the pointer is still here
+        if (known[src] === k) { delete known[src]; count--; }
         if (hovered === img) later(() => rest(img), 400);
         if (press && press.k === k) press = null;
         return;
@@ -77,8 +85,8 @@
     return k;
   };
 
-  // The pointer is on it for a moment. What was dragged over just now goes
-  // first: another request would stop it.
+  // The pointer is on it for a moment: it is read first, and the ones before
+  // it go on after that. What was dragged over just now goes before it.
   const rest = img => {
     if (hovered !== img) return;
     if (press || late) later(() => rest(img), 200);
@@ -254,7 +262,7 @@
       hovered = img;
       clearTimeout(timer);
       // (not all that the pointer passes on its way)
-      if (img) timer = later(() => rest(img), 150);
+      if (img) timer = later(() => rest(img), 80);
     }
     shape(img && spotted(img, last.x, last.y) ? last.e : null);
   };
@@ -549,6 +557,10 @@
       stop(e);
     });
   }
+  // (the document can stay, for Back)
+  hear('pagehide', () => {
+    for (const src in known) if (!known[src].done) { ask(string({ gone: known[src].id })); delete known[src]; count--; }
+  });
   hear('dragstart', e => { if (press && !press.menu) e.preventDefault(); });
   hear('pointerout', e => { if (!e.relatedTarget && !press) { hovered = null; shape(null); pointer(false); } });
 

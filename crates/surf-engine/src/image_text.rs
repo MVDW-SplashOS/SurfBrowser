@@ -7,11 +7,16 @@
 //! an image of another site says is not for the page to know, until the user
 //! selects it.
 //!
-//! Messages: `surf-image-text` [id, json] to the browser, the same name
-//! [id, json] back ("" when it was not read), and `surf-image-words` [json].
+//! Many can be asked for, one after the other as the pointer goes over them.
+//! Which one goes first can change until they are read ([`ImageOrder`]).
+//!
+//! Messages: `surf-image-text` [id, json] to the browser ({"src"}, {"first": id}
+//! for one that goes first now, {"gone": id} when the user left its page), the same
+//! name [id, json] back ("" when it was not read), and `surf-image-words` [json].
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 
 use cef::*;
 use gtk::gdk;
@@ -26,21 +31,73 @@ const WORDS: &str = "surf-image-words";
 /// "{}" when nothing, None when it is to be asked again.
 pub type ImageAnswer = Box<dyn FnOnce(Option<String>)>;
 
-type Reader = Box<dyn Fn(&WebView, gdk::Texture, ImageAnswer)>;
+/// How an image that was asked for compares to the others; the pointer decides.
+#[derive(Clone)]
+pub struct ImageOrder(Rc<Asked>);
+
+struct Asked {
+    /// the frame's name and the number of the request
+    by: (String, i32),
+    frame: Option<Frame>,
+    /// the highest goes first; 0: nobody waits for it any longer
+    turn: Cell<u64>,
+}
+
+impl ImageOrder {
+    /// The highest goes first.
+    pub fn turn(&self) -> u64 {
+        self.0.turn.get()
+    }
+
+    /// Whether its page is still there.
+    pub fn wanted(&self) -> bool {
+        self.turn() > 0 && self.0.frame.as_ref().is_none_or(|f| f.is_valid() == 1)
+    }
+
+    fn new(by: (String, i32), frame: Option<Frame>) -> ImageOrder {
+        let order = ImageOrder(Rc::new(Asked { by, frame, turn: Cell::new(next_turn()) }));
+        ASKED.with_borrow_mut(|a| {
+            a.retain(|a| a.strong_count() > 0);
+            a.push(Rc::downgrade(&order.0));
+        });
+        order
+    }
+}
+
+fn next_turn() -> u64 {
+    TURN.set(TURN.get() + 1);
+    TURN.get()
+}
+
+/// The request goes first from now on, or (`gone`) not at all.
+fn reorder(by: &(String, i32), gone: bool) {
+    let Some(asked) = ASKED.with_borrow(|a| a.iter().filter_map(Weak::upgrade).find(|a| a.by == *by)) else { return };
+    asked.turn.set(if gone { 0 } else { next_turn() });
+    REORDERED.with_borrow(|r| r.iter().for_each(|r| r()));
+}
+
+type Reader = Box<dyn Fn(&WebView, gdk::Texture, ImageOrder, ImageAnswer)>;
 
 thread_local! {
     static READER: RefCell<Option<Reader>> = const { RefCell::new(None) };
     static WANTED: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    /// Told when the order of what was asked is another one.
+    static REORDERED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    static ASKED: RefCell<Vec<Weak<Asked>>> = const { RefCell::new(Vec::new()) };
+    static TURN: Cell<u64> = const { Cell::new(0) };
     /// Renderer: who waits for an answer.
     static WAITING: RefCell<HashMap<i32, (V8Context, V8Value)>> = RefCell::default();
     static NEXT: Cell<i32> = const { Cell::new(1) };
 }
 
-/// Who reads images, and whether that works here.
+/// Who reads images, and whether that works here; `reordered` is called when
+/// another one goes first, or one is not wanted any longer.
 pub fn set_image_reader(
     wanted: impl Fn() -> bool + 'static,
-    read: impl Fn(&WebView, gdk::Texture, ImageAnswer) + 'static,
+    read: impl Fn(&WebView, gdk::Texture, ImageOrder, ImageAnswer) + 'static,
+    reordered: impl Fn() + 'static,
 ) {
+    REORDERED.with_borrow_mut(|r| *r = Some(Box::new(reordered)));
     WANTED.with_borrow_mut(|w| *w = Some(Box::new(wanted)));
     READER.with_borrow_mut(|r| *r = Some(Box::new(read)));
 }
@@ -83,7 +140,17 @@ pub(crate) fn on_browser_message(view: Option<WebView>, frame: Option<&Frame>, m
         return true;
     }
     let (id, json) = (args.int(0), CefString::from(&args.string(1)).to_string());
-    let src = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|v| Some(v["src"].as_str()?.to_string()));
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let name = CefString::from(&frame.identifier()).to_string();
+    for (what, gone) in [("first", false), ("gone", true)] {
+        if let Some(id) = json[what].as_i64() {
+            // (what it starts or stops is not for inside CEF's callback)
+            gtk::glib::idle_add_local_once(move || reorder(&(name, id as i32), gone));
+            return true;
+        }
+    }
+    let src = json["src"].as_str().map(String::from);
+    let order = ImageOrder::new((name, id), Some(frame.clone()));
     let frame = frame.clone();
     let answer =
         move |text: Option<String>| send(&frame, ProcessId::RENDERER, TEXT, Some(id), &text.unwrap_or_default());
@@ -98,7 +165,7 @@ pub(crate) fn on_browser_message(view: Option<WebView>, frame: Option<&Frame>, m
         let Some(view) = weak.upgrade() else { return };
         view.image_texture(&src, move |image| match (weak.upgrade(), image) {
             (Some(view), Ok(image)) => READER.with_borrow(|r| match r {
-                Some(read) => read(&view, image, Box::new(answer)),
+                Some(read) => read(&view, image, order, Box::new(answer)),
                 None => answer(Some("{}".into())),
             }),
             (_, image) => {
@@ -179,18 +246,22 @@ wrap_v8_handler! {
             _name: Option<&CefString>,
             _object: Option<&mut V8Value>,
             arguments: Option<&[Option<V8Value>]>,
-            _retval: Option<&mut Option<V8Value>>,
+            retval: Option<&mut Option<V8Value>>,
             _exception: Option<&mut CefString>,
         ) -> ::std::os::raw::c_int {
-            let (Some(json), Some(answer), Some(context)) =
-                (string(arguments), arguments.and_then(|a| a.get(1).cloned().flatten()), v8_context_get_current_context())
-            else {
-                return 0;
+            let (Some(json), Some(context)) = (string(arguments), v8_context_get_current_context()) else { return 0 };
+            let Some(answer) = arguments.and_then(|a| a.get(1).cloned().flatten()) else {
+                // about one that was asked before
+                send(&self.frame, ProcessId::BROWSER, TEXT, Some(0), &json);
+                return 1;
             };
             let id = NEXT.get();
             NEXT.set(id.wrapping_add(1).max(1));
             WAITING.with_borrow_mut(|w| w.insert(id, (context, answer)));
             send(&self.frame, ProcessId::BROWSER, TEXT, Some(id), &json);
+            if let Some(r) = retval {
+                *r = v8_value_create_int(id);
+            }
             1
         }
     }
@@ -221,6 +292,18 @@ wrap_v8_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order() {
+        let by = |id| ("frame".to_string(), id);
+        let (a, b) = (ImageOrder::new(by(1), None), ImageOrder::new(by(2), None));
+        assert!(a.turn() < b.turn());
+        reorder(&by(1), false);
+        assert!(a.turn() > b.turn() && b.wanted());
+        reorder(&by(2), true);
+        assert!(a.wanted() && !b.wanted());
+        reorder(&by(3), false);
+    }
 
     #[test]
     fn words() {

@@ -144,7 +144,8 @@ searches for it or translates it. Nothing shows that an image is read:
 browser gets its pixels as Copy Image does, and
 [SplashOCR](https://github.com/MVDW-SplashOS/SplashOCR) reads it on this
 computer (the program `splash-ocr`; without it images are only images;
-`surf-ui/src/image_text.rs`). A drag that is faster than that selects as soon
+`surf-ui/src/image_text.rs`). The image the pointer went to last goes first;
+the ones before it stand still, and go on when nothing else is read. A drag that is faster than that selects as soon
 as the text is known. Clicks, and drags that do not begin on text, stay the
 page's, and a page gets nothing of what an image of another site says until
 the user selects it.
