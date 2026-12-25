@@ -304,17 +304,43 @@ class ImageTextTest(SurfTest):
         self.surf.input.click(*self.at("#i", self.letter(1), 31), 3)
         self.surf.menu("ctx.translate")
 
+    def laid(self):
+        """The rows that are over the images: they are out of the page's reach."""
+
+        def texts(node, inside):
+            inside = inside or node["nodeName"] == "SURF-IMAGE-TEXT"
+            for n in node.get("shadowRoots", []) + node.get("children", []):
+                yield from texts(n, inside)
+            if inside and node["nodeName"] == "#text":
+                yield node["nodeValue"]
+
+        return list(texts(self.page.call("DOM.getDocument", depth=-1, pierce=True)["root"], False))
+
     def test_2_translate(self):
+        """In the image itself, and back."""
         surf = self.surf
+        tabs = len(surf.tabs())
         self.translate((18, 31), (384, 61))
-        page = until("the page", lambda: next((t["url"] for t in surf.targets("page") if "/splash-ocr/text-" in t["url"]), None))
-        text = lambda: surf.page(page).js("document.body.innerText")  # noqa: E731
-        # by itself, and as one paragraph
-        until("it translated", lambda: " ".join(LINES).upper() in text())
-        file = page.removeprefix("file://")
-        self.assertEqual(os.stat(file).st_mode & 0o777, 0o600)
-        surf.keys("Ctrl+w")
-        until("one tab", lambda: len(surf.tabs()) == 1)
+        until("it translated", lambda: " ".join(self.laid()) == " ".join(LINES).upper())
+        rows = self.laid()
+        self.assertGreater(len(rows), 1)
+        self.assertEqual(self.selection(), "")
+        self.assertNotIn("CHAT", self.page.js("document.documentElement.innerText + document.documentElement.outerHTML"))
+        self.assertEqual(len(surf.tabs()), tabs)
+        # over it the menu has it too
+        surf.input.move(*self.at("#i", self.letter(5), 31))
+        time.sleep(0.3)
+        surf.input.click(*self.at("#i", self.letter(5), 31), 3)
+        surf.menu("ctx.show-original")
+        until("the original", lambda: not self.laid())
+        # another image in its place: gone too
+        self.drag("#i", (18, 31), (384, 61))
+        until("a selection", self.selection)
+        surf.input.click(*self.at("#i", self.letter(1), 31), 3)
+        surf.menu("ctx.translate")
+        until("it translated", self.laid)
+        self.page.js("document.querySelector('#i').src = '/i.png?other'")
+        until("it is gone", lambda: not self.laid())
 
     def test_3_a_few_words_ask_for_the_language(self):
         surf = self.surf

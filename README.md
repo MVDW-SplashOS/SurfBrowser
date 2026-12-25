@@ -145,14 +145,21 @@ browser gets its pixels as Copy Image does, and
 [SplashOCR](https://github.com/MVDW-SplashOS/SplashOCR) reads it on this
 computer (the program `splash-ocr`; without it images are only images;
 `surf-ui/src/image_text.rs`). The image the pointer went to last goes first;
-the ones before it stand still, and go on when nothing else is read. A drag that is faster than that selects as soon
-as the text is known. Clicks, and drags that do not begin on text, stay the
+the ones before it stand still, and go on when nothing else is read. A drag
+that is faster than that selects as soon as the text is known. Clicks, and drags that do not begin on text, stay the
 page's, and a page gets nothing of what an image of another site says until
 the user selects it.
 
-Translate puts the text in a page of its own in the user's runtime folder,
-which Surf translates as any other, also here; it asks for the languages when
-it is not sure (`translate/mod.rs`). SplashMedia opens such pages too, and
+Translate in the menu puts the translation in the place of the text, on the
+image: line by line, as large as the text was, in its colours, and with what is
+behind it (`splash-ocr-client` has the colours from the picture, `lay` in
+`image_text.js` does the rest). It stays while the image is there; the menu over
+it has "Copy Translation" and "Show Original". The page cannot see any of it.
+When it is not clear what language a text is in, or it is the user's own, it
+opens as a page that asks.
+
+That page is in the user's runtime folder, and Surf translates it as any other
+(`translate/mod.rs`). SplashMedia opens such pages too when it is not sure, and
 searches with `surf-browser --search=WORDS`. Tor windows do not translate.
 
 ### Devices, task manager, memory saver, reader view

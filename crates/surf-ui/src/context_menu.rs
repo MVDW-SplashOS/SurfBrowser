@@ -19,7 +19,8 @@ pub enum Command {
     TorWindow(String),
     /// Search the web for the words, in a new tab.
     Search(String),
-    /// These paragraphs as a page, translated.
+    /// These paragraphs as a page, translated: when it is not clear from what
+    /// language, or to which.
     Translate(Vec<String>),
     BookmarkPage,
     SavePage,
@@ -76,6 +77,22 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         add(&s, "Save Link As…", "link-save", true, Box::new(move || v1.download_url(&l1)));
         let (v2, l2) = (v.clone(), link.clone());
         add(&s, "Copy Link Address", "link-copy", true, Box::new(move || v2.copy_text(&l2)));
+        model.append_section(None, &s);
+    }
+
+    if let Some(translation) = view.image_translation() {
+        let s = gio::Menu::new();
+        if let Some(text) = crate::translate::of_image(&translation) {
+            let v1 = v.clone();
+            add(&s, "Copy Translation", "copy-translation", true, Box::new(move || v1.copy_text(&text)));
+        }
+        add(
+            &s,
+            "Show Original",
+            "show-original",
+            true,
+            Box::new(move || crate::translate::restore_image(&translation)),
+        );
         model.append_section(None, &s);
     }
 
@@ -164,10 +181,15 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         let label = format!("Search the Web for “{}”", quote(&menu.selection));
         add(&s, &label, "search", true, cmd(Command::Search, menu.selection.clone()));
         // text of an image is not translated with its page
-        if let Some(lines) = words.filter(|_| session != Session::Tor) {
-            let paragraphs = splash_ocr_client::joined(lines);
+        if let Some(words) = words.filter(|_| session != Session::Tor) {
             let run1 = run.clone();
-            add(&s, "Translate", "translate", true, Box::new(move || run1(Command::Translate(paragraphs.clone()))));
+            let translate = move || {
+                let paragraphs = splash_ocr_client::joined(words.parts.clone());
+                let run1 = run1.clone();
+                // (a page of its own asks what language it is)
+                crate::translate::translate_image(&words, move || run1(Command::Translate(paragraphs)));
+            };
+            add(&s, "Translate", "translate", true, Box::new(translate));
         }
         model.append_section(None, &s);
     }

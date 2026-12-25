@@ -1,7 +1,9 @@
 // Text in images can be selected as the page's own: drag over it, or click
 // twice (a word) or three times (the line). `ask(json, answer)` has an image
 // read and says which request that is; `ask('{"first": request}')` puts that one
-// before all others (`gone`: nobody waits for it now). `report(json)` tells what is selected.
+// before all others (`gone`: nobody waits for it now). `report(json)` tells
+// what is selected, and which translation the pointer is over. The function it
+// returns puts a translation in the place of what was selected.
 //
 // The page must not get at the text of an image of another site before the
 // user selects it, so what handles text uses the browser's own functions, as
@@ -32,6 +34,7 @@
   const rangeRect = own(Range.prototype.getBoundingClientRect);
   const selection = own(getSelection), setData = own(DataTransfer.prototype.setData);
   const path = own(Event.prototype.composedPath), stop = own(Event.prototype.stopImmediatePropagation);
+  const point = own(Document.prototype.elementsFromPoint);
   const later = setTimeout.bind(window), every = setInterval.bind(window);
   const { hypot, min, max, abs } = Math;
 
@@ -256,6 +259,7 @@
     return p && x >= p.clip[0] && x <= p.clip[2] && y >= p.clip[1] && y <= p.clip[3] && over(t, inside(t, p, x, y)) ? { t, p } : null;
   };
   const look = e => {
+    tellOver(e.clientX, e.clientY);
     const img = find(e);
     last = { x: e.clientX, y: e.clientY, e: path(e)[0] };
     if (img !== hovered) {
@@ -407,8 +411,209 @@
       const at = s.t.from[i], places = s.t.at[i];
       out[out.length] = [cut(s.t.all, at + places[from], at + places[to]), s.t.lines[i].goes_on];
     }
-    report(string({ text: s.words_said, parts: out }));
+    // (for a translation: it can come when something else is selected)
+    offers[++offered] = { img: s.img, src: s.src, t: s.t, parts: parts(s.t, s.a, s.b) };
+    delete offers[offered - 8];
+    report(string({ n: offered, text: s.words_said, parts: out, all: s.t.all }));
   };
+
+  // ---- translations: in the place of the text, line by line
+  // laid[n]: { img, src, t, parts, host, box, blocks: [{ e, quads }] }
+  const offers = none(null), laid = none(null);
+  let offered = 0, over_now = 0, watching = 0;
+  const matrix = (q, x, y) => {
+    const w = hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) || 1, h = hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) || 1;
+    const ux = (q[1][0] - q[0][0]) / w, uy = (q[1][1] - q[0][1]) / w, vx = (q[3][0] - q[0][0]) / h, vy = (q[3][1] - q[0][1]) / h;
+    return `matrix(${ux},${uy},${vx},${vy},${q[0][0] + ux * x + vx * y},${q[0][1] + uy * x + vy * y})`;
+  };
+  // As splash-ocr-client's `flow`: the pieces over the slots, as large as the
+  // old text was or as fits. [size, [[slot, row, rows, from, to]]]
+  const flow = (pieces, widths, space, slots) => {
+    let low = Infinity;
+    for (let i = 0; i < slots.length; i++) low = min(low, slots[i].h);
+    const at = size => {
+      const out = [], used = [];
+      let next = 0;
+      for (let i = 0; i < slots.length; i++) {
+        const rows = max(1, (slots[i].h / size / 1.12) | 0);
+        used[i] = 0;
+        for (let row = 0; row < rows; row++) {
+          const from = next;
+          for (let x = 0; next < pieces.length && x + widths[next] * size <= slots[i].w; next++) x += (widths[next] + (pieces[next][1] ? space : 0)) * size;
+          if (from < next) { out[out.length] = [i, row, 0, from, next]; used[i]++; }
+        }
+      }
+      for (let i = 0; i < out.length; i++) out[i][2] = used[out[i][0]];
+      return next === pieces.length ? out : null;
+    };
+    let small = low * 0.02, large = low * 0.76, all = at(large);
+    if (all) return [large, all];
+    for (let i = 0; i < 16; i++) {
+      const size = (small + large) / 2;
+      if (at(size)) small = size; else large = size;
+    }
+    return [small, at(small) || []];
+  };
+  const FONT = 'sans-serif', rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  // Of all pieces, in letters of size 1; the last one is a space.
+  const measure = (box, t, pieces) => {
+    const line = make(doc, 'div'), spans = [], out = [];
+    setCss(css(line), `position:absolute;left:0;top:0;white-space:pre;visibility:hidden;font:500 100px ${FONT}`);
+    for (let i = 0; i <= pieces.length; i++) {
+      append(spans[i] = make(doc, 'span'), makeText(doc, i < pieces.length ? pieces[i][0] : '\u00a0'));
+      append(line, spans[i]);
+    }
+    append(box, line);
+    const k = rect(box).width / t.w || 1;
+    for (let i = 0; i < spans.length; i++) out[i] = rect(spans[i]).width / k / 100;
+    remove(line);
+    return out;
+  };
+  // (the reader is off by a degree at times)
+  const straight = q => {
+    if (abs(q[1][1] - q[0][1]) > 0.035 * abs(q[1][0] - q[0][0])) return q;
+    const l = (q[0][0] + q[3][0]) / 2, r = (q[1][0] + q[2][0]) / 2, t = (q[0][1] + q[1][1]) / 2, b = (q[2][1] + q[3][1]) / 2;
+    return [[l, t], [r, t], [r, b], [l, b]];
+  };
+  const block = (box, o, b, back) => {
+    const { t } = o, quads = [], slots = [], all = make(doc, 'div');
+    for (let i = b.parts[0]; i < b.parts[1]; i++) {
+      const p = o.parts[i], l = t.lines[p[0]], q = l.quad;
+      let from = 1, to = 0;
+      for (let k = p[1]; k < p[2]; k++) { from = min(from, l.cells[k][0]); to = max(to, l.cells[k][1]); }
+      const quad = quads[quads.length] = [on(q, from, 0), on(q, to, 0), on(q, to, 1), on(q, from, 1)];
+      // new text has one slot for all that is on the same row
+      const old = slots[slots.length - 1], u = old ? along(old.quad, on(quad, 0, 0.5))[0] : 0, v = old ? along(old.quad, on(quad, 0.5, 0.5))[1] : 0;
+      const near = old && 1 + 1.5 * hypot(old.quad[3][0] - old.quad[0][0], old.quad[3][1] - old.quad[0][1]) / hypot(old.quad[1][0] - old.quad[0][0], old.quad[1][1] - old.quad[0][1]);
+      if (old && u >= 0.5 && u < near && v >= 0.2 && v < 0.8) old.quad = [old.quad[0], quad[1], quad[2], old.quad[3]];
+      else slots[slots.length] = { quad, ink: l.ink };
+      // what is behind the line, over the old letters: as it is above them,
+      // and more and more as it is below
+      const long = hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), h = hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+      const dx = h * 0.1, dy = h * 0.06, n = l.paper.length;
+      const size = `position:absolute;left:0;top:0;width:${long * (to - from) + 2 * dx}px;height:${h + 2 * dy}px;border-radius:${h * 0.12}px;`;
+      for (let side = 0; side < 2; side++) {
+        const e = make(doc, 'div');
+        let paper = rgb(l.paper[0][side]);
+        if (n > 1) {
+          paper = 'linear-gradient(to right';
+          for (let k = 0; k < n; k++) paper += `,${rgb(l.paper[k][side])} ${((k + 0.5) / n - from) * long + dx}px`;
+          paper += ')';
+        }
+        setCss(css(e), `${size}background:${paper};${side ? 'mask-image:linear-gradient(transparent,#000);' : ''}transform-origin:0 0;transform:${matrix(quad, -dx, -dy)}`);
+        append(all, e);
+      }
+    }
+    for (let i = 0; i < slots.length; i++) {
+      const q = slots[i].quad = straight(slots[i].quad);
+      slots[i].w = hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]);
+      slots[i].h = hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+    }
+    const widths = measure(box, t, b.words), [size, rows] = flow(b.words, widths, widths[b.words.length], slots);
+    for (let i = 0; i < rows.length; i++) {
+      const at = rows[i][0], row = rows[i][1], of = rows[i][2], from = rows[i][3], to = rows[i][4], s = slots[at], e = make(doc, 'div'), high = s.h / of;
+      let said = '';
+      for (let k = from; k < to; k++) said += b.words[k][0] + (b.words[k][1] && k + 1 < to ? ' ' : '');
+      append(e, makeText(doc, said));
+      setCss(css(e), `position:absolute;left:0;top:0;width:${s.w}px;height:${high}px;white-space:pre;font:500 ${size}px/${high}px ${FONT};color:${rgb(s.ink)};direction:${back ? 'rtl' : 'ltr'};text-align:${slots.length > 1 ? 'start' : 'center'};transform-origin:0 0;transform:${matrix(s.quad, 0, row * high)}`);
+      append(all, e);
+    }
+    append(box, all);
+    return { e: all, quads };
+  };
+  // Something of the page is over it now (a bar that stays while scrolling).
+  const covered = (img, x, y) => {
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+    const root = img.getRootNode(), all = root === doc ? point(doc, x, y) : root.elementsFromPoint(x, y);
+    for (let i = 0; i < all.length && i < 10; i++) {
+      if (all[i] === img) return false;
+      if (covers(all[i])) return true;
+    }
+    return false;
+  };
+  const place_laid = () => {
+    let some = false;
+    for (const n in laid) {
+      const o = laid[n];
+      if (!o.img.isConnected || source(o.img) !== o.src) { lift(n); continue; }
+      some = true;
+      const p = place(o.img);
+      if (!p) { setCss(css(o.box), 'display:none'); continue; }
+      const b = rect(o.host), c = p.clip;
+      const kx = p.w / o.t.w, ky = p.h / o.t.h, cut_off = (v, k) => `${max(0, v) / k}px`;
+      const inset = `${cut_off(c[1] - p.y, ky)} ${cut_off(p.x + p.w - c[2], kx)} ${cut_off(p.y + p.h - c[3], ky)} ${cut_off(c[0] - p.x, kx)}`;
+      setCss(css(o.box), `position:absolute;left:${p.x - b.left}px;top:${p.y - b.top}px;width:${o.t.w}px;height:${o.t.h}px;transform-origin:0 0;transform:scale(${kx},${ky});clip-path:inset(${inset})`);
+      for (let i = 0; i < o.blocks.length; i++) {
+        const q = o.blocks[i].quads[0], m = on(q, 0.5, 0.5);
+        setCss(css(o.blocks[i].e), covered(o.img, p.x + m[0] * p.w / o.t.w, p.y + m[1] * p.h / o.t.h) ? 'display:none' : '');
+      }
+    }
+    if (!some) { clearInterval(watching); watching = 0; }
+  };
+  const lift = n => {
+    const o = laid[n];
+    if (!o) return;
+    delete laid[n];
+    remove(o.host);
+    if (over_now === +n) { over_now = 0; report(string({ over: 0 })); }
+  };
+  const lay = (n, blocks, back) => {
+    const o = offers[n];
+    delete offers[n];
+    if (!o || !o.img.isConnected || source(o.img) !== o.src || !place(o.img)) return;
+    // an older one in the same place goes
+    for (const old in laid) {
+      if (laid[old].img !== o.img) continue;
+      let same = false;
+      for (let i = 0; i < o.parts.length; i++) for (let k = 0; k < laid[old].parts.length; k++) if (o.parts[i][0] === laid[old].parts[k][0]) same = true;
+      if (same) lift(old);
+    }
+    if (shown && shown.img === o.img) { close(); forget(selection(window)); }
+    const host = make(doc, 'surf-image-text'), root = attach(host, { mode: 'closed' }), box = make(doc, 'div');
+    setCss(css(host), 'all:initial!important;position:absolute!important;left:0!important;top:0!important;z-index:2147483646!important;pointer-events:none!important;user-select:none!important');
+    setCss(css(box), `position:absolute;width:${o.t.w}px;height:${o.t.h}px`);
+    append(root, box);
+    let top = doc.documentElement;
+    for (let e = o.img.parentElement; e; e = e.parentElement) if (e.matches(':modal, :popover-open, :fullscreen')) { top = e; break; }
+    append(top, host);
+    const l = laid[n] = { img: o.img, src: o.src, t: o.t, parts: o.parts, host, box, blocks: [] };
+    for (let i = 0; i < blocks.length; i++) l.blocks[i] = block(box, o, blocks[i], back);
+    place_laid();
+    if (!watching) watching = every(place_laid, 300);
+    if (last) tellOver(last.x, last.y);
+  };
+  // For the menu: is the pointer over one?
+  const tellOver = (x, y) => {
+    let now = 0;
+    for (const n in laid) {
+      const o = laid[n], p = place(o.img);
+      if (!p || x < p.clip[0] || x > p.clip[2] || y < p.clip[1] || y > p.clip[3]) continue;
+      const at = inside(o.t, p, x, y);
+      for (let i = 0; i < o.blocks.length; i++) for (let k = 0; k < o.blocks[i].quads.length; k++) {
+        const [u, v] = along(o.blocks[i].quads[k], at);
+        if (u >= 0 && u <= 1 && v >= -0.2 && v <= 1.2) now = +n;
+      }
+    }
+    if (now !== over_now) { over_now = now; report(string({ over: now })); }
+  };
+  // The browser says: { n, busy }, { n, blocks, back } or { n, away }.
+  const told = json => {
+    const v = parse(json);
+    if (v.blocks) lay(v.n, v.blocks, v.back);
+    else if (v.away) lift(v.n);
+    const s = shown, o = offers[v.n];
+    if (!s) return;
+    if (s.pulse) { remove(s.pulse); s.pulse = null; }
+    if (!v.busy || !o || o.img !== s.img) return;
+    // it takes a moment
+    const a = s.pulse = makeNS(doc, 'http://www.w3.org/2000/svg', 'animate');
+    attr(a, 'attributeName', 'fill-opacity');
+    attr(a, 'values', '.4;.12;.4');
+    attr(a, 'dur', '1.2s');
+    attr(a, 'repeatCount', 'indefinite');
+    append(s.mark, a);
+  };
+
   // For the menu to be about the selection, one of its letters must be where
   // the pointer is (that can be between two lines).
   const under = (s, x, y) => {
@@ -480,6 +685,7 @@
     press = late = null;
     swallow = false;
     if (e.pointerType === 'touch') return;
+    if (e.button === 2) tellOver(e.clientX, e.clientY);
     if (e.button === 2 && marked(e.clientX, e.clientY)) {
       // the menu is about the text, not about the image or link below
       const s = shown;
@@ -559,6 +765,7 @@
   }
   // (the document can stay, for Back)
   hear('pagehide', () => {
+    if (over_now) { over_now = 0; report(string({ over: 0 })); }
     for (const src in known) if (!known[src].done) { ask(string({ gone: known[src].id })); delete known[src]; count--; }
   });
   hear('dragstart', e => { if (press && !press.menu) e.preventDefault(); });
@@ -584,6 +791,8 @@
     e.preventDefault();
     stop(e);
   });
-  addEventListener('scroll', () => { if (shown) follow(); }, { capture: true, passive: true });
-  addEventListener('resize', () => { if (shown) follow(); });
+  const moved = () => { if (shown) follow(); if (watching) place_laid(); };
+  addEventListener('scroll', moved, { capture: true, passive: true });
+  addEventListener('resize', moved);
+  return told;
 })

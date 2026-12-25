@@ -53,12 +53,18 @@ pub enum TranslationEvent {
 
 type Handler = Box<dyn Fn(&WebView, TranslationEvent)>;
 
-struct Job {
-    view: glib::WeakRef<WebView>,
-    frame: Frame,
-    /// The page's name for it.
-    id: Value,
+enum Job {
+    /// Paragraphs of a page, and the page's name for them.
+    Page {
+        view: glib::WeakRef<WebView>,
+        frame: Frame,
+        id: Value,
+    },
+    Texts(TextsAnswer),
 }
+
+/// What [`translate_texts`] is told.
+type TextsAnswer = Box<dyn FnOnce(Result<Vec<String>, String>)>;
 
 #[derive(Default)]
 struct Host {
@@ -246,6 +252,53 @@ pub(crate) fn on_browser_message(view: Option<WebView>, frame: Option<&Frame>, m
 // ---- the translator --------------------------------------------------------
 
 fn translate(view: &WebView, frame: &Frame, models: &[TranslationModel], v: &Value) {
+    ask(Job::Page { view: view.downgrade(), frame: frame.clone(), id: v["id"].clone() }, models, &v["texts"]);
+}
+
+/// Translates texts that are not a page's.
+pub fn translate_texts(
+    models: &[TranslationModel],
+    texts: &[String],
+    answer: impl FnOnce(Result<Vec<String>, String>) + 'static,
+) {
+    let answer = |r: Result<Vec<String>, String>| answer(r.map(|t| t.iter().map(|t| plain(t)).collect()));
+    let texts: Vec<_> = texts.iter().map(|t| marked_up(t)).collect();
+    ask(Job::Texts(Box::new(answer)), models, &json!(texts));
+}
+
+/// The translator takes and gives HTML.
+fn marked_up(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn plain(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let name = rest.find(';').filter(|end| *end <= 9).map(|end| &rest[1..end]);
+        let sign = name.and_then(|n| match n {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            _ => {
+                let n = n.strip_prefix('#')?;
+                let code =
+                    n.strip_prefix(['x', 'X']).map_or_else(|| n.parse().ok(), |x| u32::from_str_radix(x, 16).ok());
+                char::from_u32(code?)
+            }
+        });
+        out.push(sign.unwrap_or('&'));
+        rest = &rest[if sign.is_some() { name.map_or(0, str::len) + 2 } else { 1 }..];
+    }
+    out + rest
+}
+
+fn ask(job: Job, models: &[TranslationModel], texts: &Value) {
     let mut named = Vec::new();
     if let Ok(mut files) = FILES.lock() {
         let files = files.get_or_insert_default();
@@ -266,8 +319,8 @@ fn translate(view: &WebView, frame: &Frame, models: &[TranslationModel], v: &Val
     }
     let code = TRANSLATOR.with_borrow_mut(|h| {
         h.next += 1;
-        h.jobs.insert(h.next, Job { view: view.downgrade(), frame: frame.clone(), id: v["id"].clone() });
-        format!("surfTranslate({})", json!({"job": h.next, "models": named, "texts": v["texts"]}))
+        h.jobs.insert(h.next, job);
+        format!("surfTranslate({})", json!({"job": h.next, "models": named, "texts": texts}))
     });
     let ready = TRANSLATOR.with_borrow_mut(|h| {
         let frame = h.browser.as_ref().filter(|_| h.ready).and_then(|b| b.main_frame());
@@ -344,8 +397,15 @@ fn failed(why: &str) {
         std::mem::take(&mut h.jobs)
     });
     let mut told: Vec<WebView> = Vec::new();
-    for view in jobs.into_values().filter_map(|j| j.view.upgrade()) {
-        if !told.contains(&view) {
+    for job in jobs.into_values() {
+        let view = match job {
+            Job::Page { view, .. } => view.upgrade(),
+            Job::Texts(answer) => {
+                answer(Err(why.into()));
+                None
+            }
+        };
+        if let Some(view) = view.filter(|v| !told.contains(v)) {
             view.show_original();
             tell(&view, TranslationEvent::Failed(why.into()));
             told.push(view);
@@ -369,10 +429,17 @@ fn answered(v: &Value) {
         return close();
     }
     let job = v["job"].as_u64().and_then(|id| TRANSLATOR.with_borrow_mut(|h| h.jobs.remove(&id)));
-    let Some(job) = job else { return };
-    if let Some(view) = job.view.upgrade().filter(|v| v.is_translated()) {
-        let detail = json!({"id": job.id, "texts": v["texts"]});
-        run(&job.frame, &format!("document.dispatchEvent(new CustomEvent('surf-translated', {{ detail: {detail} }}))"));
+    let (view, frame, id) = match job {
+        Some(Job::Page { view, frame, id }) => (view, frame, id),
+        Some(Job::Texts(answer)) => {
+            let texts = v["texts"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from));
+            return answer(Ok(texts.collect()));
+        }
+        None => return,
+    };
+    if let Some(view) = view.upgrade().filter(|v| v.is_translated()) {
+        let detail = json!({"id": id, "texts": v["texts"]});
+        run(&frame, &format!("document.dispatchEvent(new CustomEvent('surf-translated', {{ detail: {detail} }}))"));
         tell(&view, TranslationEvent::Translated);
     }
 }
@@ -553,6 +620,12 @@ pub fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_as_html() {
+        assert_eq!(plain(&marked_up("a < b && \"c\" > d;")), "a < b && \"c\" > d;");
+        assert_eq!(plain("l&#39;eau &amp;lt; &#xE9;t&eacute; R&D & co"), "l'eau &lt; ét&eacute; R&D & co");
+    }
 
     #[test]
     fn languages() {
