@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use surf_engine::{TranslationEvent, WebView};
+use surf_engine::{ImageBlock, ImageWords, TranslationEvent, WebView};
 
 use crate::prefs::Prefs;
 use models::{LANGUAGES, Plan};
@@ -219,6 +219,81 @@ fn translate(view: &WebView, from: &str, to: &str) {
     });
 }
 
+// ---- text in images --------------------------------------------------------
+
+thread_local! {
+    /// What the last ones say, for the menu.
+    static OF_IMAGES: RefCell<Vec<(ImageWords, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The translation that the pointer is over.
+pub fn of_image(translation: &ImageWords) -> Option<String> {
+    OF_IMAGES.with_borrow(|all| all.iter().find(|(w, _)| w.is_same(translation)).map(|(_, t)| t.clone()))
+}
+
+pub fn restore_image(translation: &ImageWords) {
+    translation.restore();
+    OF_IMAGES.with_borrow_mut(|all| all.retain(|(w, _)| !w.is_same(translation)));
+}
+
+/// What the words of an image are in: they say so, or the rest of it does.
+fn language_of(text: &str, all: &str) -> Option<String> {
+    let few = |t: &str| splash_ocr_client::language(t).map(str::to_string);
+    let many = |t: &str| surf_engine::guess_language(t).filter(|(_, sure)| *sure).map(|g| g.0);
+    let language = many(text).or_else(|| few(text)).or_else(|| many(all)).or_else(|| few(all));
+    language.filter(|l| models::name(l).is_some())
+}
+
+/// Translates what is selected in an image, in its place. `ask`: when it is
+/// not clear what language it is in, or when it is the user's own.
+pub fn translate_image(words: &ImageWords, ask: impl FnOnce() + 'static) {
+    let paragraphs = splash_ocr_client::joined_with(words.parts.clone());
+    let (texts, parts): (Vec<String>, Vec<_>) = paragraphs.into_iter().unzip();
+    let to = own_language();
+    let from = language_of(&texts.join("\n"), &words.all).filter(|l| *l != to);
+    let Some(from) = from else { return ask() };
+    log::info!("translate: text of an image from {from} to {to}");
+    words.set_busy(true);
+    let words = words.clone();
+    let back = ["ar", "fa", "he", "ug", "ur"].contains(&to.as_str());
+    glib::spawn_future_local(async move {
+        let work = move || Plan::new(&from, &to)?.fetch(&AtomicU64::new(0));
+        let models = gio::spawn_blocking(work).await.unwrap_or_else(|_| Err("stopped".into()));
+        let models = match models {
+            Ok(models) => models,
+            Err(e) => {
+                log::warn!("translate: {e}");
+                words.set_busy(false);
+                // (its popover says what is wrong, and tries again)
+                return ask();
+            }
+        };
+        let old = texts.clone();
+        surf_engine::translate_texts(&models, &texts, move |r| match r {
+            Ok(new) => {
+                // (a number, a name: nothing to put over it)
+                let changed = new.iter().zip(&old).zip(parts).filter(|((n, o), _)| !n.trim().is_empty() && n != o);
+                let blocks = changed
+                    .map(|((n, _), parts)| ImageBlock { parts, words: splash_ocr_client::pieces(n) })
+                    .collect::<Vec<_>>();
+                if blocks.is_empty() {
+                    return words.set_busy(false);
+                }
+                words.replace(&blocks, back);
+                OF_IMAGES.with_borrow_mut(|all| {
+                    all.push((words, new.join("\n")));
+                    let many = all.len().saturating_sub(50);
+                    all.drain(..many);
+                });
+            }
+            Err(_) => {
+                words.set_busy(false);
+                ask();
+            }
+        });
+    });
+}
+
 fn show_original(view: &WebView) {
     view.show_original();
     update(view, |p| {
@@ -399,6 +474,16 @@ fn content(view: &WebView) -> gtk::Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_language_of_an_image() {
+        let of = |text: &str, all: &str| language_of(text, all);
+        assert_eq!(of("Notausgang", "Notausgang").as_deref(), Some("de"));
+        assert_eq!(of("Le chat est sur la table", "").as_deref(), Some("fr"));
+        // a name says nothing, what is beside it does
+        assert_eq!(of("Taxi", "Taxi\nPas op voor de hond, hij is niet lief").as_deref(), Some("nl"));
+        assert_eq!(of("Menu", "Menu"), None);
+    }
 
     #[test]
     fn the_systems_languages() {

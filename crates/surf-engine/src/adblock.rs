@@ -371,7 +371,7 @@ wrap_render_process_handler! {
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             if let Some(message) = message.as_deref()
-                && (crate::quiet::on_renderer_message(browser.as_deref(), message) || crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message) || crate::image_text::on_renderer_message(message))
+                && (crate::quiet::on_renderer_message(browser.as_deref(), message) || crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message) || crate::image_text::on_renderer_message(frame.as_deref(), message))
             {
                 return 1;
             }

@@ -393,6 +393,7 @@ mod imp {
         pub(super) tor: Cell<bool>,
         pub(super) context_menu: RefCell<Option<ContextMenu>>,
         pub(super) image_words: RefCell<Option<crate::image_text::ImageWords>>,
+        pub(super) image_over: RefCell<Option<crate::image_text::ImageWords>>,
         /// Asked before a page's window is made (`set_window_filter`).
         pub(super) window_filter: RefCell<Option<std::rc::Rc<WindowFilter>>>,
         pub(super) creating: Cell<bool>,
@@ -1070,6 +1071,14 @@ impl WebView {
 
     pub(crate) fn image_words(&self) -> Option<crate::image_text::ImageWords> {
         self.imp().image_words.borrow().clone()
+    }
+
+    pub(crate) fn set_image_over(&self, translation: Option<crate::image_text::ImageWords>) {
+        self.imp().image_over.replace(translation);
+    }
+
+    pub(crate) fn image_over(&self) -> Option<crate::image_text::ImageWords> {
+        self.imp().image_over.borrow().clone()
     }
 
     pub(crate) fn set_translation(&self, models: Option<Translation>) {

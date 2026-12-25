@@ -124,5 +124,11 @@ fn read(image: &gdk::Texture, now: impl Fn() -> Go + Sync) -> Result<String, Str
     let pixels: Vec<u8> = bytes.chunks(stride).take(h).flat_map(|r| &r[..w * 4]).copied().collect();
     let (w, h) = (w as u32, h as u32);
     let text = splash_ocr_client::read_as_told(&splash_ocr_client::picture(w, h, &pixels), now)?;
-    Ok(text.json(w, h).to_string())
+    let mut json = text.json(w, h);
+    // (a translation goes over it: `replace` in surf_engine)
+    for (i, c) in text.colours(w as usize, h as usize, &pixels).into_iter().enumerate() {
+        json["lines"][i]["paper"] = c.paper.iter().map(|c| c.map(|c| c.to_vec()).to_vec()).collect::<Vec<_>>().into();
+        json["lines"][i]["ink"] = c.ink.to_vec().into();
+    }
+    Ok(json.to_string())
 }

@@ -12,7 +12,9 @@
 //!
 //! Messages: `surf-image-text` [id, json] to the browser ({"src"}, {"first": id}
 //! for one that goes first now, {"gone": id} when the user left its page), the same
-//! name [id, json] back ("" when it was not read), and `surf-image-words` [json].
+//! name [id, json] back ("" when it was not read), and `surf-image-words` [json]:
+//! to the browser what is selected or which translation the pointer is over,
+//! back what to do with a translation (`told` in the script).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -88,6 +90,8 @@ thread_local! {
     /// Renderer: who waits for an answer.
     static WAITING: RefCell<HashMap<i32, (V8Context, V8Value)>> = RefCell::default();
     static NEXT: Cell<i32> = const { Cell::new(1) };
+    /// Renderer: what each page's script returned.
+    static TOLD: RefCell<Vec<(V8Context, V8Value)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Who reads images, and whether that works here; `reordered` is called when
@@ -104,18 +108,67 @@ pub fn set_image_reader(
 
 /// Text selected in an image: as the page's selection says it, and its lines,
 /// each with whether the next one is of the same paragraph.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ImageWords {
+#[derive(Clone, Default)]
+pub struct ImageWords {
     text: String,
-    parts: Vec<(String, bool)>,
+    pub parts: Vec<(String, bool)>,
+    /// All that the image says: what language it is in is clearer from that.
+    pub all: String,
+    /// The script's number for it, and where that is.
+    n: i64,
+    frame: Option<Frame>,
+}
+
+/// New text for an image: which of the selected parts it takes the place of,
+/// and its pieces, each with whether a space comes after it.
+pub struct ImageBlock {
+    pub parts: std::ops::Range<usize>,
+    pub words: Vec<(String, bool)>,
+}
+
+impl ImageWords {
+    fn tell(&self, v: serde_json::Value) {
+        if let Some(frame) = self.frame.as_ref().filter(|f| f.is_valid() == 1) {
+            send(frame, ProcessId::RENDERER, WORDS, None, &v.to_string());
+        }
+    }
+
+    /// The same selection, or the translation of it.
+    pub fn is_same(&self, other: &ImageWords) -> bool {
+        let of = |w: &ImageWords| w.frame.as_ref().map(|f| CefString::from(&f.identifier()).to_string());
+        self.n == other.n && of(self) == of(other)
+    }
+
+    /// A translation is coming (or not after all).
+    pub fn set_busy(&self, busy: bool) {
+        self.tell(serde_json::json!({"n": self.n, "busy": busy}));
+    }
+
+    /// Puts it in the place of what was selected. `back`: from right to left.
+    pub fn replace(&self, blocks: &[ImageBlock], back: bool) {
+        let blocks: Vec<_> = blocks
+            .iter()
+            .map(|b| serde_json::json!({"parts": [b.parts.start, b.parts.end], "words": b.words}))
+            .collect();
+        self.tell(serde_json::json!({"n": self.n, "blocks": blocks, "back": back}));
+    }
+
+    /// The image as it was.
+    pub fn restore(&self) {
+        self.tell(serde_json::json!({"n": self.n, "away": true}));
+    }
 }
 
 impl WebView {
-    /// The lines of `selection` (as in the menu), when it is text of an image:
-    /// each with whether the next one is of the same paragraph.
-    pub fn image_selection(&self, selection: &str) -> Option<Vec<(String, bool)>> {
+    /// What `selection` (as in the menu) is, when it is text of an image.
+    pub fn image_selection(&self, selection: &str) -> Option<ImageWords> {
         let same = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
-        self.image_words().filter(|w| same(&w.text, selection)).map(|w| w.parts)
+        self.image_words().filter(|w| same(&w.text, selection))
+    }
+
+    /// The translation in an image that the pointer is over.
+    pub fn image_translation(&self) -> Option<ImageWords> {
+        self.image_over().filter(|w| w.frame.as_ref().is_some_and(|f| f.is_valid() == 1))
     }
 }
 
@@ -125,6 +178,9 @@ fn parse(json: &str) -> Option<ImageWords> {
     Some(ImageWords {
         text: v["text"].as_str()?.into(),
         parts: v["parts"].as_array()?.iter().filter_map(part).collect(),
+        all: v["all"].as_str().unwrap_or_default().into(),
+        n: v["n"].as_i64().unwrap_or_default(),
+        frame: None,
     })
 }
 
@@ -136,7 +192,13 @@ pub(crate) fn on_browser_message(view: Option<WebView>, frame: Option<&Frame>, m
     }
     let (Some(view), Some(frame), Some(args)) = (view, frame, message.argument_list()) else { return true };
     if name == WORDS {
-        view.set_image_words(parse(&CefString::from(&args.string(0)).to_string()));
+        let json = CefString::from(&args.string(0)).to_string();
+        let over = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|v| v["over"].as_i64());
+        let frame = Some(frame.clone());
+        match over {
+            Some(n) => view.set_image_over((n > 0).then(|| ImageWords { n, frame, ..ImageWords::default() })),
+            None => view.set_image_words(parse(&json).map(|w| ImageWords { frame, ..w })),
+        }
         return true;
     }
     let (id, json) = (args.int(0), CefString::from(&args.string(1)).to_string());
@@ -205,8 +267,9 @@ pub(crate) fn on_context_created(frame: &Frame, context: &mut V8Context) {
     if let Some(e) = exception {
         log::warn!("{TEXT}: {}", CefString::from(&e.message()));
     }
-    if let Some(watch) = watch {
-        watch.execute_function(None, Some(&[report, ask]));
+    let told = watch.and_then(|w| w.execute_function(None, Some(&[report, ask]))).filter(|t| t.is_function() == 1);
+    if let Some(told) = told {
+        TOLD.with_borrow_mut(|t| t.push((context.clone(), told)));
     }
 }
 
@@ -214,19 +277,28 @@ pub(crate) fn on_context_created(frame: &Frame, context: &mut V8Context) {
 pub(crate) fn on_context_released(context: Option<&mut V8Context>) {
     let Some(context) = context else { return };
     WAITING.with_borrow_mut(|w| w.retain(|_, (c, _)| c.is_same(Some(&mut context.clone())) == 0));
+    TOLD.with_borrow_mut(|t| t.retain(|(c, _)| c.is_same(Some(&mut context.clone())) == 0));
 }
 
 /// Renderer: an answer. True when it was one.
-pub(crate) fn on_renderer_message(message: &ProcessMessage) -> bool {
-    if CefString::from(&message.name()).to_string() != TEXT {
+pub(crate) fn on_renderer_message(frame: Option<&Frame>, message: &ProcessMessage) -> bool {
+    let name = CefString::from(&message.name()).to_string();
+    if name != TEXT && name != WORDS {
         return false;
     }
     let Some(args) = message.argument_list() else { return true };
-    let Some((mut context, answer)) = WAITING.with_borrow_mut(|w| w.remove(&args.int(0))) else { return true };
+    let (to, text) = if name == TEXT {
+        (WAITING.with_borrow_mut(|w| w.remove(&args.int(0))), args.string(1))
+    } else {
+        let mut now = frame.and_then(|f| f.v8_context());
+        let mut same = |c: &V8Context| now.as_mut().is_some_and(|n| c.is_same(Some(n)) == 1);
+        (TOLD.with_borrow(|t| t.iter().find(|(c, _)| same(c)).cloned()), args.string(0))
+    };
+    let Some((mut context, function)) = to else { return true };
     if context.enter() == 1 {
-        let text = v8_value_create_string(Some(&CefString::from(&args.string(1))));
+        let text = v8_value_create_string(Some(&CefString::from(&text)));
         context.exit();
-        answer.execute_function_with_context(Some(&mut context), None, Some(&[text]));
+        function.execute_function_with_context(Some(&mut context), None, Some(&[text]));
     }
     true
 }
@@ -307,8 +379,9 @@ mod tests {
 
     #[test]
     fn words() {
-        let w = parse(r#"{"text":"a b-\nc","parts":[["a b-",true],["c",false]]}"#).unwrap();
-        assert_eq!(w, ImageWords { text: "a b-\nc".into(), parts: vec![("a b-".into(), true), ("c".into(), false)] });
-        assert_eq!(parse("no"), None);
+        let w = parse(r#"{"n":3,"text":"a b-\nc","parts":[["a b-",true],["c",false]],"all":"a b-\nc d"}"#).unwrap();
+        assert_eq!((w.n, w.text.as_str(), w.all.as_str()), (3, "a b-\nc", "a b-\nc d"));
+        assert_eq!(w.parts, [("a b-".to_string(), true), ("c".to_string(), false)]);
+        assert!(parse("no").is_none());
     }
 }
