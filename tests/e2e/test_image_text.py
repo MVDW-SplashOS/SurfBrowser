@@ -339,9 +339,11 @@ class ImageTextTest(SurfTest):
                 self.web.pages[f"/{w}.png"] = ("image/png", png(w, 200))
             img = lambda w, top: f"<img id=a{w} src=/{w}.png style='position:absolute;left:20px;top:{top}px'>"  # noqa: E731
             self.web.pages["/ahead"] = "<title>Ahead</title><body>" + img(430, 20) + img(432, 440) + img(431, 230) + img(433, 4000)
+            # (the pointer may be where an image comes: that counts as pointing)
+            surf.input.move(*self.at("body", 700, 150))
             self.page = surf.go(self.web.url("/ahead"))
             time.sleep(1.5)
-            self.assertFalse(os.path.exists(log))
+            self.assertFalse(os.path.exists(log), "read before the pointer was on an image")
             surf.input.move(*self.at("#a430", 200, 150))
             said = lambda: open(log).read().split("\n")[:-1] if os.path.exists(log) else []  # noqa: E731
             until("those in view are read", lambda: len(said()) >= 3)
