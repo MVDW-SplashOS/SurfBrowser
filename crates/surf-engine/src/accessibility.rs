@@ -121,6 +121,19 @@ impl WebView {
         log::debug!("accessibility: browser {id} at {plug}");
     }
 
+    /// Tells SplashOS's shell each step of scrolling, for its points at the ends
+    /// of selected text: Chromium tells the accessibility bus where things are
+    /// only a few times a second, and not that it scrolls.
+    pub(crate) fn scrolled_to(&self, x: f64, y: f64) {
+        let (old_x, old_y) = self.imp().scrolled.replace((x, y));
+        if !ON.get() || !self.has_focus() || !self.is_mapped() {
+            return;
+        }
+        let Some(bus) = gio::Application::default().and_then(|app| app.dbus_connection()) else { return };
+        let step = (std::process::id(), x - old_x, y - old_y).to_variant();
+        let _ = bus.emit_signal(None, "/com/splashos/Surf/Page", "com.splashos.Surf.Page", "Scrolled", Some(&step));
+    }
+
     pub(crate) fn unplug_page(&self) {
         let Some(socket) = self.imp().page_socket.take() else { return };
         socket.set_accessible_parent(None::<&gtk::Accessible>, None::<&gtk::Accessible>);
