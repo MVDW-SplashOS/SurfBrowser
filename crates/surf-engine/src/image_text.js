@@ -34,7 +34,7 @@
   const rangeRect = own(Range.prototype.getBoundingClientRect);
   const selection = own(getSelection), setData = own(DataTransfer.prototype.setData);
   const path = own(Event.prototype.composedPath), stop = own(Event.prototype.stopImmediatePropagation);
-  const point = own(Document.prototype.elementsFromPoint);
+  const point = own(Document.prototype.elementsFromPoint), full = get(Element, 'scrollWidth');
   const later = setTimeout.bind(window), every = setInterval.bind(window);
   const { hypot, min, max, abs } = Math;
 
@@ -476,7 +476,7 @@
     return [[l, t], [r, t], [r, b], [l, b]];
   };
   const block = (box, o, b, back) => {
-    const { t } = o, quads = [], slots = [], all = make(doc, 'div');
+    const { t } = o, quads = [], slots = [], lines = [], all = make(doc, 'div');
     for (let i = b.parts[0]; i < b.parts[1]; i++) {
       const p = o.parts[i], l = t.lines[p[0]], q = l.quad;
       let from = 1, to = 0;
@@ -517,8 +517,14 @@
       append(e, makeText(doc, said));
       setCss(css(e), `position:absolute;left:0;top:0;width:${s.w}px;height:${high}px;white-space:pre;font:500 ${size}px/${high}px ${FONT};color:${rgb(s.ink)};direction:${back ? 'rtl' : 'ltr'};text-align:${slots.length > 1 ? 'start' : 'center'};transform-origin:0 0;transform:${matrix(s.quad, 0, row * high)}`);
       append(all, e);
+      lines[i] = { e, w: s.w, at: matrix(s.quad, 0, row * high) };
     }
     append(box, all);
+    // never out of its place
+    for (let i = 0; i < lines.length; i++) {
+      const { e, w, at } = lines[i], wide = full(e);
+      if (wide > w + 1) setStyle(css(e), 'transform', `${at} scaleX(${w / wide})`);
+    }
     return { e: all, quads };
   };
   // Something of the page is over it now (a bar that stays while scrolling).
