@@ -68,6 +68,14 @@ pub fn child_processes() -> Vec<ChildProcess> {
     query_host(&json!({"type": "processes"})).map(|v| parse(&v)).unwrap_or_default()
 }
 
+/// The processes to end for a tab that does not answer: the page's own when
+/// that hangs, else those of other sites' frames in it (none, when the frame
+/// that hung is gone).
+pub(crate) fn to_stop(processes: &[ChildProcess], browser: i32, page_hangs: bool) -> Vec<u32> {
+    let shows = |p: &&ChildProcess| p.pages.iter().any(|t| t.browser == browser && t.subframe != page_hangs);
+    processes.iter().filter(|p| p.kind == "renderer").filter(shows).map(|p| p.pid).collect()
+}
+
 impl crate::WebView {
     /// Memory saver: unloads the page of this hidden, silent tab; it loads
     /// again (from its address, with its history) when shown. False when
@@ -108,5 +116,18 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!((p[0].pid, p[0].pages.len(), p[0].pages[1].subframe), (12, 2, true));
         assert_eq!((p[1].kind.as_str(), p[1].name.as_str(), p[1].pages.len()), ("Utility", "Network Service", 0));
+    }
+
+    #[test]
+    fn which_to_stop() {
+        let page = |browser, subframe| json!({"browser": browser, "title": "", "url": "", "subframe": subframe});
+        let p = parse(&json!({"processes": [
+            {"pid": 1, "kind": "renderer", "tabs": [page(2, false)]},
+            {"pid": 2, "kind": "renderer", "tabs": [page(2, true)]},
+            {"pid": 3, "kind": "renderer", "tabs": [page(3, false), page(3, true)]},
+            {"pid": 4, "kind": "GPU"}]}));
+        assert_eq!(to_stop(&p, 2, true), [1]);
+        assert_eq!(to_stop(&p, 2, false), [2]);
+        assert!(to_stop(&p, 4, true).is_empty());
     }
 }
