@@ -150,6 +150,13 @@ that is faster than that selects as soon as the text is known. Clicks, and drags
 page's, and a page gets nothing of what an image of another site says until
 the user selects it.
 
+Selecting does not wait for the letters. Where there is text is known after
+some 60 ms; it can be marked then, and becomes the text once that is read,
+also when the button is up already. Once the pointer was on an image, the
+others in view are read too, the nearest first, with low priority and not
+while saving power: most are read before the pointer gets there. Those the
+page would have to load again for it are left out.
+
 Translate in the menu puts the translation in the place of the text, on the
 image: line by line, as large as the text was, in its colours, and with what is
 behind it (`splash-ocr-client` has the colours from the picture, `lay` in

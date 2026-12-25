@@ -2142,7 +2142,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "splash-ocr-client"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashOCR#3d4b6b3836b817a2a5e45b79f359a78d572ccc29"
+source = "git+https://github.com/MVDW-SplashOS/SplashOCR#0b5f947aae5d93c0b22926557ae225caafbe20c5"
 dependencies = [
  "libc",
  "serde_json",
@@ -2260,6 +2260,7 @@ dependencies = [
  "cbc",
  "cef-dll-sys",
  "gdk4-wayland",
+ "gio",
  "gio-unix",
  "gtk4",
  "libadwaita",

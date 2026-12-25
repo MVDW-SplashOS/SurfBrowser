@@ -29,9 +29,18 @@ use crate::webview::WebView;
 const TEXT: &str = "surf-image-text";
 const WORDS: &str = "surf-image-words";
 
-/// What an image says, for the script (`splash_ocr_client::Text::json`);
-/// "{}" when nothing, None when it is to be asked again.
-pub type ImageAnswer = Box<dyn FnOnce(Option<String>)>;
+/// What is known of an image, for the script (`splash_ocr_client::Text::json`).
+pub enum ImageSays {
+    /// Where there is text, before it is read; more comes. (`"places"` in it
+    /// is 1, or 2 when that is all of it.)
+    Places(String),
+    /// "{}" when nothing.
+    Text(String),
+    /// It is to be asked again.
+    Later,
+}
+
+pub type ImageAnswer = std::rc::Rc<dyn Fn(ImageSays)>;
 
 /// How an image that was asked for compares to the others; the pointer decides.
 #[derive(Clone)]
@@ -45,10 +54,18 @@ struct Asked {
     turn: Cell<u64>,
 }
 
+/// Those nobody points at yet are below this, the first of them the highest.
+const POINTED: u64 = 1 << 32;
+
 impl ImageOrder {
     /// The highest goes first.
     pub fn turn(&self) -> u64 {
         self.0.turn.get()
+    }
+
+    /// Whether the pointer was not on it yet: it is only likely to be next.
+    pub fn is_ahead(&self) -> bool {
+        self.turn() < POINTED
     }
 
     /// Whether its page is still there.
@@ -56,8 +73,14 @@ impl ImageOrder {
         self.turn() > 0 && self.0.frame.as_ref().is_none_or(|f| f.is_valid() == 1)
     }
 
-    fn new(by: (String, i32), frame: Option<Frame>) -> ImageOrder {
-        let order = ImageOrder(Rc::new(Asked { by, frame, turn: Cell::new(next_turn()) }));
+    fn new(by: (String, i32), frame: Option<Frame>, ahead: bool) -> ImageOrder {
+        let turn = if ahead {
+            AHEAD.set(AHEAD.get() - 1);
+            AHEAD.get()
+        } else {
+            next_turn()
+        };
+        let order = ImageOrder(Rc::new(Asked { by, frame, turn: Cell::new(turn) }));
         ASKED.with_borrow_mut(|a| {
             a.retain(|a| a.strong_count() > 0);
             a.push(Rc::downgrade(&order.0));
@@ -86,7 +109,8 @@ thread_local! {
     /// Told when the order of what was asked is another one.
     static REORDERED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static ASKED: RefCell<Vec<Weak<Asked>>> = const { RefCell::new(Vec::new()) };
-    static TURN: Cell<u64> = const { Cell::new(0) };
+    static TURN: Cell<u64> = const { Cell::new(POINTED) };
+    static AHEAD: Cell<u64> = const { Cell::new(POINTED) };
     /// Renderer: who waits for an answer.
     static WAITING: RefCell<HashMap<i32, (V8Context, V8Value)>> = RefCell::default();
     static NEXT: Cell<i32> = const { Cell::new(1) };
@@ -212,40 +236,49 @@ pub(crate) fn on_browser_message(view: Option<WebView>, frame: Option<&Frame>, m
         }
     }
     let src = json["src"].as_str().map(String::from);
-    let order = ImageOrder::new((name, id), Some(frame.clone()));
+    let ahead = json["ahead"] == true;
+    let order = ImageOrder::new((name, id), Some(frame.clone()), ahead);
     let frame = frame.clone();
-    let answer =
-        move |text: Option<String>| send(&frame, ProcessId::RENDERER, TEXT, Some(id), &text.unwrap_or_default());
+    let answer: ImageAnswer = Rc::new(move |says| {
+        let (text, more) = match says {
+            ImageSays::Places(p) => (p, true),
+            ImageSays::Text(t) => (t, false),
+            ImageSays::Later => (String::new(), false),
+        };
+        send(&frame, ProcessId::RENDERER, TEXT, Some((id, more)), &text);
+    });
     let wanted = WANTED.with_borrow(|w| w.as_ref().is_some_and(|w| w()));
     let Some(src) = src.filter(|_| wanted) else {
-        answer(Some("{}".into()));
+        answer(ImageSays::Text("{}".into()));
         return true;
     };
     let weak = view.downgrade();
     // not inside CEF's callback
     gtk::glib::idle_add_local_once(move || {
         let Some(view) = weak.upgrade() else { return };
-        view.image_texture(&src, move |image| match (weak.upgrade(), image) {
+        view.image_texture(&src, !ahead, move |image| match (weak.upgrade(), image) {
             (Some(view), Ok(image)) => READER.with_borrow(|r| match r {
-                Some(read) => read(&view, image, order, Box::new(answer)),
-                None => answer(Some("{}".into())),
+                Some(read) => read(&view, image, order, answer),
+                None => answer(ImageSays::Text("{}".into())),
             }),
             (_, image) => {
                 if let Err(e) = image {
                     log::info!("text in image: {e}");
                 }
-                answer(Some("{}".into()));
+                answer(if ahead { ImageSays::Later } else { ImageSays::Text("{}".into()) });
             }
         });
     });
     true
 }
 
-fn send(frame: &Frame, to: ProcessId, name: &str, id: Option<i32>, text: &str) {
+/// `id`: of the request, and whether more is to come for it.
+fn send(frame: &Frame, to: ProcessId, name: &str, id: Option<(i32, bool)>, text: &str) {
     let Some(mut message) = process_message_create(Some(&name.into())) else { return };
     if let Some(args) = message.argument_list() {
-        if let Some(id) = id {
+        if let Some((id, more)) = id {
             args.set_int(0, id);
+            args.set_bool(2, more as _);
         }
         args.set_string(id.is_some() as _, Some(&text.into()));
     }
@@ -288,7 +321,8 @@ pub(crate) fn on_renderer_message(frame: Option<&Frame>, message: &ProcessMessag
     }
     let Some(args) = message.argument_list() else { return true };
     let (to, text) = if name == TEXT {
-        (WAITING.with_borrow_mut(|w| w.remove(&args.int(0))), args.string(1))
+        let (id, more) = (args.int(0), args.bool(2) == 1);
+        (WAITING.with_borrow_mut(|w| if more { w.get(&id).cloned() } else { w.remove(&id) }), args.string(1))
     } else {
         let mut now = frame.and_then(|f| f.v8_context());
         let mut same = |c: &V8Context| now.as_mut().is_some_and(|n| c.is_same(Some(n)) == 1);
@@ -324,13 +358,13 @@ wrap_v8_handler! {
             let (Some(json), Some(context)) = (string(arguments), v8_context_get_current_context()) else { return 0 };
             let Some(answer) = arguments.and_then(|a| a.get(1).cloned().flatten()) else {
                 // about one that was asked before
-                send(&self.frame, ProcessId::BROWSER, TEXT, Some(0), &json);
+                send(&self.frame, ProcessId::BROWSER, TEXT, Some((0, false)), &json);
                 return 1;
             };
             let id = NEXT.get();
             NEXT.set(id.wrapping_add(1).max(1));
             WAITING.with_borrow_mut(|w| w.insert(id, (context, answer)));
-            send(&self.frame, ProcessId::BROWSER, TEXT, Some(id), &json);
+            send(&self.frame, ProcessId::BROWSER, TEXT, Some((id, false)), &json);
             if let Some(r) = retval {
                 *r = v8_value_create_int(id);
             }
@@ -368,13 +402,18 @@ mod tests {
     #[test]
     fn order() {
         let by = |id| ("frame".to_string(), id);
-        let (a, b) = (ImageOrder::new(by(1), None), ImageOrder::new(by(2), None));
+        let (a, b) = (ImageOrder::new(by(1), None, false), ImageOrder::new(by(2), None, false));
         assert!(a.turn() < b.turn());
         reorder(&by(1), false);
         assert!(a.turn() > b.turn() && b.wanted());
         reorder(&by(2), true);
         assert!(a.wanted() && !b.wanted());
         reorder(&by(3), false);
+        // those nobody points at yet: in turn, after all others
+        let (c, d) = (ImageOrder::new(by(4), None, true), ImageOrder::new(by(5), None, true));
+        assert!(d.wanted() && d.is_ahead() && d.turn() < c.turn() && c.turn() < a.turn());
+        reorder(&by(5), false);
+        assert!(!d.is_ahead() && d.turn() > a.turn());
     }
 
     #[test]
