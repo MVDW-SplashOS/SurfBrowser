@@ -424,6 +424,8 @@ mod imp {
         pub(crate) fingers: crate::touch::Fingers,
         /// Where the page's accessibility tree is, when someone reads it.
         pub(crate) page_socket: RefCell<Option<gtk::Accessible>>,
+        /// How far the page is scrolled.
+        pub(crate) scrolled: Cell<(f64, f64)>,
         pub(crate) pointer: Cell<(f64, f64)>,
         pub(crate) dnd: crate::dnd::Target,
         pub(crate) ime: crate::ime::Ime,

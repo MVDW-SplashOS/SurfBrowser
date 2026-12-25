@@ -432,6 +432,12 @@ wrap_render_handler! {
             1
         }
 
+        fn on_scroll_offset_changed(&self, _browser: Option<&mut Browser>, x: f64, y: f64) {
+            if let Some(view) = self.view.upgrade() {
+                view.scrolled_to(x, y);
+            }
+        }
+
         fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
             if let Some(view) = self.view.upgrade() {
                 view.popup_show(show != 0);
