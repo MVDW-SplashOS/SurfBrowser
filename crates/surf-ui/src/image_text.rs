@@ -4,7 +4,8 @@
 //!
 //! One image at a time, as it takes all processors for a moment: the one the
 //! pointer went to last. The ones before it stand still where they are, and go
-//! on when nothing goes before them any longer.
+//! on when nothing goes before them any longer. Where there is text is known
+//! long before what it says, and is told first: selecting begins with that.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use splash_ocr_client::Go;
-use surf_engine::{ImageAnswer, ImageOrder, WebView};
+use surf_engine::{ImageAnswer, ImageOrder, ImageSays, WebView};
 
 /// More pixels than any screenshot or scan of a page.
 const MOST: i64 = 60_000_000;
@@ -31,6 +32,12 @@ struct Job {
     answer: ImageAnswer,
     /// what its reader is told, once it has one
     reader: Option<Arc<AtomicU8>>,
+}
+
+impl Job {
+    fn has(&self, reader: &Arc<AtomicU8>) -> bool {
+        self.reader.as_ref().is_some_and(|r| Arc::ptr_eq(r, reader))
+    }
 }
 
 thread_local! {
@@ -52,7 +59,10 @@ fn pixels(image: &gdk::Texture) -> i64 {
 pub fn install() {
     let read = |view: &WebView, image: gdk::Texture, order: ImageOrder, answer: ImageAnswer| {
         if pixels(&image) > MOST {
-            return answer(Some("{}".into()));
+            return answer(ImageSays::Text("{}".into()));
+        }
+        if order.is_ahead() && gio::PowerProfileMonitor::get_default().is_power_saver_enabled() {
+            return answer(ImageSays::Later);
         }
         JOBS.with_borrow_mut(|j| j.push(Job { view: view.downgrade(), image, order, answer, reader: None }));
         arrange();
@@ -86,7 +96,7 @@ fn arrange() {
                 None => {
                     let reader = Arc::new(AtomicU8::new(Go::On as u8));
                     first.reader = Some(reader.clone());
-                    glib::spawn_future_local(read_one(first.image.clone(), reader));
+                    glib::spawn_future_local(read_one(first.image.clone(), reader, first.order.is_ahead()));
                 }
             }
         }
@@ -94,21 +104,34 @@ fn arrange() {
     });
     // (not above: the page can ask again right away)
     for job in given_up {
-        (job.answer)(None);
+        (job.answer)(ImageSays::Later);
     }
 }
 
-async fn read_one(image: gdk::Texture, reader: Arc<AtomicU8>) {
+/// What was found of the one that this reader has, if it is still wanted.
+fn found(reader: &Arc<AtomicU8>, places: String) {
+    let answer = JOBS.with_borrow(|jobs| jobs.iter().find(|j| j.has(reader)).map(|j| j.answer.clone()));
+    if let Some(answer) = answer {
+        answer(ImageSays::Places(places));
+    }
+}
+
+async fn read_one(image: gdk::Texture, reader: Arc<AtomicU8>, gentle: bool) {
     let start = std::time::Instant::now();
     let size = (image.width(), image.height());
     let r = reader.clone();
-    let text = gio::spawn_blocking(move || read(&image, || told(&r))).await;
-    let mine = |j: &Job| j.reader.as_ref().is_some_and(|r| Arc::ptr_eq(r, &reader));
+    let places = move |json: String| {
+        log::debug!("text in image: {} × {} found in {} ms", size.0, size.1, start.elapsed().as_millis());
+        let r = r.clone();
+        glib::MainContext::default().invoke(move || found(&r, json));
+    };
+    let r = reader.clone();
+    let text = gio::spawn_blocking(move || read(&image, gentle, || told(&r), places)).await;
     // (not there: it was given up, or is to begin again)
-    let job = JOBS.with_borrow_mut(|jobs| jobs.iter().position(mine).map(|i| jobs.remove(i)));
+    let job = JOBS.with_borrow_mut(|jobs| jobs.iter().position(|j| j.has(&reader)).map(|i| jobs.remove(i)));
     let Some(job) = job else { return };
     log::info!("text in image: {} × {} read in {} ms", size.0, size.1, start.elapsed().as_millis());
-    (job.answer)(Some(text.unwrap_or_else(|_| Err("reading it failed".into())).unwrap_or_else(|e| {
+    (job.answer)(ImageSays::Text(text.unwrap_or_else(|_| Err("reading it failed".into())).unwrap_or_else(|e| {
         log::warn!("text in image: {e}");
         "{}".into()
     })));
@@ -116,14 +139,25 @@ async fn read_one(image: gdk::Texture, reader: Arc<AtomicU8>) {
 }
 
 /// The image's pixels, read. For a thread.
-fn read(image: &gdk::Texture, now: impl Fn() -> Go + Sync) -> Result<String, String> {
+fn read(
+    image: &gdk::Texture,
+    gentle: bool,
+    now: impl Fn() -> Go + Sync,
+    places: impl Fn(String),
+) -> Result<String, String> {
     let (w, h) = (image.width() as usize, image.height() as usize);
     let mut d = gdk::TextureDownloader::new(image);
     d.set_format(gdk::MemoryFormat::R8g8b8a8);
     let (bytes, stride) = d.download_bytes();
     let pixels: Vec<u8> = bytes.chunks(stride).take(h).flat_map(|r| &r[..w * 4]).copied().collect();
     let (w, h) = (w as u32, h as u32);
-    let text = splash_ocr_client::read_as_told(&splash_ocr_client::picture(w, h, &pixels), now)?;
+    let places = |text: splash_ocr_client::Text, all: bool| {
+        let mut json = text.json(w, h);
+        json["places"] = (1 + all as u32).into();
+        places(json.to_string());
+    };
+    let picture = splash_ocr_client::picture(w, h, &pixels);
+    let text = splash_ocr_client::read_in_steps(&picture, gentle, now, Some(places))?;
     let mut json = text.json(w, h);
     // (a translation goes over it: `replace` in surf_engine)
     for (i, c) in text.colours(w as usize, h as usize, &pixels).into_iter().enumerate() {

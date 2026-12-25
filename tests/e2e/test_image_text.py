@@ -289,6 +289,72 @@ class ImageTextTest(SurfTest):
             with open(program, "w") as f:
                 f.write(before)
 
+    def test_1g_before_the_letters_are_known(self):
+        """Where there is text comes first: that can be marked already."""
+        surf = self.surf
+        program = surf.path("splash-ocr")
+        with open(program) as f:
+            before = f.read()
+        quads = json.dumps([line["quad"] for line in json.loads(reader(LINES))["lines"]])
+        with open(program, "w") as f:
+            f.write(f"#!/bin/sh\ncat > /dev/null\n[ $SPLASH_OCR_STEPS ] && echo 'places 1 {quads}'\nsleep $(cat '{surf.path('wait')}')\ncat '{surf.path('says')}'\n")
+        try:
+            self.says(LINES, wait=5)
+            self.page.js("location.reload()")
+            time.sleep(1.5)
+            self.page = surf.page(self.web.url("/"))
+            start = time.time()
+            self.read()
+            marked = lambda: self.page.js("!!document.querySelector('surf-image-text')")  # noqa: E731
+            self.drag("#i", (self.letter(3), 31), (self.letter(7), 31))
+            until("it is marked", marked)
+            self.assertLess(time.time() - start, 5)
+            self.assertEqual(self.selection(), "")
+            # the button is up long before the letters come
+            self.selected("chat")
+            self.assertGreater(time.time() - start, 4)
+            self.assertTrue(marked())
+            # beside the text it is clear at once that a drag is the page's
+            self.page.js("location.reload()")
+            time.sleep(1.5)
+            self.page = surf.page(self.web.url("/"))
+            self.read()
+            self.page.js("log.length = 0")
+            self.drag("#i", (200, 150), (260, 170))
+            until("a drag", lambda: "dragstart" in self.page.js("log"))
+            surf.keys("Esc")
+        finally:
+            with open(program, "w") as f:
+                f.write(before)
+
+    def test_1h_the_next_ones_before_the_pointer_is_there(self):
+        surf = self.surf
+        program, log = surf.path("splash-ocr"), surf.path("sizes")
+        with open(program) as f:
+            before = f.read()
+        with open(program, "w") as f:
+            f.write(f"#!/bin/sh\necho $(head -c 12 | tail -c 3) $SPLASH_OCR_GENTLE >> '{log}'\ncat > /dev/null\nsleep 0.1\ncat '{surf.path('says')}'\n")
+        try:
+            for w in (430, 431, 432, 433):
+                self.web.pages[f"/{w}.png"] = ("image/png", png(w, 200))
+            img = lambda w, top: f"<img id=a{w} src=/{w}.png style='position:absolute;left:20px;top:{top}px'>"  # noqa: E731
+            self.web.pages["/ahead"] = "<title>Ahead</title><body>" + img(430, 20) + img(432, 440) + img(431, 230) + img(433, 4000)
+            self.page = surf.go(self.web.url("/ahead"))
+            time.sleep(1.5)
+            self.assertFalse(os.path.exists(log))
+            surf.input.move(*self.at("#a430", 200, 150))
+            said = lambda: open(log).read().split("\n")[:-1] if os.path.exists(log) else []  # noqa: E731
+            until("those in view are read", lambda: len(said()) >= 3)
+            time.sleep(1)
+            # the nearest first, and not the one far below
+            self.assertEqual(said(), ["430", "431 1", "432 1"])
+            self.drag("#a432", (self.letter(3), 31), (self.letter(7), 31))
+            self.assertEqual(self.selection(), "chat")
+            self.assertEqual(len(said()), 3)
+        finally:
+            with open(program, "w") as f:
+                f.write(before)
+
     def test_1b_a_search_from_another_app(self):
         """SplashMedia's text in pictures."""
         surf = self.surf

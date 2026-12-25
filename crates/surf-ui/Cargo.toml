@@ -24,6 +24,8 @@ ureq.workspace = true
 splash-ocr-client.workspace = true
 sha1_smol = "1"
 # (gtk-rs moved its Unix-only parts out of gio and glib)
+# (whether to save power)
+gio = { version = "0.22", features = ["v2_70"] }
 gio-unix = "0.22"
 gdk4-wayland = { version = "0.11", features = ["v4_10"] }
 serde_json.workspace = true

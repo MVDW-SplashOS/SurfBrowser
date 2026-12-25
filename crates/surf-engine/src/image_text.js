@@ -1,7 +1,9 @@
 // Text in images can be selected as the page's own: drag over it, or click
 // twice (a word) or three times (the line). `ask(json, answer)` has an image
 // read and says which request that is; `ask('{"first": request}')` puts that one
-// before all others (`gone`: nobody waits for it now). `report(json)` tells
+// before all others (`gone`: nobody waits for it now). The first answers can
+// be only where there is text (`places`: 1, or 2 when that is all of it): the
+// user can begin to select then, and the letters come while they drag. `report(json)` tells
 // what is selected, and which translation the pointer is over. The function it
 // returns puts a translation in the place of what was selected.
 //
@@ -61,7 +63,8 @@
     return { all, from, at, lines: v.lines, w: v.width, h: v.height };
   };
 
-  const want = img => {
+  // (`ahead`: nobody pointed at it yet)
+  const want = (img, ahead) => {
     const src = source(img);
     const now = known[src];
     // (one that waits for others: the pointer is on it again)
@@ -71,19 +74,25 @@
       // the one that was read longest ago
       for (const old in known) if (known[old].done) { delete known[old]; count--; break; }
     }
-    const k = known[src] = { text: null, done: false, id: 0 };
-    k.id = ask(string({ src }), json => {
+    const k = known[src] = { text: null, done: false, all: false, id: 0 };
+    k.id = ask(string({ src, ahead: !!ahead }), json => {
       const v = json ? parse(json) : null;
       if (!v) {
         // too many others went first; again when the pointer is still here
         if (known[src] === k) { delete known[src]; count--; }
         if (hovered === img) later(() => rest(img), 400);
         if (press && press.k === k) press = null;
+        if (late && late.k === k) late = null;
+        if (shown && shown.t.guess && shown.t === k.text) close();
+        if (ahead) next();
         return;
       }
-      k.done = true;
-      if (v.lines && v.lines.length) k.text = text(v);
+      k.done = !v.places;
+      k.all = v.places !== 1;
+      k.text = v.lines && v.lines.length ? text(v) : null;
+      if (k.text) k.text.guess = !k.done;
       arrived(k);
+      if (ahead && k.done) next();
     });
     return k;
   };
@@ -94,6 +103,39 @@
     if (hovered !== img) return;
     if (press || late) later(() => rest(img), 200);
     else want(img);
+  };
+
+  // Who points at one image often goes on to the next: those in view are read
+  // before that, the nearest first, when nothing else is to be read.
+  const tried = none(null);
+  let queue = [], reading = 0, scan = 0;
+  const next = () => { reading = max(0, reading - 1); ahead(); };
+  const ahead = () => {
+    // (two: one is fetched while the other is read)
+    while (reading < 2 && queue.length) {
+      const img = queue.shift(), src = source(img);
+      if (known[src] || tried[src] || !img.isConnected || !readable(img)) continue;
+      tried[src] = true;
+      reading++;
+      want(img, true);
+    }
+  };
+  const survey = () => {
+    clearTimeout(scan);
+    scan = later(() => {
+      if (!last) return;
+      const found = [], all = doc.images;
+      for (let i = 0; i < all.length && i < 2000; i++) {
+        const img = all[i], src = source(img);
+        if (known[src] || tried[src] || !readable(img) || img.naturalWidth * img.naturalHeight > 6e6) continue;
+        const r = rect(img);
+        if (r.width < 100 || r.height < 50 || r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
+        found.push([hypot(max(r.left - last.x, last.x - r.right, 0), max(r.top - last.y, last.y - r.bottom, 0)), img]);
+      }
+      found.sort((a, b) => a[0] - b[0]);
+      queue = found.slice(0, 60).map(f => f[1]);
+      ahead();
+    }, 150);
   };
 
   // ---- places
@@ -266,7 +308,7 @@
       hovered = img;
       clearTimeout(timer);
       // (not all that the pointer passes on its way)
-      if (img) timer = later(() => rest(img), 80);
+      if (img) { timer = later(() => rest(img), 25); survey(); }
     }
     shape(img && spotted(img, last.x, last.y) ? last.e : null);
   };
@@ -374,7 +416,8 @@
     let over = doc.documentElement;
     for (let e = img.parentElement; e; e = e.parentElement) if (e.matches(':modal, :popover-open, :fullscreen')) { over = e; break; }
     append(over, host);
-    const fit = write(words, t);
+    // (only places yet: nothing to select, only to mark)
+    const fit = t.guess ? { nodes: [], spans: [], lines: [], spread: () => {} } : write(words, t);
     shown = { img, src: source(img), t, host, root, box, nodes: fit.nodes, spans: fit.spans, lines: fit.lines, words, shield, mark, words_said: '', a: null, b: null, fit: '' };
     shown.timer = every(follow, 300);
     follow();
@@ -395,8 +438,10 @@
     attr(s.mark, 'd', d);
   };
   const select = (a, b) => {
-    const s = shown, [from, i] = inLayer(s, a), [to, k] = inLayer(s, b);
+    const s = shown;
     paint(s, a, b);
+    if (s.t.guess) return;
+    const [from, i] = inLayer(s, a), [to, k] = inLayer(s, b);
     extent(selection(window), from, i, to, k);
     s.words_said = said(selection(window));
   };
@@ -632,27 +677,40 @@
     layWords(s, `translate(${to(x, r.x, r.width, o.x)}px,${to(y, r.y, r.height, o.y)}px) scale(${k})`, true);
   };
   const marked = (x, y) => {
-    const s = shown, p = s && s.a && place(s.img);
+    const s = shown, p = s && s.a && !s.t.guess && place(s.img);
     if (!p) return false;
     const at = inside(s.t, p, x, y);
     return marks(s.t, s.a, s.b).some(q => { const [u, v] = along(q, at); return u >= 0 && u <= 1 && v >= -0.35 && v <= 1.35; }); // (between two lines too)
   };
 
   // ---- the drag
-  // { img, k, x, y, to, id, target, moved, begun, times }. It may begin
-  // before the image is read; what it selects comes when that is done.
+  // { img, k, x, y, to, id, target, moved, begun, held, times }. It may begin
+  // before the image is read: it marks the places then, and what it selects
+  // comes when the letters are known.
   let press = null, late = null, swallow = false;
   const begin = d => {
     const t = d.k.text, p = t && place(d.img);
-    if (!p || !(d.from || over(t, inside(t, p, d.x, d.y)))) return false;
+    if (!p) return false;
+    if (!d.from) {
+      // (the places that were known first can be a little off)
+      const n = nearest(t, inside(t, p, d.x, d.y));
+      if (!n || n.away > n.high * (d.held ? 1 : 0.25)) return false;
+    }
     if (d.from && shown && shown.img === d.img) setCss(css(shown.shield), 'position:fixed;inset:0;cursor:text;pointer-events:auto');
     else { d.from = null; open(d.img, t); }
     if (!shown) return false;
     d.begun = true;
     d.a = d.from || near(t, inside(t, p, d.x, d.y));
     // what the page began with this press, it stops
-    if (d.target && d.target.dispatchEvent) d.target.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, composed: true, pointerId: d.id, pointerType: 'mouse', isPrimary: true }));
+    if (!d.held && d.target && d.target.dispatchEvent) d.target.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, composed: true, pointerId: d.id, pointerType: 'mouse', isPrimary: true }));
+    d.held = true;
     return true;
+  };
+  // The button is up: it is selected now, or once the letters are known.
+  const finish = d => {
+    if (!(d.begun && shown && shown.t.guess)) return selected();
+    setCss(css(shown.shield), 'display:none');
+    late = d;
   };
   const extend = d => {
     if (!shown) return;
@@ -671,12 +729,17 @@
   };
   const arrived = k => {
     const d = press && press.k === k ? press : late && late.k === k ? late : null;
-    if (d && d.times > 1) times(d, d.times);
-    else if (d && d.moved && begin(d)) {
-      extend(d);
-      if (d === late) selected();
+    if (d && d.times > 1) { if (k.done) times(d, d.times); }
+    else if (d && d.moved) {
+      // (what was marked is marked anew, with what is known now)
+      if (shown && shown.t.guess) close();
+      d.begun = false;
+      if (begin(d)) {
+        extend(d);
+        if (d === late) { if (k.done) selected(); else finish(d); }
+      } else if (k.done && d === press && d.held) press = null;
     }
-    if (d === late) late = null;
+    if (d === late && k.done) late = null;
     if (hovered && last && !press && known[source(hovered)] === k) shape(spotted(hovered, last.x, last.y) ? last.e : null);
   };
 
@@ -690,6 +753,7 @@
     pointer(true);
     press = late = null;
     swallow = false;
+    if (shown && shown.t.guess) close();
     if (e.pointerType === 'touch') return;
     if (e.button === 2) tellOver(e.clientX, e.clientY);
     if (e.button === 2 && marked(e.clientX, e.clientY)) {
@@ -704,7 +768,7 @@
     const img = find(e);
     if (!img) return;
     const k = want(img), more = e.shiftKey && shown && shown.img === img && shown.a;
-    if (k.done && !more && !spotted(img, e.clientX, e.clientY)) return;
+    if ((k.done || k.all) && !more && !spotted(img, e.clientX, e.clientY)) return;
     if (e.shiftKey && !more) return;
     press = { img, k, x: e.clientX, y: e.clientY, to: null, id: e.pointerId, target: path(e)[0], from: more || null, moved: false, begun: false, times: 1 };
   });
@@ -726,11 +790,11 @@
   const move = e => {
     const d = press;
     if (!d || d.menu) return false;
-    if (e.pointerType && !(e.buttons & 1)) { press = null; selected(); return false; }
+    if (e.pointerType && !(e.buttons & 1)) { press = null; finish(d); return false; }
     d.to = [e.clientX, e.clientY];
     if (!d.moved && hypot(d.to[0] - d.x, d.to[1] - d.y) > 3) {
       d.moved = true;
-      if (d.k.done && !begin(d)) press = null;
+      if (d.k.text ? !begin(d) && d.k.all : d.k.done) press = null;
     }
     if (!d.begun) return false;
     if (e.pointerType) extend(d);
@@ -750,7 +814,7 @@
     if (d.begun) {
       d.to = [e.clientX, e.clientY];
       extend(d);
-      selected();
+      finish(d);
       stop(e);
       swallow = true;
     } else if (d.moved || (d.times > 1 && !d.k.done)) {
@@ -759,7 +823,7 @@
     } else if (shown) forget(selection(window)); // only a click: it is the page's
     if (swallow) later(() => { swallow = false; }, 50);
   });
-  const gone = () => { if (press && press.begun) selected(); press = null; };
+  const gone = () => { const d = press; press = null; if (d && d.begun) finish(d); };
   hear('pointercancel', gone);
   hear('blur', e => { if (e.target === window) gone(); });
   for (const name of ['click', 'dblclick']) {
@@ -797,7 +861,7 @@
     e.preventDefault();
     stop(e);
   });
-  const moved = () => { if (shown) follow(); if (watching) place_laid(); };
+  const moved = () => { if (shown) follow(); if (hovered) survey(); if (watching) place_laid(); };
   addEventListener('scroll', moved, { capture: true, passive: true });
   addEventListener('resize', moved);
   return told;

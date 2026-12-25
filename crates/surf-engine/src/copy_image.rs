@@ -53,20 +53,21 @@ impl WebView {
     /// whether it could.
     pub fn copy_image(&self, src: &str, done: impl FnOnce(Result<(), String>) + 'static) {
         let view = self.downgrade();
-        self.image(src, move |image| {
+        self.image(src, true, move |image| {
             let Some(view) = view.upgrade() else { return };
             done(image.and_then(|i| view.set_clipboard(i)));
         });
     }
 
     /// The image at `src` (the page's), decoded.
-    pub fn image_texture(&self, src: &str, done: impl FnOnce(Result<gdk::Texture, String>) + 'static) {
-        self.image(src, move |image| {
+    /// `fetch`: also one the page has to load (again) for that.
+    pub fn image_texture(&self, src: &str, fetch: bool, done: impl FnOnce(Result<gdk::Texture, String>) + 'static) {
+        self.image(src, fetch, move |image| {
             done(image.and_then(|i| i.texture.ok_or_else(|| format!("not an image ({})", i.mime))));
         });
     }
 
-    fn image(&self, src: &str, done: impl FnOnce(Result<Image, String>) + 'static) {
+    fn image(&self, src: &str, fetch: bool, done: impl FnOnce(Result<Image, String>) + 'static) {
         if let Some(image) = data_url(src) {
             return self.decode_image(image, done);
         }
@@ -78,6 +79,9 @@ impl WebView {
             let Some(view) = view.upgrade() else { return };
             if let Some(image) = found {
                 return view.decode_image(image, done);
+            }
+            if !fetch {
+                return done(Err(format!("{src}: not there")));
             }
             // not one it loaded: the page fetches it
             let expression = format!("{FETCH_JS}({})", Value::String(src.clone()));
