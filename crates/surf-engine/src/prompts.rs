@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 
 use cef::*;
 use gtk::glib;
+use gtk::prelude::ObjectExt;
 
 use crate::webview::WebView;
 
@@ -384,19 +385,41 @@ impl Drop for ClientCertificateRequest {
 
 /// A page that does not answer: wait for it, or stop it (it then counts as
 /// crashed).
-pub struct HungPage(UnresponsiveProcessCallback);
+pub struct HungPage {
+    view: glib::WeakRef<WebView>,
+    callback: UnresponsiveProcessCallback,
+}
 
 impl HungPage {
-    pub(crate) fn new(callback: UnresponsiveProcessCallback) -> Self {
-        Self(callback)
+    pub(crate) fn new(view: &WebView, callback: UnresponsiveProcessCallback) -> Self {
+        Self { view: view.downgrade(), callback }
     }
 
     pub fn wait(self) {
-        self.0.wait();
+        self.callback.wait();
     }
 
+    /// Ends the process that hangs. Not with CEF's `terminate`: that uses
+    /// the page or frame it was asked about, which may be freed by now (a
+    /// frame the page took out while the question was open), and Surf went
+    /// down with it.
     pub fn stop(self) {
-        self.0.terminate();
+        let Some(view) = self.view.upgrade() else { return };
+        let page_hangs = view.host().is_some_and(|h| h.is_render_process_unresponsive() != 0);
+        let processes = crate::processes::child_processes();
+        if processes.is_empty() {
+            // (an engine that does not list them; the page itself is there)
+            if page_hangs {
+                self.callback.terminate();
+            }
+            return;
+        }
+        let Some(browser) = view.browser_id() else { return };
+        for pid in crate::processes::to_stop(&processes, browser, page_hangs) {
+            log::info!("stopping process {pid} of {}", view.uri());
+            // SAFETY: kill(2) with a pid the engine reported as its child
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
     }
 }
 
@@ -407,7 +430,8 @@ pub enum PromptEvent {
     /// A server wants a client certificate.
     ClientCertificate(ClientCertificateRequest),
     Hung(HungPage),
-    /// The page that hung answers again.
+    /// The page that hung answers again, or its process ended: there is
+    /// nothing to wait for or stop (CEF would use what is freed by then).
     Responsive,
     /// The page went away or reloaded: its open dialog is no longer
     /// answered (close it).

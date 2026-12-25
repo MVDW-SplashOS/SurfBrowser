@@ -71,6 +71,7 @@ pub fn install() {
             if let Some(view) = view {
                 close_js_dialog(&view);
                 withdraw_media(&view);
+                answers_again(&view);
             }
         }
     });

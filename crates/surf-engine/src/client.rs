@@ -875,6 +875,7 @@ wrap_request_handler! {
         ) {
             let Some(view) = self.view.upgrade() else { return };
             log::warn!("the process of {} ended: {:?} ({error_code})", view.uri(), status);
+            crate::prompts::send(Some(view.clone()), crate::prompts::PromptEvent::Responsive);
             view.crashed(status == TerminationStatus::PROCESS_OOM);
         }
 
@@ -888,7 +889,7 @@ wrap_request_handler! {
                 return 0;
             }
             log::warn!("{} does not answer", view.uri());
-            let page = crate::prompts::HungPage::new(callback.clone());
+            let page = crate::prompts::HungPage::new(&view, callback.clone());
             crate::prompts::send(Some(view), crate::prompts::PromptEvent::Hung(page));
             1
         }
