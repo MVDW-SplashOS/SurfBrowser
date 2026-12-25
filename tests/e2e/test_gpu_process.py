@@ -4,9 +4,8 @@ import os
 import signal
 import subprocess
 import time
-import unittest
 
-from surf import Page, Surf, Web, own_cef, until
+from surf import SurfTest, own_cef, until
 
 COUNTER = """<!doctype html><title>Counter</title><p id=n></p><script>
 let n = 0;
@@ -33,16 +32,12 @@ def gpu_process(surf):
 
 
 @own_cef
-class GpuProcessTest(unittest.TestCase):
+class GpuProcessTest(SurfTest):
+    pages = {"/counter": COUNTER}
+
     def test_pages_are_drawn_again(self):
-        web = Web()
-        self.addCleanup(web.close)
-        web.pages["/counter"] = COUNTER
-        surf = Surf(web=web)
-        self.addCleanup(surf.cleanup)
-        surf.start(web.url("/counter"))
-        page = Page(until("the page", lambda: [t for t in surf.targets() if "/counter" in t["url"]])[0])
-        self.addCleanup(page.close)
+        surf = self.surf
+        page = surf.go(self.web.url("/counter"))
 
         def drawn():
             before = page.js("n")
@@ -55,7 +50,3 @@ class GpuProcessTest(unittest.TestCase):
             os.kill(old, signal.SIGKILL)
             until("another GPU process", lambda: gpu_process(surf) not in (None, old))
             until("frames after the GPU process ended", drawn)
-
-
-if __name__ == "__main__":
-    unittest.main()
