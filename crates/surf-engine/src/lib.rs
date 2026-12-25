@@ -97,7 +97,7 @@ pub use extension_tabs::{
 pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use forms::{FormEvent, FormKind, set_form_handler};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
-pub use image_text::{ImageAnswer, set_image_reader};
+pub use image_text::{ImageAnswer, ImageOrder, set_image_reader};
 pub use logins::{LoginEvent, set_login_handler, web_origin};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use page_dialogs::{PageDialog, has_page_dialogs, page_dialog_action, set_page_dialog_handler};
