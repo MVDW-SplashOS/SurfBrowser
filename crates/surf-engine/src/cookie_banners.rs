@@ -253,6 +253,14 @@ fn listener(id: u64, when: When) -> Option<V8Value> {
     v8_value_create_function(Some(&"listener".into()), Some(&mut Listener::new(id, when)))
 }
 
+/// `target.addEventListener(type, listener)`, from a script of the context.
+/// Called without one, the listener is taken for the script's that happens to
+/// run: an extension's world can be made while the page's script moves a node
+/// into this document. Its function is then of another world than the listener,
+/// and Chromium ends the process at the event (a CHECK in
+/// JSBasedEventListener::Invoke).
+const LISTEN_JS: &str = "(target, type, listener) => target.addEventListener(type, listener)";
+
 /// A class name no site knows.
 fn mark() -> String {
     let n = RandomState::new().hash_one(0);
@@ -271,6 +279,12 @@ pub(crate) fn attach(context: &V8Context, page: Page) {
     let Some(document) = get(&window, "document") else { return };
     let id = LAST.replace(LAST.get() + 1);
     let Some(reflect) = get(&window, "Reflect") else { return };
+    let (mut listen, mut exception) = (None, None);
+    context.eval(Some(&LISTEN_JS.into()), Some(&"surf-cookies".into()), 1, Some(&mut listen), Some(&mut exception));
+    let Some(listen) = listen else { return };
+    let listen = |target: &V8Value, kind: &str, when: When| {
+        listen.execute_function(None, Some(&[Some(target.clone()), text(kind), listener(id, when)]));
+    };
     let dom = V8Dom { window, reflect };
     if !dom.style(&page.css) {
         let options = v8_value_create_object(None, None);
@@ -285,12 +299,12 @@ pub(crate) fn attach(context: &V8Context, page: Page) {
     let mut work = Work { context: context.clone(), dom: dom.clone(), page, run: None, turn: Some(0) };
     let loading = matches!(dom.get(&document, "readyState"), PageValue::Text(t) if t == "loading");
     if loading {
-        call(&document, "addEventListener", &[text("DOMContentLoaded"), listener(id, When::Loaded)]);
+        listen(&document, "DOMContentLoaded", When::Loaded);
     } else {
         start(id, &mut work);
     }
-    call(&dom.window, "addEventListener", &[text("pagehide"), listener(id, When::Left)]);
-    call(&dom.window, "addEventListener", &[text("pageshow"), listener(id, When::Shown)]);
+    listen(&dom.window, "pagehide", When::Left);
+    listen(&dom.window, "pageshow", When::Shown);
     WORK.with_borrow_mut(|w| {
         // (of documents that are gone)
         w.retain(|_, work| work.context.is_valid() == 1);
