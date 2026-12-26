@@ -107,7 +107,10 @@ check spelling (`surf-engine/src/spelling.rs`).
 
 After signing in to a site, Surf offers to save the password; in a sign-in
 field it lists the site's accounts, and fills in the one you pick (never by
-itself: scripts on a page cannot collect them). An https sign-in is offered
+itself: scripts on a page cannot collect them). On SplashOS the right-click
+menu of a sign-in field, also one for a one-time code, has "Passwords…": it
+searches the logins of the Passwords app, with those of password managers, and
+that app types the chosen one (`surf-ui/src/passwords/others.rs`). An https sign-in is offered
 on other addresses of the same site too, which the list names. Passwords
 (main menu → Passwords and Autofill) shows, copies, changes and deletes them, and imports the CSV
 files other browsers and password managers export. Private windows fill in

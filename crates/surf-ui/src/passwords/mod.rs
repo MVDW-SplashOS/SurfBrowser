@@ -11,6 +11,7 @@
 mod checkup;
 mod csv;
 mod manager;
+pub mod others;
 pub mod store;
 
 use std::cell::{Cell, RefCell};
@@ -208,6 +209,9 @@ pub(crate) fn import(mut logins: Vec<Login>, replace: bool, done: impl FnOnce(Re
 // ---- events from pages -----------------------------------------------------
 
 fn on_event(view: &WebView, event: LoginEvent) {
+    if let LoginEvent::Menu { origin, asks } = &event {
+        return others::clicked(view, origin, asks);
+    }
     let s = state();
     if let LoginEvent::Field { origin, at } = &event {
         s.at.replace(Some((view.downgrade(), origin.clone(), *at)));
@@ -259,6 +263,7 @@ fn on_event(view: &WebView, event: LoginEvent) {
             sent.push(Sent { view: view.downgrade(), login, at: Instant::now() });
         }
         LoginEvent::Gone => signed_in(view),
+        LoginEvent::Menu { .. } => {}
         LoginEvent::Page { origin, main, password } => {
             let ours = s
                 .sent
