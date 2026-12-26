@@ -61,7 +61,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: crate-update-${{ matrix.channel }}
+          # that of ci.yml, and none of its own: with the 1.4 GB of each
+          # Cargo.lock the caches pushed each other out of GitHub's 10 GB
+          shared-key: checks
+          save-if: false
 
       - name: Check
         id: check

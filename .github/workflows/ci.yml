@@ -7,6 +7,11 @@ on:
     branches: [main]
   pull_request:
 
+# of the pushes that wait only the newest is tested
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust:
     runs-on: ubuntu-24.04
@@ -37,6 +42,8 @@ jobs:
           key: cef-${{ hashFiles('.cargo/config.toml') }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: checks # (crate-update.yml starts from it too)
 
       - name: Format
         run: cargo fmt --all --check
@@ -48,10 +55,14 @@ jobs:
         run: tests/headless.py cargo test --workspace --locked
 
   # The browser itself, in windows on a virtual display (tests/e2e), with
-  # Surf's own CEF.
+  # Surf's own CEF. In four parts: they take 20 minutes one after another.
   e2e:
     runs-on: ubuntu-24.04
     container: debian:trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     env:
       CEF_RELEASE: "158.0.7.22" # (as in package.yml)
     steps:
@@ -75,6 +86,9 @@ jobs:
           key: cef-${{ hashFiles('.cargo/config.toml') }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+          save-if: ${{ matrix.part == 1 }}
 
       - name: Build
         run: cargo build --workspace --locked --lib --bins --examples
@@ -91,7 +105,7 @@ jobs:
         env:
           SURF_NO_SANDBOX: "1" # (no user namespaces in the container)
           SURF_E2E_WAIT: "25"
-        run: tests/e2e/run.py -j 2 --cef "$(echo cef-dist/*)"
+        run: tests/e2e/run.py -j 2 --part ${{ matrix.part }}/4 --cef "$(echo cef-dist/*)"
 
   engine-tools:
     runs-on: ubuntu-24.04

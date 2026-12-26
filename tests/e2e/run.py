@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The end-to-end tests: a real Surf, headless.
 
-  tests/e2e/run.py [-j N] [--cef DIR] [name ...]     all, or those whose class or file fits
+  tests/e2e/run.py [-j N] [--cef DIR] [--part I/N] [name ...]     all, or those whose class or file fits
 
 Every test class runs on an X server (Xvfb) and session bus of its own, with
 an empty XDG_RUNTIME_DIR, so none can reach the desktop you are on. Build
@@ -132,6 +132,14 @@ def run_class(name):
     return name, code, time.time() - start, text
 
 
+def part(text):
+    """`2/4` as (2, 4)."""
+    i, n = map(int, text.split("/"))
+    if not 1 <= i <= n:
+        raise ValueError(text)
+    return i, n
+
+
 def main():
     # (a crash is reported here; its core file would only fill the disk)
     if "SURF_E2E_CORES" not in os.environ:
@@ -140,6 +148,7 @@ def main():
     p.add_argument("-j", type=int, default=max(1, min(6, (os.cpu_count() or 1) // 3)), help="classes at once")
     p.add_argument("-v", action="store_true", help="show the output of tests that pass too")
     p.add_argument("--cef", metavar="DIR", help="run with this CEF distribution")
+    p.add_argument("--part", metavar="I/N", type=part, default=(1, 1), help="only the I-th of N parts, for N machines side by side")
     p.add_argument("--inside", help=argparse.SUPPRESS)
     p.add_argument("names", nargs="*")
     args = p.parse_args()
@@ -148,6 +157,8 @@ def main():
     wanted = [c for c in classes() if not args.names or any(n.lower() in c.lower() for n in args.names)]
     if not wanted:
         p.error("no such tests")
+    # (every N-th: the slow ones of a file end up in different parts)
+    wanted = wanted[args.part[0] - 1 :: args.part[1]]
     if args.cef:
         folder = tempfile.mkdtemp(prefix="surf-app-")
         atexit.register(shutil.rmtree, folder, ignore_errors=True)
