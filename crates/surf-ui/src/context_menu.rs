@@ -174,6 +174,9 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         let v1 = v.clone();
         add(&s, "Select All", "select-all", menu.can_select_all, Box::new(move || v1.select_all()));
         model.append_section(None, &s);
+        if let Some(s) = crate::passwords::others::item(view, &actions) {
+            model.append_section(None, &s);
+        }
     } else if !menu.selection.trim().is_empty() {
         let s = gio::Menu::new();
         let (v1, sel) = (v.clone(), menu.selection.clone());

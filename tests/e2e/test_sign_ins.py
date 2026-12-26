@@ -1,6 +1,8 @@
 """Saved passwords, addresses and cards."""
 
 import os
+import subprocess
+import sys
 import time
 
 from surf import Surf, SurfTest, Web, until
@@ -307,3 +309,47 @@ class SignInWindowTest(SurfTest):
         self.assertEqual(surf.stop(), 2, surf.output()[-2000:])
         self.assertFalse(os.path.exists(file))
         self.assertFalse(os.path.exists(surf.path("cache", "surf-browser", "sign-in")))
+
+
+# stands in for SplashOS's Passwords app: says what it is asked
+FAKE = """from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+xml = '<node><interface name="com.splashos.Passwords.Fields"><method name="Search"><arg type="s" direction="in"/><arg type="s" direction="in"/></method></interface></node>'
+def called(_, sender, path, iface, method, args, invocation):
+    print(*args.unpack(), flush=True)
+    invocation.return_value(None)
+bus.register_object("/com/splashos/Passwords/Fields", Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], called, None, None)
+Gio.bus_own_name_on_connection(bus, "com.splashos.Passwords", 0, None, None)
+GLib.MainLoop().run()
+"""
+
+
+class PasswordsAppTest(SurfTest):
+    """"Passwords…" in the menu of a field to sign in with."""
+
+    env = {"SURF_TEST_PASSWORDS": "1"}
+    pages = {"/login": LOGIN + "<input id=code placeholder='6-digit authentication code' maxlength=6><input id=other>"}
+
+    @classmethod
+    def before(cls):
+        with open(cls.surf.path("asked"), "w") as out:
+            fake = subprocess.Popen([sys.executable, "-c", FAKE], stdout=out)
+        cls.addClassCleanup(fake.wait)
+        cls.addClassCleanup(fake.terminate)
+        time.sleep(1)
+
+    def test_the_menu(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/login"))
+        asked = lambda: open(surf.path("asked")).read().split("\n")[:-1]  # noqa: E731
+        origin = self.web.url("/login").removesuffix("/login")
+        for i, (field, what) in enumerate([("#user", "both"), ("#pass", "password"), ("#code", "code")]):
+            surf.press(page, field, 3)
+            surf.menu("ctx.passwords")
+            until(f"it asked for {field}", lambda: len(asked()) == i + 1)
+            self.assertEqual(asked()[-1], f"{origin} {what}")
+        # not at another field
+        surf.press(page, "#other", 3)
+        found = lambda: [w for top in surf.windows() for w in top.tree() if "ctx.paste" in w.actions()]  # noqa: E731
+        menu = until("the menu", found)[0]
+        self.assertNotIn("ctx.passwords", menu.actions())

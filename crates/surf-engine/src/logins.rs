@@ -25,6 +25,10 @@ pub enum LoginEvent {
     Field { origin: String, at: Option<(i32, i32, i32, i32)> },
     /// Out of it again, or typing.
     Left,
+    /// A right click: what the field there asks for (`password`, `user`, `both`
+    /// for a user name with a password next to it, `code` for a one-time code),
+    /// or nothing.
+    Menu { origin: String, asks: String },
     /// The user name of a sign-in that asks for the password on its next
     /// page.
     Username { origin: String, username: String },
@@ -108,6 +112,26 @@ const WATCH_JS: &str = r#"(function (report) {
     if (isField(i)) { inField = i; send('field', { at: place(i) }); } else leave();
   };
   const leave = () => { if (inField) { inField = null; send('left'); } };
+  // what a password manager could put in here (the words are those people read:
+  // a field for a code often has no name that tells)
+  const asks = i => {
+    if (!isInput(i)) return '';
+    const words = [hint(i), i.placeholder, i.getAttribute('aria-label') || '', ...[...i.labels || []].map(l => l.textContent)]
+      .join(' ').toLowerCase();
+    if (/cc-|new-password|captcha/.test(auto(i) + ' ' + i.name)) return '';
+    if (['text', 'tel', 'number', 'password', ''].includes(type(i)) && (/one-?time|\botp|totp|2fa|mfa/.test(words)
+      || (/code|kode|codice|código|codigo/.test(words)
+        && ((i.maxLength >= 4 && i.maxLength <= 10) || /auth|verif|secur|factor|digit|cijfer|ziffer|chiffre|log.?in|sign/.test(words))
+        && !/post|zip|promo|coupon|country|land|area|gift|cadeau|discount|korting|voucher|refer|invit/.test(words)))) return 'code';
+    if (type(i) === 'password' || shown.has(i)) return 'password';
+    if (!textual(i)) return '';
+    const all = passwords(scopeOf(i));
+    if (all.length) return userFor(scopeOf(i), all[0]) === i ? 'both' : '';
+    return firstStep(i) ? 'user' : '';
+  };
+  document.addEventListener('contextmenu', e => {
+    if (e.isTrusted) send('menu', { asks: asks(e.composedPath()[0]) });
+  }, true);
   document.addEventListener('focusin', enter, true);
   document.addEventListener('click', enter, true);
   document.addEventListener('focusout', leave, true);
@@ -257,6 +281,7 @@ fn parse(json: &str, origin: String, scale: f64) -> Option<LoginEvent> {
     Some(match v["kind"].as_str()? {
         "field" => LoginEvent::Field { origin, at: place(&v["at"], scale) },
         "left" => LoginEvent::Left,
+        "menu" => LoginEvent::Menu { origin, asks: text("asks") },
         "user" => LoginEvent::Username { origin, username: text("username") },
         "sent" => LoginEvent::Submitted { origin, username: text("username"), password: text("password") },
         "gone" => LoginEvent::Gone,
@@ -324,6 +349,10 @@ mod tests {
             Some(LoginEvent::Field { origin: o(), at: Some((5, 10, 100, 20)) })
         );
         assert_eq!(parse(r#"{"kind":"field","at":null}"#, o(), 1.0), Some(LoginEvent::Field { origin: o(), at: None }));
+        assert_eq!(
+            parse(r#"{"kind":"menu","asks":"code"}"#, o(), 1.0),
+            Some(LoginEvent::Menu { origin: o(), asks: "code".into() })
+        );
         assert_eq!(parse(r#"{"kind":"other"}"#, o(), 1.0), None);
     }
 }
