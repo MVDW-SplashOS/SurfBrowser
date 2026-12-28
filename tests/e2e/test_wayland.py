@@ -2,6 +2,7 @@
 engine goes back to CPU frames by itself)."""
 
 import os
+import re
 import subprocess
 import time
 
@@ -40,6 +41,28 @@ class GpuFramesTest(Wayland):
         until("it", lambda: "Slow" in self.surf.tabs(), 30)
         self.assertFalse(self.warned())
         self.assertFalse(self.marker())
+
+
+class FrameCallbacksTest(Wayland):
+    """GTK asks when to draw next. What the desktop never answers is never
+    freed, and after three days at 60 a second Surf ended (webview.rs)."""
+
+    env = {**Wayland.env, "WAYLAND_DEBUG": "client"}
+
+    def test_all_are_answered(self):
+        self.open("/")
+        until("it", lambda: "Moving" in self.surf.tabs())
+        time.sleep(5)
+        asked, waiting = 0, set()
+        for line in self.surf.output().splitlines():
+            if new := re.search(r"wl_surface[#@]\d+\.frame\(new id wl_callback[#@](\d+)\)", line):
+                asked += 1
+                waiting.add(new[1])
+            elif gone := re.search(r"wl_display[#@]1\.delete_id\((\d+)\)", line):
+                waiting.discard(gone[1])
+        self.assertGreater(asked, 20)
+        # (one for each window may still be on its way)
+        self.assertLess(len(waiting), 5, f"of {asked}")
 
 
 class SlowStartTest(Wayland):

@@ -536,6 +536,14 @@ mod imp {
             });
             let offload = gtk::GraphicsOffload::new(Some(&picture));
             offload.set_black_background(true);
+            // Until 4.26 (seen up to 4.24.2) GTK asks for a frame callback on
+            // the offload's own Wayland surface with every frame, also while
+            // nothing is on it. Those are never answered, so each keeps its
+            // object id for good, and the 15.7 million there are end Surf
+            // after three days (SIGSEGV in wl_proxy_set_queue).
+            if gtk::minor_version() < 26 {
+                offload.set_enabled(gtk::GraphicsOffloadEnabled::Disabled);
+            }
             let popup =
                 gtk::Picture::builder().can_shrink(true).content_fit(gtk::ContentFit::Fill).visible(false).build();
             let popup_layer = gtk::Fixed::new();
