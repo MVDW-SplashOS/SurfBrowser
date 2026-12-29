@@ -2256,6 +2256,7 @@ dependencies = [
  "base64",
  "log",
  "ring",
+ "serde",
  "serde_json",
  "zip",
 ]

@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use surf_ui::prefs::Prefs;
+use surf_ui::profiles::RESTARTED;
 use surf_ui::{APP_ID, BrowserWindow, Session, address, background, http};
 
 /// As whom Chromium shows extensions' notifications and playing media: the
@@ -462,9 +463,6 @@ fn run() -> ExitCode {
     }
     ExitCode::from(status.get())
 }
-
-/// The argument of a Surf that restarted itself.
-const RESTARTED: &str = "--restarted";
 
 thread_local! {
     /// Set by app.restart: start again, with the same tabs.

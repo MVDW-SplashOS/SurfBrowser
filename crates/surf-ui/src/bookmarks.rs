@@ -12,7 +12,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use surf_extensions::json_file;
 
 use crate::{favicons, ui};
 
@@ -62,10 +63,14 @@ pub fn store() -> Bookmarks {
 }
 
 impl Bookmarks {
-    /// Bookmarks kept in `path` (missing or unreadable: none).
+    /// Bookmarks kept in `path` (missing or unreadable: none; a damaged file
+    /// is kept beside the new one).
     pub fn at(path: &Path) -> Self {
-        let value: Value =
-            std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let value = json_file::read::<Map<String, Value>>(path).unwrap_or_else(|e| {
+            log::warn!("bookmarks: {e}");
+            None
+        });
+        let value = value.map_or(Value::Null, Value::Object);
         let mut folders: Vec<String> = value["folders"]
             .as_array()
             .map(|a| a.iter().filter_map(|f| f.as_str().map(no_nul)).filter(|f| !f.is_empty()).collect())
@@ -311,7 +316,7 @@ impl Bookmarks {
 
     fn changed(&self) {
         if let Err(e) = self.save() {
-            log::warn!("cannot save bookmarks to {}: {e}", self.0.path.display());
+            log::warn!("cannot save the bookmarks: {e}");
         }
         let listeners: Vec<_> = self.0.listeners.borrow().clone();
         for f in listeners {
@@ -319,7 +324,7 @@ impl Bookmarks {
         }
     }
 
-    fn save(&self) -> std::io::Result<()> {
+    fn save(&self) -> Result<(), String> {
         let items: Vec<Value> = self
             .0
             .items
@@ -327,17 +332,12 @@ impl Bookmarks {
             .iter()
             .map(|b| json!({ "title": b.title, "url": b.url, "folder": b.folder }))
             .collect();
-        let text = serde_json::to_string_pretty(&json!({
-            "show-bar": self.0.bar.get(),
-            "folders": *self.0.folders.borrow(),
-            "bookmarks": items,
-        }))?;
-        if let Some(dir) = self.0.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.0.path.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &self.0.path)
+        let all = Map::from_iter([
+            ("show-bar".to_string(), json!(self.0.bar.get())),
+            ("folders".to_string(), json!(*self.0.folders.borrow())),
+            ("bookmarks".to_string(), items.into()),
+        ]);
+        json_file::write(&self.0.path, &all)
     }
 }
 
@@ -1026,7 +1026,11 @@ mod tests {
         let path = temp("bad");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "not json").unwrap();
-        assert!(Bookmarks::at(&path).items().is_empty());
+        let b = Bookmarks::at(&path);
+        assert!(b.items().is_empty());
+        b.add("New", "https://new.example/");
+        assert_eq!(std::fs::read_to_string(json_file::damaged_copy(&path)).unwrap(), "not json");
+        assert_eq!(Bookmarks::at(&path).items().len(), 1);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

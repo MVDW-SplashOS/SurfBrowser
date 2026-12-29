@@ -119,6 +119,21 @@ class ProfilesTest(SurfTest):
         guest.go(self.web.url("/"))
         folder = guest.path("cache/surf-browser/guest")
         self.assertTrue(os.path.isdir(folder))
+        # a second one opens a window in it, and leaves its files alone
+        with open(os.path.join(folder, "mark"), "w"):
+            pass
+        self.assertEqual(guest.launch("--guest"), 0)
+        until("a second window", lambda: len(guest.windows()) == 2)
+        self.assertTrue(os.path.exists(os.path.join(folder, "mark")))
+        # nor do they go when it restarts
+        Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+            "com.splashos.Surf.Profile_guest", "/com/splashos/Surf/Profile_guest", "org.freedesktop.Application",
+            "ActivateAction", GLib.Variant("(sava{sv})", ("restart", [], {})), None, Gio.DBusCallFlags.NONE, 10000, None,
+        )  # fmt: skip
+        with_args = f"/proc/{guest.process.pid}/cmdline"
+        until("the restart", lambda: "--restarted" in open(with_args).read(), 30)
+        until("its window", lambda: guest.windows(), 30)
+        self.assertTrue(os.path.exists(os.path.join(folder, "mark")))
         self.assertEqual(guest.stop(), 0)
         self.assertFalse(os.path.exists(folder))
 

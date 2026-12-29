@@ -10,6 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde::{Deserialize, Serialize};
 use surf_engine::{WebAppInfo, WebView, web_origin};
+use surf_extensions::json_file;
 
 /// Marks our desktop files.
 const MARK: &str = "X-Surf-WebApp=true";
@@ -26,14 +27,16 @@ fn dir() -> PathBuf {
 }
 
 fn apps() -> Vec<WebApp> {
-    std::fs::read(dir().join("apps.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    json_file::read(&dir().join("apps.json"))
+        .unwrap_or_else(|e| {
+            log::warn!("web apps: {e}");
+            None
+        })
+        .unwrap_or_default()
 }
 
-fn keep(apps: &[WebApp]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir())?;
-    let (path, new) = (dir().join("apps.json"), dir().join("apps.json.new"));
-    std::fs::write(&new, serde_json::to_vec_pretty(apps)?)?;
-    std::fs::rename(new, path)
+fn keep(apps: &Vec<WebApp>) -> std::io::Result<()> {
+    json_file::write(&dir().join("apps.json"), apps).map_err(std::io::Error::other)
 }
 
 pub fn find(id: &str) -> Option<WebApp> {

@@ -14,6 +14,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use surf_extensions::json_file;
+
 pub const DECLARATION: &str = include_str!("../../../data/settings/com.splashos.Surf.json");
 
 /// Settings only the browser's own Settings dialog shows (not on SplashOS,
@@ -163,24 +165,22 @@ impl Prefs {
             return;
         }
         self.0.values.borrow_mut().insert(key.to_string(), value);
-        let text = serde_json::to_string_pretty(&*self.0.values.borrow()).expect("JSON values");
-        if let Some(dir) = self.0.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let new = self.0.path.with_extension("json.new");
-        if let Err(e) = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, &self.0.path)) {
-            log::warn!("settings: cannot write {}: {e}", self.0.path.display());
+        if let Err(e) = json_file::write(&self.0.path, &*self.0.values.borrow()) {
+            log::warn!("settings: cannot write: {e}");
         }
         self.emit();
     }
 
-    /// Read the file again; true when something changed.
+    /// Read the file again; true when something changed. A damaged one
+    /// changes nothing.
     fn reload(&self) -> bool {
-        let values = std::fs::read_to_string(&self.0.path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        let values = match json_file::read::<Map<String, Value>>(&self.0.path) {
+            Ok(values) => values.unwrap_or_default(),
+            Err(e) => {
+                log::warn!("settings: {e}");
+                return false;
+            }
+        };
         let changed = *self.0.values.borrow() != values;
         *self.0.values.borrow_mut() = values;
         changed
@@ -499,6 +499,14 @@ mod tests {
         std::fs::write(&path, r#"{"search-engine": "custom", "search-url": "javascript:alert(%s)"}"#).unwrap();
         p.reload();
         assert_eq!(p.search_template(), DEFAULT_SEARCH);
+        // a damaged file changes nothing, and is kept when a setting changes
+        std::fs::write(&path, r#"{"block-ads": false}"#).unwrap();
+        p.reload();
+        std::fs::write(&path, r#"{"block-ads": fal"#).unwrap();
+        assert!(!p.reload() && !p.block_ads());
+        p.set("spell-check", Value::Bool(false));
+        assert_eq!(std::fs::read_to_string(json_file::damaged_copy(&path)).unwrap(), r#"{"block-ads": fal"#);
+        assert!(!Prefs::at(&path).block_ads());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
