@@ -678,8 +678,6 @@ impl BrowserWindow {
     }
 }
 
-/// Private windows look different (a purple title bar and a label), so the
-/// user always knows which kind they are in. Call once.
 /// Makes the tab bar as wide as its tabs (up to the room there is, then it
 /// scrolls), so what follows it sits right after the last tab. AdwTabBar's
 /// scrolled windows expand and report no width of their own; nothing
@@ -971,6 +969,8 @@ fn zoom_row() -> (gtk::Box, gtk::Button) {
     (row, label)
 }
 
+/// Private windows look different (a purple title bar and a label), so the
+/// user always knows which kind they are in. Call once.
 pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
@@ -1203,6 +1203,28 @@ impl Inner {
         let card = self.connect_hover_cards();
         self.connect_edge_clicks(card);
         self.connect_address_drop();
+        self.connect_tab_actions(app);
+        self.connect_page_actions(app);
+        self.connect_tor_actions(app);
+        self.connect_browser_actions(app);
+        let bar_action = self.connect_bookmarks(app);
+        self.connect_extensions(app);
+        self.connect_banners();
+        self.follow_bookmarks(&bar_action);
+        self.connect_page_buttons(app);
+        self.connect_navigation();
+        self.connect_address();
+        self.connect_tab_menu();
+        self.connect_mouse_buttons();
+        self.connect_fullscreen();
+        self.connect_tab_changes();
+        self.connect_reports(app);
+        self.connect_tab_in_front();
+        self.connect_closing();
+    }
+
+    /// Tabs, and finding in the page.
+    fn connect_tab_actions(self: &Rc<Self>, app: &adw::Application) {
         let w = &self.window;
         let this = Rc::downgrade(self);
         let with = move |f: fn(&Rc<Inner>)| {
@@ -1265,6 +1287,20 @@ impl Inner {
                 }
             });
         }
+    }
+
+    /// The page, downloads and history.
+    fn connect_page_actions(self: &Rc<Self>, app: &adw::Application) {
+        let w = &self.window;
+        let this = Rc::downgrade(self);
+        let with = move |f: fn(&Rc<Inner>)| {
+            let this = this.clone();
+            move || {
+                if let Some(this) = this.upgrade() {
+                    f(&this)
+                }
+            }
+        };
         ui::action(
             app,
             w,
@@ -1347,6 +1383,20 @@ impl Inner {
                 history::show(&s.window, open);
             }),
         );
+    }
+
+    /// New circuits, in Tor windows.
+    fn connect_tor_actions(self: &Rc<Self>, app: &adw::Application) {
+        let w = &self.window;
+        let this = Rc::downgrade(self);
+        let with = move |f: fn(&Rc<Inner>)| {
+            let this = this.clone();
+            move || {
+                if let Some(this) = this.upgrade() {
+                    f(&this)
+                }
+            }
+        };
         // Tor windows: new circuits, then the page again over them
         if self.session == Session::Tor {
             ui::action(app, w, "win", "new-site-circuit", &["<Control><Shift>l"], with(|s| s.new_site_circuit()));
@@ -1381,6 +1431,20 @@ impl Inner {
                 }),
             );
         }
+    }
+
+    /// Settings, moving through the tab's pages, developer tools.
+    fn connect_browser_actions(self: &Rc<Self>, app: &adw::Application) {
+        let w = &self.window;
+        let this = Rc::downgrade(self);
+        let with = move |f: fn(&Rc<Inner>)| {
+            let this = this.clone();
+            move || {
+                if let Some(this) = this.upgrade() {
+                    f(&this)
+                }
+            }
+        };
         // the browser's settings are a page of SplashOS Settings; elsewhere
         // a dialog of its own
         ui::action(
@@ -1491,6 +1555,11 @@ impl Inner {
             with(|s| s.devtools(devtools::Open::Console)),
         );
         ui::action(app, w, "win", "devtools-pick", &["<Control><Shift>c"], with(|s| s.devtools(devtools::Open::Pick)));
+    }
+
+    /// The bookmarks bar and manager. The action that shows the bar.
+    fn connect_bookmarks(self: &Rc<Self>, app: &adw::Application) -> gio::SimpleAction {
+        let w = &self.window;
         let store = bookmarks::store();
         let bar_action = gio::SimpleAction::new_stateful("bookmarks-bar", None, &store.bar_visible().to_variant());
         bar_action.connect_activate(|a, _| {
@@ -1520,7 +1589,21 @@ impl Inner {
                 crate::bookmarks_manager::show(&window, open.clone(), private);
             }
         });
+        bar_action
+    }
 
+    /// The extensions' buttons, and what is not in private windows.
+    fn connect_extensions(self: &Rc<Self>, app: &adw::Application) {
+        let w = &self.window;
+        let this = Rc::downgrade(self);
+        let with = move |f: fn(&Rc<Inner>)| {
+            let this = this.clone();
+            move || {
+                if let Some(this) = this.upgrade() {
+                    f(&this)
+                }
+            }
+        };
         // extensions: toolbar buttons (in private windows of those allowed
         // there), the Extensions dialog, and the restart banner
         let this = Rc::downgrade(self);
@@ -1596,6 +1679,10 @@ impl Inner {
                 }
             });
         }
+    }
+
+    /// The banners above the page.
+    fn connect_banners(self: &Rc<Self>) {
         let banner = adw::Banner::builder()
             .title("Restart the browser to finish changing extensions")
             .button_label("Restart")
@@ -1667,15 +1754,23 @@ impl Inner {
             widevine,
             move || widevine.set_revealed(widevine::restart_needed())
         ));
-        // every window follows the shared list
+    }
+
+    /// Every window follows the shared list
+    fn follow_bookmarks(self: &Rc<Self>, bar_action: &gio::SimpleAction) {
         let this = Rc::downgrade(self);
         let bar = bar_action.clone();
-        store.connect_changed(move || {
+        bookmarks::store().connect_changed(move || {
             let Some(this) = this.upgrade() else { return };
             this.bookmarks_stale.set(true);
             bar.set_state(&bookmarks::store().bar_visible().to_variant());
             this.sync_star();
         });
+    }
+
+    /// The buttons at the ends of the address bar.
+    fn connect_page_buttons(self: &Rc<Self>, app: &adw::Application) {
+        let w = &self.window;
         let (current, open) = (Rc::downgrade(self), Rc::downgrade(self));
         let this = Rc::downgrade(self);
         let translate = crate::translate::button(move || this.upgrade().and_then(|t| t.current()));
@@ -1726,7 +1821,10 @@ impl Inner {
                 }
             }
         });
+    }
 
+    /// Back, forward and reload.
+    fn connect_navigation(self: &Rc<Self>) {
         self.back.set_action_name(Some("win.back"));
         self.forward.set_action_name(Some("win.forward"));
         self.back_menu(&self.back, true);
@@ -1748,7 +1846,10 @@ impl Inner {
             let Some(view) = this.upgrade().and_then(|s| s.current()) else { return };
             if view.is_loading() { view.stop_loading() } else { view.reload() }
         });
+    }
 
+    /// Suggestions, and going to what was typed.
+    fn connect_address(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
         let go: Rc<dyn Fn(&str)> = Rc::new(move |url| {
             if let Some(this) = this.upgrade() {
@@ -1783,12 +1884,12 @@ impl Inner {
                 }
             }
         });
+    }
 
-        self.connect_tab_menu();
-
-        // the mouse's back and forward buttons, anywhere in the window: when
-        // let go. (Not a gesture: GTK cancels one here between the press and
-        // the release about every other time.)
+    /// The mouse's back and forward buttons, anywhere in the window: when
+    /// let go. (Not a gesture: GTK cancels one here between the press and
+    /// the release about every other time.)
+    fn connect_mouse_buttons(self: &Rc<Self>) {
         let buttons = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
         buttons.connect_event(move |_, event| {
@@ -1807,7 +1908,10 @@ impl Inner {
             glib::Propagation::Stop
         });
         self.window.add_controller(buttons);
+    }
 
+    /// Leaving fullscreen, and its pill and bars.
+    fn connect_fullscreen(self: &Rc<Self>) {
         // Esc leaves a page's fullscreen (as in Chrome, before the page sees it)
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
@@ -1876,6 +1980,10 @@ impl Inner {
                 v.exit_fullscreen();
             }
         });
+    }
+
+    /// What follows from another tab in front.
+    fn connect_tab_changes(self: &Rc<Self>) {
         // the order tabs were used in
         let this = Rc::downgrade(self);
         self.tab_view.connect_selected_page_notify(move |tv| {
@@ -1911,7 +2019,10 @@ impl Inner {
                 this.side_panel.close();
             }
         });
+    }
 
+    /// What extensions and the log are told of the window.
+    fn connect_reports(self: &Rc<Self>, app: &adw::Application) {
         // the tab in front in the window last used is the extensions' active tab
         let this = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |w| {
@@ -2000,7 +2111,10 @@ impl Inner {
             let r = report.clone();
             self.window.connect_notify_local(Some(property), move |_, _| r());
         }
+    }
 
+    /// The sound button on tabs, and showing the tab in front.
+    fn connect_tab_in_front(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
         self.tab_view.connect_indicator_activated(move |_, page| {
             if let Some(view) = this.upgrade().and_then(|t| t.tab_for_page(page)) {
@@ -2025,7 +2139,10 @@ impl Inner {
                 crate::extensions::refresh_actions(None);
             }
         });
+    }
 
+    /// Closing tabs and the window.
+    fn connect_closing(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
         self.tab_view.connect_close_page(move |_, page| {
             let Some(this) = this.upgrade() else { return glib::Propagation::Proceed };
@@ -4580,13 +4697,13 @@ fn address_of(view: &WebView) -> String {
     if blank { String::new() } else { uri.to_string() }
 }
 
-/// A Picture-in-Picture window's size for a `width`×`height` video: about
-/// a quarter of a 1080p screen's width, as in other browsers.
 /// chrome://extensions and its subpages.
 pub(crate) fn is_extensions_page(url: &str) -> bool {
     url == "chrome://extensions" || url.starts_with("chrome://extensions/") || url.starts_with("chrome://extensions?")
 }
 
+/// A Picture-in-Picture window's size for a `width`×`height` video: about
+/// a quarter of a 1080p screen's width, as in other browsers.
 fn pip_size(width: i32, height: i32) -> (i32, i32) {
     let (width, height) = (width.max(1) as f64, height.max(1) as f64);
     let w = 480.0_f64;
