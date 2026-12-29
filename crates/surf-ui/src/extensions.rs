@@ -1142,6 +1142,8 @@ fn menu_popover(
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&sections)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        // (beside the pins, not over them)
+        .overlay_scrolling(false)
         .propagate_natural_height(true)
         .max_content_height(480)
         .build();

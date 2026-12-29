@@ -321,9 +321,13 @@ class Widget:
                     return w.act(a)
         raise AssertionError(f"{self} cannot be clicked")
 
+    def place(self):
+        """Its x, y, width and height, in its window."""
+        return Atspi.Component.get_extents(self.node, Atspi.CoordType.WINDOW)
+
     def spot(self):
         """Its middle, in its window."""
-        e = Atspi.Component.get_extents(self.node, Atspi.CoordType.WINDOW)
+        e = self.place()
         return e.x + e.width / 2, e.y + e.height / 2
 
     def write(self, text):
