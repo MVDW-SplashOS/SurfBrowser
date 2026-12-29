@@ -3,7 +3,7 @@
 //! or expand the group, right-click it to rename, recolor, ungroup or close
 //! it. Grouped tabs carry a dot of the group's color.
 //!
-//! This file has the model and the widgets; the window (window.rs) keeps the
+//! This file has the model and the widgets; the window (window/groups.rs) keeps the
 //! tabs in order and moves collapsed groups' tabs out of the tab bar.
 
 use std::rc::Rc;

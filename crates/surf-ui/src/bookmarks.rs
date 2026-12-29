@@ -572,7 +572,7 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
 
 /// Bookmarks are dragged as their address (a string): onto a folder on the
 /// bar (into it), the bar's free space (out of its folder), or a window's
-/// tab strip (a new tab, window.rs).
+/// tab strip (a new tab, window/strip.rs).
 pub(crate) fn drag_source(button: &impl IsA<gtk::Widget>, url: &str) {
     let source = gtk::DragSource::builder().actions(gdk::DragAction::COPY | gdk::DragAction::MOVE).build();
     let url = url.to_string();

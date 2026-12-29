@@ -1,0 +1,1731 @@
+//! A browser window: header bar, tab bar, and one WebView per tab.
+//!
+//!   AdwApplicationWindow
+//!     AdwToolbarView
+//!       GtkBox  AdwTabBar (tabs) [new tab] GtkWindowHandle((space) [window buttons])
+//!       GtkBox        [back] [forward] [reload]  (address)  [menu]
+//!       AdwTabView    one surf_engine::WebView per page
+//!
+//! Tabs on top, in the title bar, as in Chrome: they stay shown with one tab.
+//! Tab groups (tab_groups.rs) have their chips at the start of the tab bar;
+//! a collapsed group's tabs wait in a second, hidden AdwTabView.
+
+mod actions;
+mod address_bar;
+mod banners;
+mod closed;
+mod for_extensions;
+mod fullscreen;
+mod groups;
+mod strip;
+mod tab_drag;
+mod tab_menu;
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use surf_engine::WebView;
+
+use crate::bookmarks::Target;
+use crate::context_menu::Command;
+use crate::fullscreen_pill::FullscreenPill;
+use crate::prefs::Prefs;
+use crate::session::SavedWindow;
+use crate::tab_groups::{Group, GroupId};
+use crate::web_apps::WebApp;
+use crate::{
+    address, bookmarks, context_menu, devtools, downloads, extensions, favicons, history, session, tab_groups,
+    tab_search, ui, web_apps,
+};
+use address_bar::is_extensions_page;
+use closed::{Closed, ClosedEntry, ClosedTab};
+use strip::{close_gaps, fit_tabs, strip_button, tab_scroll_buttons, without_window_icon};
+
+pub(crate) use closed::{forget_closed, forget_windows, open_windows, remember_windows, saved_windows};
+
+/// App actions the windows use (registered by the app, which owns windows):
+/// `app.open-window` with `(session, uri)` ([`Session::code`]).
+pub const OPEN_WINDOW: &str = "open-window";
+
+/// Which session a window's pages are in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Session {
+    /// The user's profile.
+    #[default]
+    Normal,
+    /// In memory, gone when the last private window closes.
+    Private,
+    /// As private, but its own session, and every page goes through Tor.
+    Tor,
+}
+
+impl Session {
+    /// Private and Tor windows keep no history and run no extensions.
+    pub fn is_private(self) -> bool {
+        self != Session::Normal
+    }
+
+    /// As `app.open-window` carries it.
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Session::Private,
+            2 => Session::Tor,
+            _ => Session::Normal,
+        }
+    }
+}
+
+/// Opens `uri` in a new window of the app.
+pub fn open_window(app: &impl IsA<gio::ActionGroup>, uri: &str, session: Session) {
+    app.activate_action(OPEN_WINDOW, Some(&(session.code(), uri).to_variant()));
+}
+
+/// Stable for the life of the tab and unique in the process (the extension
+/// tiers in the plan key on it). Never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
+
+impl TabId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        TabId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+const NEW_TAB_TITLE: &str = "New Tab";
+
+/// The window a tab is in, shared by the tab's handlers (a dragged tab
+/// changes windows).
+type Owner = Rc<RefCell<Weak<Inner>>>;
+
+thread_local! {
+    /// Surf ends: pages are not asked whether they can close.
+    static ENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Tab {
+    id: TabId,
+    page: adw::TabPage,
+    view: WebView,
+    group: Option<GroupId>,
+    owner: Owner,
+}
+
+/// Opens an empty window (of a session, at a size); its tab view.
+type WindowFactory = Rc<dyn Fn(Session, Option<(i32, i32)>) -> Option<adw::TabView>>;
+
+thread_local! {
+    /// Every browser window, to find where a dragged tab came from.
+    static ALL_WINDOWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+    /// Opens an empty window (private or not) for a tab dragged out.
+    static EMPTY_WINDOW: RefCell<Option<WindowFactory>> = const { RefCell::new(None) };
+}
+
+/// Windows close from now on without a page's "Leave site?": the desktop
+/// session ends, or Surf restarts.
+pub fn end_without_asking() {
+    ENDING.set(true);
+}
+
+/// Whether a tab is in `view` (`page_position` complains when it is not).
+fn holds(view: &adw::TabView, page: &adw::TabPage) -> bool {
+    (0..view.n_pages()).any(|i| view.nth_page(i) == *page)
+}
+
+fn window_of_tab_view(view: &adw::TabView) -> Option<Rc<Inner>> {
+    ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| w.tab_view == *view))
+}
+
+/// How to open an empty browser window (the app owns its windows).
+pub fn set_empty_window_factory(f: impl Fn(Session, Option<(i32, i32)>) -> Option<adw::TabView> + 'static) {
+    EMPTY_WINDOW.with_borrow_mut(|e| *e = Some(Rc::new(f)));
+}
+
+pub(crate) struct Inner {
+    window: adw::ApplicationWindow,
+    /// The window's name to extensions (none for Tor windows; a private one
+    /// is only seen by the extensions allowed there).
+    ext_key: String,
+    tab_bar: adw::TabBar,
+    new_tab_button: gtk::Button,
+    /// The tabs that were in front, the last one used at the end: closing
+    /// the tab in front goes back to the one before it.
+    used_tabs: RefCell<Vec<adw::TabPage>>,
+    /// `<` and `>` and the search, shown while the tabs do not fit, and the
+    /// new-tab button.
+    strip_buttons: Vec<gtk::Button>,
+    /// Shows the page title in popup windows (in place of the tabs).
+    popup_title: gtk::Label,
+    /// An extension's popup window (no tab strip).
+    popup: Cell<bool>,
+    /// The website app whose window this is (web_apps.rs; a popup too).
+    web_app: RefCell<Option<WebApp>>,
+    tab_view: adw::TabView,
+    /// An extension's side panel, right of the page.
+    side_panel: crate::side_panel::SidePanel,
+    toolbar: adw::ToolbarView,
+    layer: gtk::Overlay,
+    fullscreen_pill: Rc<FullscreenPill>,
+    /// The address bar's (omnibox.rs).
+    suggestions: RefCell<Option<Rc<dyn std::any::Any>>>,
+    /// The browser is in fullscreen (F11), not only a page: it stays so
+    /// when a page leaves its own.
+    browser_fullscreen: Cell<bool>,
+    find: Rc<crate::find_bar::FindBar>,
+    /// Tabs the user closed whose pages are closing now.
+    user_closed: RefCell<Vec<WebView>>,
+    /// The tabs of this window while it closes.
+    closing_tabs: RefCell<Option<SavedWindow>>,
+    /// Closed tabs to reopen, the last at the end: a private window's
+    /// own, forgotten with it (the others share CLOSED).
+    closed: RefCell<Vec<ClosedEntry>>,
+    entry: gtk::Entry,
+    /// The bookmarks changed since they went into the main menu.
+    bookmarks_stale: Rc<Cell<bool>>,
+    back: gtk::Button,
+    forward: gtk::Button,
+    reload: gtk::Button,
+    nav: gtk::Box,
+    menu_button: gtk::MenuButton,
+    tabs: RefCell<Vec<Tab>>,
+    groups: RefCell<Vec<Group>>,
+    /// Groups made so far in this window (picks the next color).
+    groups_made: Cell<usize>,
+    /// The group chips, at the start of the tab bar.
+    chips: gtk::Box,
+    chips_pending: Cell<bool>,
+    /// Holds the tabs of collapsed groups; never shown.
+    parking: adw::TabView,
+    /// The tab whose right-click menu is open.
+    menu_page: RefCell<Option<adw::TabPage>>,
+    /// Set while the window itself moves tabs (not the user dragging).
+    reordering: Cell<bool>,
+    /// Our own tab drag, held until it ends (GDK doesn't hold it).
+    tab_drag: RefCell<Option<gtk::gdk::Drag>>,
+    /// Views in their Picture-in-Picture window.
+    pips: RefCell<Vec<(WebView, gtk::Window)>>,
+    prefs: Prefs,
+    /// A private (or Tor) window: its pages leave nothing behind.
+    private: bool,
+    /// Which session its pages are in.
+    session: Session,
+    /// Tor windows: shows the site's Tor circuit.
+    circuit: Option<gtk::Button>,
+    /// The shield at the end of the address bar (shields.rs).
+    shield: gtk::MenuButton,
+    /// Before it, on pages in another language (translate).
+    translate: RefCell<Option<gtk::MenuButton>>,
+    reader: RefCell<Option<gtk::Button>>,
+    /// The main menu's zoom percentage (also resets the zoom).
+    zoom_label: gtk::Button,
+    /// The window waits for every page to close before it goes away.
+    closing: Cell<bool>,
+}
+
+pub struct BrowserWindow {
+    pub window: adw::ApplicationWindow,
+    inner: Rc<Inner>,
+}
+
+impl BrowserWindow {
+    pub fn new(app: &adw::Application, prefs: &Prefs, session: Session) -> Self {
+        let private = session.is_private();
+        // Tor windows: the site's Tor circuit, next to the padlock (as in
+        // Tor Browser)
+        let circuit = (session == Session::Tor).then(|| {
+            let button = ui::icon_button("network-vpn-symbolic", "Tor Circuit for This Site");
+            button.set_visible(false);
+            button
+        });
+        let back = ui::icon_button("go-previous-symbolic", "Back");
+        let forward = ui::icon_button("go-next-symbolic", "Forward");
+        let reload = ui::icon_button("view-refresh-symbolic", "Reload");
+        let new_tab = strip_button("list-add-symbolic", "New Tab");
+        new_tab.set_action_name(Some("win.new-tab"));
+        let entry = gtk::Entry::builder()
+            .hexpand(true)
+            .max_width_chars(80)
+            .placeholder_text("Search or enter address")
+            .input_purpose(gtk::InputPurpose::Url)
+            .secondary_icon_name("non-starred-symbolic")
+            .secondary_icon_tooltip_text("Bookmark This Page")
+            .build();
+
+        let nav = gtk::Box::builder().spacing(6).css_classes(["toolbar"]).build();
+        nav.append(&back);
+        nav.append(&forward);
+        nav.append(&reload);
+        let shield =
+            gtk::MenuButton::builder().icon_name("preferences-system-symbolic").tooltip_text("Site Settings").build();
+        let address = gtk::Box::builder().css_classes(["linked"]).hexpand(true).build();
+        if let Some(button) = &circuit {
+            address.append(button);
+        }
+        address.append(&entry);
+        address.append(&shield);
+        nav.append(&address);
+        let menu = gio::Menu::new();
+        let zoom = gio::Menu::new();
+        let zoom_item = gio::MenuItem::new(None, None);
+        zoom_item.set_attribute_value("custom", Some(&"zoom".to_variant()));
+        zoom.append_item(&zoom_item);
+        menu.append_section(None, &zoom);
+        // in groups: open, this Tor window, what is kept, this page, the browser
+        let section = |entries: &[(&str, &str)]| {
+            let section = gio::Menu::new();
+            for (name, action) in entries {
+                section.append(Some(name), Some(action));
+            }
+            menu.append_section(None, &section);
+            section
+        };
+        section(&[
+            ("New Window", "app.new-window"),
+            ("New Private Window", "app.new-private-window"),
+            ("New Tor Window", "app.new-tor-window"),
+            ("Reopen Closed Tab", "win.reopen-tab"),
+            ("Search Tabs…", "win.search-tabs"),
+        ]);
+        if session == Session::Tor {
+            section(&[
+                ("New Tor Circuit for This Site", "win.new-site-circuit"),
+                ("New Tor Circuits", "win.new-tor-circuits"),
+            ]);
+        }
+        // filled when the main menu opens (below)
+        let bookmarks_menu = gio::Menu::new();
+        let kept = section(&[("History", "win.history"), ("Downloads", "win.downloads")]);
+        kept.append_submenu(Some("Bookmarks"), &bookmarks_menu);
+        if !private {
+            // (Chrome's name for the two)
+            let filled = gio::Menu::new();
+            filled.append(Some("Passwords"), Some("win.passwords"));
+            filled.append(Some("Addresses and Cards"), Some("win.forms"));
+            kept.append_submenu(Some("Passwords and Autofill"), &filled);
+            kept.append(Some("Extensions"), Some("win.extensions"));
+        }
+        let page = section(&[("Find in Page…", "win.find"), ("Print…", "win.print"), ("Reader View", "win.reader")]);
+        if session != Session::Tor {
+            page.append(Some("Translate Page…"), Some("win.translate"));
+        }
+        let more = gio::Menu::new();
+        more.append(Some("Save Page…"), Some("win.save-page"));
+        // (an app's launcher opens the first profile)
+        if !private && crate::profiles::current().is_none() {
+            more.append(Some("Install as App…"), Some("win.install-app"));
+        }
+        // (TVs and speakers tell who a Tor user is)
+        if session != Session::Tor {
+            more.append(Some("Cast…"), Some("win.cast"));
+        }
+        if !private {
+            more.append(Some("Import Browser Data…"), Some("win.import"));
+        }
+        more.append(Some("Task Manager"), Some("win.task-manager"));
+        more.append(Some("Developer Tools"), Some("win.devtools"));
+        page.append_submenu(Some("More Tools"), &more);
+        let browser = section(&[]);
+        browser.append_submenu(Some("Profiles"), &crate::profiles_ui::menu());
+        if !private {
+            browser.append(Some("Clear Browsing Data…"), Some("win.clear-data"));
+        }
+        section(&[
+            ("Settings", "win.settings"),
+            ("Keyboard Shortcuts", "win.shortcuts"),
+            ("Check for Updates", "app.check-for-updates"),
+            ("About Surf", "app.about"),
+        ]);
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main Menu")
+            .menu_model(&menu)
+            .primary(true)
+            .build();
+        let (zoom_row, zoom_label) = zoom_row();
+        if let Some(popover) = menu_button.popover().and_downcast::<gtk::PopoverMenu>() {
+            popover.add_child(&zoom_row, "zoom");
+            ui::arrows_stay_in(&popover);
+        }
+        // The bookmarks go into the menu when it first opens, and again when
+        // they changed. Not earlier: putting a menu into a window makes GTK
+        // go over all entries of an action (here one for all bookmarks) for
+        // each of them, 16 seconds at the start with 800 bookmarks.
+        let bookmarks_stale = Rc::new(Cell::new(true));
+        let (stale, list, model) = (bookmarks_stale.clone(), bookmarks_menu.clone(), menu.clone());
+        menu_button.connect_active_notify(move |button| {
+            if button.is_active() && stale.replace(false) {
+                let again = list.n_items() > 0;
+                bookmarks::fill_menu(&list);
+                if let Some(popover) = button.popover().and_downcast::<gtk::PopoverMenu>().filter(|_| again) {
+                    popover.remove_child(&zoom_row);
+                    ui::fill_again(&popover, &model);
+                    popover.add_child(&zoom_row, "zoom");
+                    // (it had the focus, which went with what was there)
+                    let row = zoom_row.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(row) = row.upgrade() {
+                            row.child_focus(gtk::DirectionType::TabForward);
+                        }
+                    });
+                }
+            }
+            // (another profile's Surf may have added one)
+            if button.is_active() {
+                crate::profiles_ui::refresh();
+            }
+        });
+        // not on SplashOS: the browser's own downloads, once there are any
+        if !crate::on_splashos() {
+            nav.append(&crate::download_list::toolbar_button());
+        }
+        nav.append(&crate::profiles_ui::button());
+        nav.append(&menu_button);
+
+        let tab_view = adw::TabView::new();
+        // To the start or end of the page (or field), or selecting up to it:
+        // not the first or last tab.
+        tab_view.remove_shortcuts(
+            adw::TabViewShortcuts::CONTROL_HOME
+                | adw::TabViewShortcuts::CONTROL_END
+                | adw::TabViewShortcuts::CONTROL_SHIFT_HOME
+                | adw::TabViewShortcuts::CONTROL_SHIFT_END,
+        );
+        let chips = gtk::Box::builder().spacing(2).margin_start(4).visible(false).build();
+        let tab_bar = adw::TabBar::builder()
+            .view(&tab_view)
+            .start_action_widget(&chips)
+            .autohide(false)
+            .expand_tabs(false)
+            .build();
+        // The title bar is the tab strip, from the left edge to the window
+        // buttons (an AdwHeaderBar would center it as a title). The tabs are
+        // not in a GtkWindowHandle: when a tab is dragged out, libadwaita
+        // lets go of the press, the handle would take it over and ask the
+        // compositor to move the window, and KWin does, so the window ran
+        // off with the pointer. Only the free space moves the window.
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let start = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let start_controls = gtk::WindowControls::new(gtk::PackType::Start);
+        start.append(&start_controls);
+        strip.append(&gtk::WindowHandle::builder().child(&start).build());
+        if session == Session::Tor {
+            start.append(&crate::tor_page::strip_badge());
+        } else if private {
+            start.append(&window_badge(
+                PRIVATE_ICON,
+                "Private Window",
+                "Pages you visit here are not kept in your history, and their cookies, site data and cache \
+                 are deleted when you close the last private window.\n\nPrivate doesn't make you invisible: \
+                 sites, your network and your internet provider can still see what you do.",
+            ));
+        }
+        // The new-tab button follows the last tab (the tab bar takes only
+        // the room its tabs need, and scrolls when they don't fit); the rest
+        // of the strip is free space to drag the window by.
+        fit_tabs(&tab_bar);
+        let bar = tab_bar.downgrade();
+        tab_view.connect_page_detached(move |_, _, _| {
+            if let Some(bar) = bar.upgrade() {
+                close_gaps(&bar);
+            }
+        });
+        let popup_title = gtk::Label::builder()
+            .visible(false)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["heading"])
+            .build();
+        let popup_handle = gtk::WindowHandle::builder().child(&popup_title).hexpand(true).build();
+        popup_title.bind_property("visible", &popup_handle, "visible").sync_create().build();
+        strip.append(&popup_handle);
+        let scroll_buttons = tab_scroll_buttons(&tab_bar);
+        // right above the back button (both centered 23 px from the edge)
+        scroll_buttons[0].set_margin_start(6);
+        strip.append(&scroll_buttons[0]);
+        strip.append(&tab_bar);
+        strip.append(&scroll_buttons[1]);
+        strip.append(&new_tab);
+        // with more tabs than fit: beside the window buttons
+        let search_tabs = strip_button("edit-find-symbolic", "Search Tabs");
+        search_tabs.set_action_name(Some("win.search-tabs"));
+        search_tabs.set_margin_end(6);
+        scroll_buttons[0].bind_property("visible", &search_tabs, "visible").sync_create().build();
+        let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // (some room to drag the window by, however many tabs)
+        end.append(&gtk::Box::builder().hexpand(true).width_request(24).build());
+        end.append(&search_tabs);
+        let end_controls = gtk::WindowControls::new(gtk::PackType::End);
+        end_controls.set_margin_end(6);
+        end.append(&end_controls);
+        without_window_icon(&[&start_controls, &end_controls]);
+        strip.append(&gtk::WindowHandle::builder().child(&end).hexpand(true).build());
+        let header = strip;
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&nav);
+        let side_panel = crate::side_panel::SidePanel::new();
+        let find = crate::find_bar::FindBar::new();
+        let pages = gtk::Overlay::builder().child(&tab_view).build();
+        pages.add_overlay(&find.root);
+        let content = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&pages)
+            .end_child(&side_panel.root)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_end_child(false)
+            .build();
+        toolbar.set_content(Some(&content));
+        // floats over everything: the address bar's suggestions
+        let layer = gtk::Overlay::builder().child(&toolbar).build();
+        let fullscreen_pill = FullscreenPill::new();
+        layer.add_overlay(&fullscreen_pill.root);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Surf")
+            .default_width(1280)
+            .default_height(800)
+            .content(&layer)
+            .build();
+        if private {
+            window.add_css_class("private");
+        }
+        if session == Session::Tor {
+            window.add_css_class("tor");
+        }
+
+        static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
+        let inner = Rc::new(Inner {
+            window: window.clone(),
+            ext_key: if session == Session::Tor {
+                String::new()
+            } else {
+                format!("w{}", NEXT_KEY.fetch_add(1, Ordering::Relaxed))
+            },
+            tab_bar: tab_bar.clone(),
+            new_tab_button: new_tab.clone(),
+            used_tabs: RefCell::default(),
+            strip_buttons: scroll_buttons.into_iter().chain([new_tab.clone(), search_tabs]).collect(),
+            popup_title: popup_title.clone(),
+            popup: Cell::new(false),
+            web_app: RefCell::new(None),
+            tab_view,
+            side_panel,
+            toolbar: toolbar.clone(),
+            layer,
+            fullscreen_pill,
+            suggestions: RefCell::default(),
+            browser_fullscreen: Cell::new(false),
+            find,
+            user_closed: RefCell::default(),
+            closing_tabs: RefCell::default(),
+            closed: RefCell::default(),
+            nav: nav.clone(),
+            menu_button: menu_button.clone(),
+            entry,
+            bookmarks_stale,
+            back,
+            forward,
+            reload,
+            tabs: RefCell::new(Vec::new()),
+            groups: RefCell::new(Vec::new()),
+            groups_made: Cell::new(0),
+            chips,
+            chips_pending: Cell::new(false),
+            parking: adw::TabView::new(),
+            menu_page: RefCell::new(None),
+            reordering: Cell::new(false),
+            tab_drag: RefCell::default(),
+            pips: RefCell::new(Vec::new()),
+            prefs: prefs.clone(),
+            private,
+            session,
+            circuit,
+            shield,
+            translate: RefCell::new(None),
+            reader: RefCell::new(None),
+            zoom_label,
+            closing: Cell::new(false),
+        });
+        inner.connect(app);
+        ALL_WINDOWS.with_borrow_mut(|l| {
+            l.retain(|w| w.strong_count() > 0);
+            l.push(Rc::downgrade(&inner));
+        });
+        crate::extension_host::register(&inner);
+        Self { window, inner }
+    }
+
+    /// The window left the app. To be told before its private or Tor session
+    /// is ended: until then the engine counts on that session.
+    pub fn closed(&self) {
+        crate::extension_host::unregister(&self.inner.ext_key);
+    }
+
+    /// Opens `uri` in a new tab and returns its id.
+    pub fn open_tab(&self, uri: &str, select: bool) -> TabId {
+        self.inner.add_tab(uri, select)
+    }
+
+    /// The window's tabs (a dragged tab is dropped into it).
+    pub fn tab_view(&self) -> adw::TabView {
+        self.inner.tab_view.clone()
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.inner.private
+    }
+
+    pub fn session(&self) -> Session {
+        self.inner.session
+    }
+
+    /// Whether links and new tabs belong here: not in an extension's popup
+    /// nor a website app's window.
+    pub fn takes_tabs(&self) -> bool {
+        !self.inner.popup.get()
+    }
+
+    /// The website app it is the window of.
+    pub fn web_app(&self) -> Option<WebApp> {
+        self.inner.web_app.borrow().clone()
+    }
+
+    /// Makes it (new, without tabs) the window of `app`.
+    pub fn set_web_app(&self, app: &WebApp) {
+        self.inner.set_web_app(app);
+    }
+
+    /// The window's name in the extension host (empty: private).
+    pub fn extension_key(&self) -> String {
+        self.inner.ext_key.clone()
+    }
+}
+
+/// Adwaita's icon for private windows (in the tab strip and on their
+/// blank tabs).
+pub(crate) const PRIVATE_ICON: &str = "user-not-tracked-symbolic";
+
+/// The badge at the start of a private or Tor window's tab strip: a button
+/// the size of the new-tab button, saying what the window is.
+pub(crate) fn window_badge(icon: &str, title: &str, text: &str) -> gtk::MenuButton {
+    let label = gtk::Label::builder().label(text).wrap(true).max_width_chars(36).xalign(0.0).build();
+    let heading = gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    content.append(&heading);
+    content.append(&label);
+    gtk::MenuButton::builder()
+        .icon_name(icon)
+        .tooltip_text(title)
+        .valign(gtk::Align::Center)
+        .margin_start(6)
+        .margin_end(2)
+        .css_classes(["window-badge"])
+        .popover(&gtk::Popover::builder().child(&content).build())
+        .build()
+}
+
+/// The main menu's zoom row: Zoom, −, the percentage (resets), +.
+fn zoom_row() -> (gtk::Box, gtk::Button) {
+    let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(6).build();
+    row.append(&gtk::Label::builder().label("Zoom").hexpand(true).xalign(0.0).build());
+    let buttons = gtk::Box::builder().css_classes(["linked"]).build();
+    let out = gtk::Button::builder()
+        .icon_name("list-remove-symbolic")
+        .tooltip_text("Zoom Out")
+        .action_name("win.zoom-out")
+        .css_classes(["flat"])
+        .build();
+    let label = gtk::Button::builder()
+        .label("100%")
+        .tooltip_text("Reset Zoom")
+        .action_name("win.zoom-reset")
+        .width_request(64)
+        .css_classes(["flat", "numeric"])
+        .build();
+    let r#in = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Zoom In")
+        .action_name("win.zoom-in")
+        .css_classes(["flat"])
+        .build();
+    buttons.append(&out);
+    buttons.append(&label);
+    buttons.append(&r#in);
+    row.append(&buttons);
+    // beside it, as in Chrome
+    let fullscreen = gtk::Button::builder()
+        .icon_name("view-fullscreen-symbolic")
+        .tooltip_text("Full Screen (F11)")
+        .action_name("win.fullscreen")
+        .css_classes(["flat"])
+        .build();
+    fullscreen.connect_clicked(|b| {
+        if let Some(menu) = b.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
+            menu.popdown();
+        }
+    });
+    row.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    row.append(&fullscreen);
+    (row, label)
+}
+
+/// Private windows look different (a purple title bar and a label), so the
+/// user always knows which kind they are in. Call once.
+pub fn style_private_windows() {
+    ui::style(
+        "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
+         window.tor toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #3d3846, 0.25); background-image: linear-gradient(90deg, alpha(#7d4698, 0.55), alpha(#613583, 0.35)); }
+         .strip-button { min-width: 28px; min-height: 28px; padding: 0; margin: 0 3px; border-radius: 99px; \
+           background: none; box-shadow: none; } \
+         .strip-button image { opacity: 0.75; } \
+         .strip-button:hover { background: alpha(currentColor, 0.1); } \
+         .strip-button:active { background: alpha(currentColor, 0.18); } \
+         .strip-button:hover image { opacity: 1; } \
+         .window-badge > button { min-width: 34px; min-height: 34px; padding: 0; }
+         .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
+         entry.not-secure > image:first-child { color: @error_color; }
+         tabbar tab { min-width: 200px; }
+         tabbar .pinned tab { min-width: 0; }
+         popover.tab-hover-card > contents { padding: 0; }
+         .tab-hover-picture { border-top: 1px solid alpha(currentColor, 0.1); }
+         .find-bar { margin: 6px 14px; padding: 4px; border-radius: 10px; background: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 5px alpha(black, 0.3); }
+         .bookmarks-bar button, button.bookmark, popover.pages button { font-weight: normal; }",
+    );
+    tab_groups::style();
+}
+
+impl Inner {
+    fn connect(self: &Rc<Self>, app: &adw::Application) {
+        self.connect_tab_drag();
+        let card = self.connect_hover_cards();
+        self.connect_edge_clicks(card);
+        self.connect_address_drop();
+        self.connect_tab_actions(app);
+        self.connect_page_actions(app);
+        self.connect_tor_actions(app);
+        self.connect_browser_actions(app);
+        let bar_action = self.connect_bookmarks(app);
+        self.connect_extensions(app);
+        self.connect_banners();
+        self.follow_bookmarks(&bar_action);
+        self.connect_page_buttons(app);
+        self.connect_navigation();
+        self.connect_address();
+        self.connect_tab_menu();
+        self.connect_mouse_buttons();
+        self.connect_fullscreen();
+        self.connect_tab_changes();
+        self.connect_reports(app);
+        self.connect_tab_in_front();
+        self.connect_closing();
+    }
+
+    /// The mouse's back and forward buttons, anywhere in the window: when
+    /// let go. (Not a gesture: GTK cancels one here between the press and
+    /// the release about every other time.)
+    fn connect_mouse_buttons(self: &Rc<Self>) {
+        let buttons = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let this = Rc::downgrade(self);
+        buttons.connect_event(move |_, event| {
+            let Some(button @ (8 | 9)) = event.downcast_ref::<gtk::gdk::ButtonEvent>().map(|e| e.button()) else {
+                return glib::Propagation::Proceed;
+            };
+            if event.event_type() == gtk::gdk::EventType::ButtonRelease
+                && let Some(view) = this.upgrade().and_then(|t| t.current())
+            {
+                if button == 8 {
+                    view.go_back();
+                } else {
+                    view.go_forward();
+                }
+            }
+            glib::Propagation::Stop
+        });
+        self.window.add_controller(buttons);
+    }
+
+    /// What follows from another tab in front.
+    fn connect_tab_changes(self: &Rc<Self>) {
+        // the order tabs were used in
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |tv| {
+            let (Some(this), Some(page)) = (this.upgrade(), tv.selected_page()) else { return };
+            let has = |tv: &adw::TabView, p: &adw::TabPage| (0..tv.n_pages()).any(|i| tv.nth_page(i) == *p);
+            let mut used = this.used_tabs.borrow_mut();
+            // (not tabs dragged to another window)
+            used.retain(|p| *p != page && (has(tv, p) || has(&this.parking, p)));
+            used.push(page);
+        });
+
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            let views: Vec<WebView> = this.tabs.borrow().iter().map(|t| t.view.clone()).collect();
+            let current = this.current();
+            for v in views.iter().filter(|v| v.is_fullscreen() && Some(*v) != current.as_ref()) {
+                v.exit_fullscreen();
+            }
+        });
+
+        // the side panel follows the tab in front (a panel per tab, or one
+        // opened for a single tab)
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.side_panel.refresh(this.current().as_ref());
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.side_panel.close_button.connect_clicked(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.side_panel.close();
+            }
+        });
+    }
+
+    /// What extensions and the log are told of the window.
+    fn connect_reports(self: &Rc<Self>, app: &adw::Application) {
+        // the tab in front in the window last used is the extensions' active tab
+        let this = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |w| {
+            let Some(this) = this.upgrade() else { return };
+            if let Some(view) = this.current().filter(|_| w.is_active()) {
+                view.set_active_for_extensions();
+            }
+            this.report_to_extensions();
+            crate::extensions::refresh_actions(None);
+            if w.is_active() && this.session != Session::Tor {
+                crate::extensions::sync_shortcuts(w.upcast_ref());
+            }
+        });
+        // what extensions see of the window (chrome.windows, tab order)
+        let this = Rc::downgrade(self);
+        let report = move || {
+            if let Some(this) = this.upgrade() {
+                this.report_to_extensions();
+            }
+        };
+        let r = report.clone();
+        self.tab_view.connect_page_attached(move |_, _, _| r());
+        // a tab dragged in from another window, or out into a new one
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_page_attached(move |_, page, _| {
+            if let Some(this) = this.upgrade() {
+                this.adopt(page);
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_page_detached(move |view, _, _| {
+            if let Some(this) = this.upgrade() {
+                log::info!(
+                    "{}: page detached, {} left in view, {} tabs",
+                    this.log_name(),
+                    view.n_pages(),
+                    this.tabs.borrow().len()
+                );
+            }
+        });
+        crate::profiles_ui::name_window(self.window.upcast_ref());
+        // what the compositor does with the window (minimized, hidden...)
+        let this = Rc::downgrade(self);
+        self.window.connect_realize(move |w| {
+            let Some(toplevel) = w.surface().and_downcast::<gtk::gdk::Toplevel>() else { return };
+            let this = this.clone();
+            toplevel.connect_state_notify(move |t| {
+                if let Some(this) = this.upgrade() {
+                    log::info!("{}: state {:?}", this.log_name(), t.state());
+                }
+            });
+        });
+        for (signal, what) in [("map", "shown"), ("unmap", "hidden")] {
+            let this = Rc::downgrade(self);
+            self.window.connect_local(signal, false, move |_| {
+                if let Some(this) = this.upgrade() {
+                    log::info!("{}: {what}", this.log_name());
+                }
+                None
+            });
+        }
+        // gtk_window_destroy() only hides the window and takes it from the
+        // app: "destroy" waits for the last reference, which the app's
+        // window list holds. Leaving the app is the window closing.
+        let (this, window, key) = (Rc::downgrade(self), self.window.downgrade(), self.ext_key.clone());
+        let handler = Rc::new(RefCell::new(None));
+        let h = handler.clone();
+        *handler.borrow_mut() = Some(app.connect_window_removed(move |app, removed| {
+            if window.upgrade().is_some_and(|w| removed == w.upcast_ref::<gtk::Window>()) {
+                if let Some(this) = this.upgrade() {
+                    log::info!("{}: window closed ({} tabs)", this.log_name(), this.tabs.borrow().len());
+                }
+                crate::extension_host::unregister(&key);
+                if let Some(id) = h.borrow_mut().take() {
+                    app.disconnect(id);
+                }
+            }
+        }));
+        let r = report.clone();
+        self.tab_view.connect_page_detached(move |_, _, _| r());
+        let r = report.clone();
+        self.tab_view.connect_page_reordered(move |_, _, _| r());
+        let r = report.clone();
+        self.tab_view.connect_n_pinned_pages_notify(move |_| r());
+        for property in ["default-width", "default-height", "maximized", "fullscreened"] {
+            let r = report.clone();
+            self.window.connect_notify_local(Some(property), move |_, _| r());
+        }
+    }
+
+    /// The sound button on tabs, and showing the tab in front.
+    fn connect_tab_in_front(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_indicator_activated(move |_, page| {
+            if let Some(view) = this.upgrade().and_then(|t| t.tab_for_page(page)) {
+                view.set_muted(!view.muted());
+            }
+        });
+
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.find.hide(false);
+                // the page has the focus first, so the address bar shows
+                // its address
+                if let Some(view) = this.current() {
+                    view.grab_focus();
+                    if this.window.is_active() {
+                        view.set_active_for_extensions();
+                    }
+                }
+                this.sync_header();
+                this.report_to_extensions();
+                crate::extensions::refresh_actions(None);
+            }
+        });
+    }
+
+    /// Closing tabs and the window.
+    fn connect_closing(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_close_page(move |_, page| {
+            let Some(this) = this.upgrade() else { return glib::Propagation::Proceed };
+            match this.tab_for_page(page) {
+                // Finished in on_view_closed once CEF has closed the browser.
+                Some(view) => {
+                    log::info!("{}: closing a tab ({})", this.log_name(), view.uri());
+                    this.user_closed.borrow_mut().push(view.clone());
+                    if ENDING.get() {
+                        view.close()
+                    } else {
+                        view.try_close()
+                    }
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+
+        let this = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| {
+            let Some(this) = this.upgrade() else { return glib::Propagation::Proceed };
+            log::info!("{}: asked to close ({} tabs)", this.log_name(), this.tabs.borrow().len());
+            if this.tabs.borrow().is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            if !this.private && !this.closing.get() {
+                // with this window in it, for when it is the last one
+                session::save();
+            }
+            *this.closing_tabs.borrow_mut() = this.saved();
+            this.closing.set(true);
+            this.expand_all();
+            let pages: Vec<adw::TabPage> = (0..this.tab_view.n_pages()).map(|i| this.tab_view.nth_page(i)).collect();
+            for page in pages {
+                this.tab_view.close_page(&page);
+            }
+            glib::Propagation::Stop
+        });
+    }
+
+    /// For logs: the window's extension key, or its address.
+    fn log_name(&self) -> String {
+        if self.private { format!("window@{:p}", self as *const Self) } else { format!("window {}", self.ext_key) }
+    }
+
+    fn add_tab(self: &Rc<Self>, uri: &str, select: bool) -> TabId {
+        self.add_view(self.new_view(), Some(uri), select)
+    }
+
+    fn new_view(&self) -> WebView {
+        match self.session {
+            Session::Normal => WebView::new(),
+            Session::Private => WebView::new_private(),
+            Session::Tor => WebView::new_tor(),
+        }
+    }
+
+    /// A tab for `view`; `uri` None: its page loads by itself (one another
+    /// page opened).
+    fn add_view(self: &Rc<Self>, view: WebView, uri: Option<&str>, select: bool) -> TabId {
+        self.add_view_at(view, uri, select, false)
+    }
+
+    fn add_view_at(self: &Rc<Self>, view: WebView, uri: Option<&str>, select: bool, pinned: bool) -> TabId {
+        let id = TabId::next();
+        view.set_vexpand(true);
+        crate::memory_saver::watch(&view);
+        crate::reader::watch(&view);
+        let (prefs, v) = (self.prefs.clone(), view.downgrade());
+        let search: Rc<dyn Fn(&str)> = Rc::new(move |words| {
+            if let Some(v) = v.upgrade() {
+                v.load_uri(&address::search(words, &prefs.search_template()));
+            }
+        });
+        let wrapped = crate::error_page::wrap(&view, search);
+        crate::swipe::attach(&wrapped, &view);
+        // DevTools docks beside the page (devtools::show)
+        let dock = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&wrapped)
+            .resize_start_child(true)
+            .shrink_start_child(false)
+            .resize_end_child(false)
+            .shrink_end_child(false)
+            .build();
+        let page = if pinned { self.tab_view.append_pinned(&dock) } else { self.tab_view.append(&dock) };
+        page.set_title(NEW_TAB_TITLE);
+        // the window the tab is in now: tabs move between windows (dragged)
+        let owner: Owner = Rc::new(RefCell::new(Rc::downgrade(self)));
+        // over a blank tab: the most visited sites
+        let o = owner.clone();
+        let open_new_tab: Rc<dyn Fn(&str)> = Rc::new(move |url| {
+            if let Some(w) = o.borrow().upgrade() {
+                w.add_tab(url, false);
+            }
+        });
+        crate::new_tab_page::attach(&wrapped, &view, self.session, open_new_tab);
+        self.tabs.borrow_mut().push(Tab {
+            id,
+            page: page.clone(),
+            view: view.clone(),
+            group: None,
+            owner: owner.clone(),
+        });
+        let this = owner.clone();
+        view.on_browser_ready(move |_| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.report_to_extensions();
+            }
+        });
+
+        let this = owner.clone();
+        view.connect_picture_in_picture_window(move |view, popup, width, height| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.show_pip(view, popup, width, height);
+            }
+        });
+        let this = owner.clone();
+        view.connect_print_requested(move |view, html| {
+            if let Some(this) = this.borrow().upgrade() {
+                // the dialog is about the page in front
+                this.show_view(view);
+                crate::print::print(this.window.upcast_ref(), view, html);
+            }
+        });
+        let this = owner.clone();
+        view.connect_close_refused(move |view| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.stays(view);
+            }
+        });
+        let this = owner.clone();
+        view.connect_show_requested(move |view| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.show_view(view);
+            }
+        });
+        let this = owner.clone();
+        view.connect_has_video_notify(move |view| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.sync_header_if(view);
+            }
+        });
+        let this = owner.clone();
+        view.connect_security_notify(move |view| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.sync_header_if(view);
+            }
+        });
+
+        let this = owner.clone();
+        view.connect_title_notify(glib::clone!(
+            #[weak]
+            page,
+            move |view| {
+                let title = view.title();
+                page.set_title(if title.is_empty() || title == "about:blank" { NEW_TAB_TITLE } else { &title });
+                if let Some(this) = this.borrow().upgrade() {
+                    this.sync_header_if(view);
+                }
+            }
+        ));
+        for prop in ["uri", "is-loading", "can-go-back", "can-go-forward"] {
+            let this = owner.clone();
+            view.connect_notify_local(
+                Some(prop),
+                glib::clone!(
+                    #[weak]
+                    page,
+                    move |view, _| {
+                        page.set_loading(view.is_loading());
+                        if let Some(this) = this.borrow().upgrade() {
+                            this.sync_header_if(view);
+                        }
+                    }
+                ),
+            );
+        }
+        // history (not in private windows)
+        if !self.private {
+            // (a restored tab that did not load yet was not visited now)
+            view.connect_uri_notify(|view| {
+                if !view.is_deferred() {
+                    history::store().record(&view.uri(), &view.title());
+                }
+                session::changed();
+            });
+            view.connect_title_notify(|view| {
+                history::store().set_title(&view.uri(), &view.title());
+                session::changed();
+            });
+        }
+        // the site's icon on the tab (and kept for bookmarks)
+        let private = self.private;
+        view.connect_notify_local(
+            Some("favicon"),
+            glib::clone!(
+                #[weak]
+                page,
+                move |view, _| {
+                    let icon = view.favicon();
+                    page.set_icon(icon.as_ref());
+                    if let (false, Some(icon)) = (private, icon) {
+                        favicons::put(&view.uri(), &icon);
+                    }
+                }
+            ),
+        );
+        // a video's fullscreen button: the window shows only the page
+        let this = owner.clone();
+        view.connect_notify_local(Some("is-fullscreen"), move |view, _| {
+            let Some(this) = this.borrow().upgrade() else { return };
+            if view.is_fullscreen() {
+                if this.current().as_ref() != Some(view) {
+                    view.exit_fullscreen();
+                    return;
+                }
+                // the bars go when the window is fullscreen, so that the page
+                // changes size once
+                if this.window.is_fullscreen() {
+                    this.page_fills_window(view);
+                } else {
+                    this.window.fullscreen();
+                }
+            } else if this.browser_fullscreen.get() {
+                this.browser_fills_window();
+            } else if this.window.is_fullscreen() {
+                // the bars come back with the window's old size
+                this.window.unfullscreen();
+            } else {
+                // (or one still on its way to fullscreen)
+                this.window.unfullscreen();
+                this.fullscreen_pill.leave();
+                this.reveal_bars(true);
+            }
+        });
+        for prop in ["is-playing-audio", "muted"] {
+            let this = owner.clone();
+            view.connect_notify_local(
+                Some(prop),
+                glib::clone!(
+                    #[weak]
+                    page,
+                    move |_, _| {
+                        if let Some(this) = this.borrow().upgrade() {
+                            this.sync_indicator(&page);
+                        }
+                    }
+                ),
+            );
+        }
+        let this = owner.clone();
+        view.connect_new_tab_requested(move |opener, uri, select| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.add_tab_from(opener, uri, select);
+            }
+        });
+        let this = owner.clone();
+        view.connect_page_opened(move |opener, popup, select| {
+            if let Some(this) = this.borrow().upgrade() {
+                this.add_opened_page(Some(opener), popup, select);
+            }
+        });
+        let this = owner.clone();
+        view.connect_context_menu(move |view, menu| {
+            let Some(this) = this.borrow().upgrade() else { return };
+            let weak = Rc::downgrade(&this);
+            let v = view.clone();
+            let run = Rc::new(move |c: Command| {
+                if let Some(this) = weak.upgrade() {
+                    this.run_command(&v, c);
+                }
+            });
+            context_menu::show(view, menu, this.session, run);
+        });
+        let this = owner.clone();
+        view.connect_closed(move |view| {
+            let Some(this) = this.borrow().upgrade() else { return };
+            // Defer: `closed` may fire from inside the close-page handler.
+            let view = view.clone();
+            glib::idle_add_local_once(move || this.on_view_closed(&view));
+        });
+
+        if let Some(uri) = uri {
+            view.load_uri(uri);
+        }
+        if select {
+            self.tab_view.set_selected_page(&page);
+        }
+        id
+    }
+
+    pub(crate) fn show_extensions(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        let open_tab: Rc<dyn Fn(&str)> = Rc::new(move |url| {
+            if let Some(this) = this.upgrade() {
+                this.add_tab(url, true);
+            }
+        });
+        extensions::manager(self.window.upcast_ref(), open_tab);
+    }
+
+    /// Zooms the page a step in (`Some(true)`), out, or back to 100%.
+    fn zoom(&self, step: Option<bool>) {
+        let Some(view) = self.current() else { return };
+        match step {
+            Some(up) => {
+                view.zoom_step(up);
+            }
+            None => view.reset_zoom(),
+        }
+        self.sync_zoom();
+    }
+
+    fn open_target(self: &Rc<Self>, url: &str, target: Target) {
+        log::info!("{}: opening {url} ({target:?})", self.log_name());
+        match target {
+            Target::Here => match self.current() {
+                Some(view) => {
+                    view.load_uri(url);
+                    view.grab_focus();
+                }
+                None => {
+                    self.add_tab(url, true);
+                }
+            },
+            Target::NewTab => {
+                let w = self.tab_window();
+                w.add_tab(url, true);
+                w.window.present();
+            }
+            Target::NewWindow | Target::PrivateWindow => {
+                if let Some(app) = self.window.application() {
+                    // a Tor window's links stay in Tor
+                    let session = match (self.session, target) {
+                        (Session::Normal, Target::PrivateWindow) => Session::Private,
+                        (session, _) => session,
+                    };
+                    open_window(&app, url, session);
+                }
+            }
+        }
+    }
+
+    fn run_command(self: &Rc<Self>, view: &WebView, command: Command) {
+        let app = self.window.application();
+        match command {
+            Command::NewTab(uri) if self.popup.get() => {
+                let w = self.tab_window();
+                w.add_tab(&uri, true);
+                w.window.present();
+            }
+            Command::NewTab(uri) => {
+                self.add_tab_from(view, &uri, false);
+            }
+            Command::NewWindow(uri) => {
+                if let Some(app) = app {
+                    open_window(&app, &uri, self.session);
+                }
+            }
+            Command::PrivateWindow(uri) => {
+                if let Some(app) = app {
+                    open_window(&app, &uri, Session::Private);
+                }
+            }
+            Command::TorWindow(uri) => {
+                if let Some(app) = app {
+                    open_window(&app, &uri, Session::Tor);
+                }
+            }
+            Command::Search(words) => {
+                let w = self.tab_window();
+                w.add_tab(&address::search(&words, &self.prefs.search_template()), true);
+                w.window.present();
+            }
+            Command::Translate(paragraphs) => match splash_ocr_client::save_page(&paragraphs) {
+                Ok(page) => {
+                    // (translate/mod.rs knows such a page)
+                    let w = self.tab_window();
+                    w.add_tab(&gio::File::for_path(page).uri(), true);
+                    w.window.present();
+                }
+                Err(e) => log::warn!("text of an image: {e}"),
+            },
+            Command::SavePage => downloads::save_page(self.window.upcast_ref(), view),
+            Command::BookmarkPage => self.bookmark_current(),
+            Command::Print => crate::print::print(self.window.upcast_ref(), view, ""),
+            Command::Inspect(x, y) => {
+                let page = self.tabs.borrow().iter().find(|t| t.view == *view).map(|t| t.page.clone());
+                if let Some(page) = page {
+                    self.devtools_for(&page, devtools::Open::InspectAt(x, y));
+                }
+            }
+        }
+    }
+
+    // ---- Picture-in-Picture ------------------------------------------------
+
+    /// A video of `view` plays in `popup` (pip.rs), which gets a small
+    /// window of its own; closing the window ends Picture-in-Picture.
+    fn show_pip(self: &Rc<Self>, view: &WebView, popup: &WebView, width: i32, height: i32) {
+        let (w, h) = pip_size(width, height);
+        // the title bar on top
+        let h = h + 37;
+        let pip = gtk::Window::builder()
+            .title(format!("{} — Picture-in-Picture", view.title()))
+            .default_width(w)
+            .default_height(h)
+            .child(popup)
+            .build();
+        if let Some(app) = self.window.application() {
+            pip.set_application(Some(&app));
+        }
+        let p = popup.clone();
+        pip.connect_close_request(move |_| {
+            p.close();
+            glib::Propagation::Proceed
+        });
+        let (this, w) = (Rc::downgrade(self), pip.downgrade());
+        popup.connect_closed(move |_| {
+            let Some(w) = w.upgrade() else { return };
+            if let Some(this) = this.upgrade() {
+                this.pips.borrow_mut().retain(|(_, pip)| *pip != w);
+            }
+            w.destroy();
+        });
+        // Alt+P again ends it
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let v = view.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if key.to_lower() == gtk::gdk::Key::p && state.contains(gtk::gdk::ModifierType::ALT_MASK) {
+                if let Some(v) = v.upgrade() {
+                    v.toggle_picture_in_picture(None);
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        pip.add_controller(keys);
+        self.pips.borrow_mut().push((view.clone(), pip.clone()));
+        pip.present();
+    }
+
+    /// Loads `url` in the current tab (a new one when there is none).
+    fn open_here(self: &Rc<Self>, url: &str) {
+        if is_extensions_page(url) && !self.private {
+            return self.show_extensions();
+        }
+        match self.current() {
+            Some(view) => {
+                view.load_uri(url);
+                view.grab_focus();
+            }
+            None => {
+                self.add_tab(url, true);
+            }
+        }
+    }
+
+    /// Selects `view`'s tab and raises the window.
+    fn show_view(self: &Rc<Self>, view: &WebView) {
+        let page = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone());
+        if let Some(page) = page {
+            // one in a collapsed group: the group opens
+            if let Some(group) = self.group_of(&page).filter(|_| self.is_parked(&page)) {
+                self.expand(group);
+            }
+            self.tab_view.set_selected_page(&page);
+        }
+        self.window.present();
+    }
+
+    /// The dialog to find a tab, in any window of this session.
+    fn search_tabs(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        crate::tab_search::show(&self.window, move || {
+            this.upgrade().map(|this| this.tabs_to_search()).unwrap_or_default()
+        });
+    }
+
+    fn tabs_to_search(self: &Rc<Self>) -> (Vec<tab_search::Item>, Vec<tab_search::Item>) {
+        let mut windows: Vec<Rc<Inner>> = ALL_WINDOWS.with_borrow(|l| l.iter().filter_map(Weak::upgrade).collect());
+        windows.retain(|w| w.session == self.session && !w.popup.get() && !w.closing.get());
+        // this window's first
+        windows.sort_by_key(|w| !Rc::ptr_eq(w, self));
+        let mut open = Vec::new();
+        for w in &windows {
+            let (tv, parked) = (&w.tab_view, &w.parking);
+            let pages = (0..tv.n_pages()).map(|i| tv.nth_page(i));
+            for page in pages.chain((0..parked.n_pages()).map(|i| parked.nth_page(i))) {
+                let Some(view) = w.tab_for_page(&page) else { continue };
+                let group = w.group_of(&page).and_then(|id| w.group(id)).map(|g| g.name).unwrap_or_default();
+                let playing = view.is_playing_audio();
+                let (weak, v) = (Rc::downgrade(w), view.downgrade());
+                let show = move || {
+                    if let (Some(w), Some(v)) = (weak.upgrade(), v.upgrade()) {
+                        w.show_view(&v);
+                        v.grab_focus();
+                    }
+                };
+                let (weak, p) = (Rc::downgrade(w), page.clone());
+                let close = move || {
+                    if let Some(w) = weak.upgrade() {
+                        let tv = if w.is_parked(&p) { &w.parking } else { &w.tab_view };
+                        tv.close_page(&p);
+                    }
+                };
+                open.push(tab_search::Item {
+                    title: page.title().to_string(),
+                    url: view.uri(),
+                    icon: view.favicon().map(|t| t.upcast()),
+                    note: if playing { "Playing".into() } else { group },
+                    open: Box::new(show),
+                    close: Some(Box::new(close)),
+                });
+            }
+        }
+        let closed = self.with_closed(|l| {
+            let tabs = l.iter().rev().filter_map(|e| match &e.what {
+                Closed::Tab(tab) => Some((e.id, tab.clone())),
+                Closed::Window(_) => None,
+            });
+            tabs.collect::<Vec<_>>()
+        });
+        let closed = closed.into_iter().map(|(id, tab)| {
+            let this = Rc::downgrade(self);
+            let open = move || {
+                let Some(this) = this.upgrade() else { return };
+                let entry = this.with_closed(|l| l.iter().position(|e| e.id == id).map(|i| l.remove(i)));
+                if let Some(entry) = entry {
+                    this.reopen_entry(entry.what);
+                }
+            };
+            let icon = None;
+            tab_search::Item {
+                title: tab.title,
+                url: tab.uri,
+                icon,
+                note: String::new(),
+                open: Box::new(open),
+                close: None,
+            }
+        });
+        (open, closed.collect())
+    }
+
+    /// `page` closes: when it is the tab in front, the one used before it
+    /// comes to the front (AdwTabView would take its neighbour).
+    fn select_before_closing(&self, page: &adw::TabPage) {
+        self.used_tabs.borrow_mut().retain(|p| p != page);
+        // (not while the whole window closes, tab after tab)
+        if self.closing.get() || self.tab_view.selected_page().as_ref() != Some(page) {
+            return;
+        }
+        // one in a collapsed group stays there
+        let here = |p: &adw::TabPage| (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == *p);
+        let before = self.used_tabs.borrow().iter().rev().find(|p| here(p)).cloned();
+        if let Some(before) = before {
+            self.tab_view.set_selected_page(&before);
+        }
+    }
+
+    /// The user stays on a page that was to close, and so in this window
+    /// if all of it was: the tabs that did close can be opened again.
+    fn stays(self: &Rc<Self>, view: &WebView) {
+        log::info!("{}: a tab stays ({})", self.log_name(), view.uri());
+        self.user_closed.borrow_mut().retain(|v| v != view);
+        let page = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone());
+        if let Some(page) = page.filter(|p| holds(&self.tab_view, p)) {
+            self.tab_view.close_page_finish(&page, false);
+        }
+        if !self.closing.replace(false) {
+            return;
+        }
+        let mut left: Vec<String> = self.tabs.borrow().iter().map(|t| t.view.uri()).collect();
+        for (position, tab) in self.closing_tabs.take().map(|w| w.tabs).unwrap_or_default().into_iter().enumerate() {
+            if let Some(i) = left.iter().position(|uri| *uri == tab.url) {
+                left.swap_remove(i);
+                continue;
+            }
+            let (uri, title, pinned) = (tab.url, tab.title, tab.pinned);
+            self.remember_closed(Closed::Tab(ClosedTab { uri, title, position: position as i32, pinned, group: None }));
+        }
+        self.groups_changed();
+        self.report_to_extensions();
+        session::save();
+    }
+
+    fn on_view_closed(self: &Rc<Self>, view: &WebView) {
+        log::info!("{}: a tab's page closed ({})", self.log_name(), view.uri());
+        // closed while in Picture-in-Picture: its window goes too
+        let pips: Vec<gtk::Window> =
+            self.pips.borrow().iter().filter(|(v, _)| v == view).map(|(_, w)| w.clone()).collect();
+        for pip in pips {
+            pip.close();
+        }
+        let by_user = {
+            let mut closed = self.user_closed.borrow_mut();
+            let before = closed.len();
+            closed.retain(|v| v != view);
+            closed.len() != before
+        };
+        let Some(page) = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone()) else { return };
+        if by_user
+            && !self.closing.get()
+            && let Some(tab) = self.closed_tab(&page)
+        {
+            self.remember_closed(Closed::Tab(tab));
+        }
+        let tab = {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(i) = tabs.iter().position(|t| &t.view == view) else { return };
+            tabs.remove(i)
+        };
+        let parked = (0..self.parking.n_pages()).any(|i| self.parking.nth_page(i) == tab.page);
+        if parked {
+            // a page in a collapsed group closed itself (window.close())
+            self.parking.close_page(&tab.page);
+        } else {
+            self.select_before_closing(&tab.page);
+            // a page that closed itself (window.close()) isn't closing for the
+            // tab view yet: this does it all; else it does nothing
+            self.tab_view.close_page(&tab.page);
+            if (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == tab.page) {
+                self.tab_view.close_page_finish(&tab.page, true);
+            }
+        }
+        // Closing the last tab closes the window, as in other browsers.
+        if self.tabs.borrow().is_empty() {
+            log::info!("{}: last tab closed, closing the window", self.log_name());
+            if let Some(window) = self.closing_tabs.take() {
+                self.remember_closed(Closed::Window(window));
+            }
+            self.window.destroy();
+            return;
+        }
+        // the last open tab went, with groups collapsed: show them
+        if self.tab_view.n_pages() == 0 && !self.closing.get() {
+            self.expand_all();
+        }
+        self.groups_changed();
+    }
+
+    // ---- tab groups --------------------------------------------------------
+
+    /// A new tab opened from `opener` (a link) joins the opener's group.
+    fn add_tab_from(self: &Rc<Self>, opener: &WebView, uri: &str, select: bool) -> TabId {
+        let id = self.add_tab(uri, select);
+        self.join_group_of(id, opener);
+        id
+    }
+
+    /// A page opened `popup` (window.open, target=_blank): a tab, in its
+    /// opener's group.
+    pub(crate) fn add_opened_page(self: &Rc<Self>, opener: Option<&WebView>, popup: &WebView, select: bool) {
+        if self.popup.get() && self.tab_view.n_pages() > 0 {
+            let w = self.tab_window();
+            w.add_view(popup.clone(), None, true);
+            return w.window.present();
+        }
+        let id = self.add_view(popup.clone(), None, select);
+        if let Some(opener) = opener {
+            self.join_group_of(id, opener);
+        }
+    }
+
+    fn page_of(&self, id: TabId) -> adw::TabPage {
+        self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.page.clone()).expect("tab")
+    }
+
+    // ---- the extension host (crate::extension_host) ----
+
+    /// What a new tab shows: the start page from the settings, else an
+    /// extension's page that takes the place of the empty one.
+    fn new_tab_address(&self) -> String {
+        let page = self.prefs.start_page();
+        match extensions::new_tab_page() {
+            Some(theirs) if page == "about:blank" && !self.private => theirs,
+            _ => page,
+        }
+    }
+
+    // ---- what extensions ask for (extension_host.rs) -------------------
+
+    /// This window, or from one without tabs a normal one of its session
+    /// (opened if there is none).
+    fn tab_window(self: &Rc<Self>) -> Rc<Inner> {
+        if !self.popup.get() {
+            return self.clone();
+        }
+        let open = ALL_WINDOWS.with_borrow(|l| {
+            let mut windows = l.iter().rev().filter_map(Weak::upgrade);
+            windows.find(|w| w.session == self.session && !w.popup.get() && !w.closing.get())
+        });
+        let new = || {
+            let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
+            window_of_tab_view(&factory(self.session, None)?)
+        };
+        open.or_else(new).unwrap_or_else(|| self.clone())
+    }
+
+    fn set_web_app(self: &Rc<Self>, app: &WebApp) {
+        self.web_app.replace(Some(app.clone()));
+        web_apps::name_window(&self.window, &app.app_id());
+        self.set_popup_mode();
+        // title bar: back, reload, the title, the menu, the window's buttons
+        let handle = self.popup_title.parent();
+        if let Some((handle, strip)) = handle.and_then(|h| Some((h.clone(), h.parent().and_downcast::<gtk::Box>()?))) {
+            let back = ui::icon_button("go-previous-symbolic", "Back");
+            back.set_action_name(Some("win.back"));
+            self.back_menu(&back, true);
+            let reload = ui::icon_button("view-refresh-symbolic", "Reload");
+            reload.set_action_name(Some("win.reload"));
+            let menu = gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Menu")
+                .menu_model(&web_apps::menu())
+                .build();
+            for b in [back.upcast_ref::<gtk::Widget>(), reload.upcast_ref(), menu.upcast_ref()] {
+                b.set_valign(gtk::Align::Center);
+                b.set_margin_top(5);
+                b.set_margin_bottom(5);
+                b.set_margin_start(6);
+                b.add_css_class("flat");
+            }
+            reload.insert_before(&strip, Some(&handle));
+            back.insert_before(&strip, Some(&reload));
+            // next to the window's buttons; the title takes the room
+            let end = strip.last_child().and_downcast::<gtk::WindowHandle>();
+            if let Some((end, controls)) = end.and_then(|e| Some((e.clone(), e.child().and_downcast::<gtk::Box>()?))) {
+                end.set_hexpand(false);
+                menu.insert_before(&controls, controls.last_child().as_ref());
+            }
+        }
+        let window = &self.window;
+        let Some(application) = window.application().and_downcast::<adw::Application>() else { return };
+        let this = Rc::downgrade(self);
+        ui::action(&application, window, "win", "app-in-browser", &[], move || {
+            let Some(this) = this.upgrade() else { return };
+            if let Some(view) = this.current() {
+                let w = this.tab_window();
+                w.add_tab(&view.uri(), true);
+                w.window.present();
+            }
+        });
+        let (w, app) = (window.downgrade(), app.clone());
+        ui::action(&application, window, "win", "app-uninstall", &[], move || {
+            if let Some(w) = w.upgrade() {
+                web_apps::ask_uninstall(&w, &app);
+            }
+        });
+    }
+
+    pub(crate) fn set_popup_mode(&self) {
+        self.popup.set(true);
+        self.tab_bar.set_visible(false);
+        self.new_tab_button.set_visible(false);
+        self.nav.set_visible(false);
+        self.popup_title.set_visible(true);
+        self.window.bind_property("title", &self.popup_title, "label").sync_create().build();
+        self.report_to_extensions();
+    }
+
+    fn tab_for_page(&self, page: &adw::TabPage) -> Option<WebView> {
+        self.tabs.borrow().iter().find(|t| &t.page == page).map(|t| t.view.clone())
+    }
+
+    /// DevTools for the tab in front.
+    fn devtools(&self, how: devtools::Open) {
+        let Some(page) = self.tab_view.selected_page() else { return };
+        self.devtools_for(&page, how);
+    }
+
+    fn devtools_for(&self, page: &adw::TabPage, how: devtools::Open) {
+        let (Some(view), Some(dock)) = (self.tab_for_page(page), page.child().downcast::<gtk::Paned>().ok()) else {
+            return;
+        };
+        devtools::show(&dock, &view, how);
+    }
+
+    fn current(&self) -> Option<WebView> {
+        self.tab_view.selected_page().and_then(|p| self.tab_for_page(&p))
+    }
+
+    /// Tor windows: a new circuit for the current page's site, then the
+    /// page again over it.
+    fn new_site_circuit(&self) {
+        let Some(view) = self.current() else { return };
+        let Some(host) = crate::tor_page::page_host(&view) else { return };
+        let v = view.downgrade();
+        surf_engine::new_tor_circuit_for_site(&host.clone(), move |had| {
+            log::info!("new Tor circuit for {host}: {}", if had { "yes" } else { "it had none" });
+            if let Some(v) = v.upgrade() {
+                v.reload();
+            }
+        });
+    }
+}
+
+/// A Picture-in-Picture window's size for a `width`×`height` video: about
+/// a quarter of a 1080p screen's width, as in other browsers.
+fn pip_size(width: i32, height: i32) -> (i32, i32) {
+    let (width, height) = (width.max(1) as f64, height.max(1) as f64);
+    let w = 480.0_f64;
+    let h = (w * height / width).clamp(140.0, 640.0);
+    (w as i32, h as i32)
+}
