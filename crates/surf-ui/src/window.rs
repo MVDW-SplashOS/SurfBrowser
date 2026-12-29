@@ -2449,31 +2449,28 @@ impl Inner {
             }
             *p.borrow_mut() = page;
         });
-        let this = Rc::downgrade(self);
+        let (this, p) = (Rc::downgrade(self), pressed.clone());
         gesture.connect_drag_update(move |g, dx, dy| {
-            let Some(this) = this.upgrade() else { return };
-            let Some(page) = pressed.borrow().clone() else { return };
-            let Some((sx, sy)) = g.start_point() else { return };
-            let bar = &this.tab_bar;
-            let t = bar.settings().gtk_dnd_drag_threshold() as f64;
-            let (x, y) = (sx + dx, sy + dy);
-            let left = if this.tab_view.n_pages() > 1 {
-                // libadwaita's drag-out starts 4 thresholds out: before that
-                x < -t || y < -t || x > bar.width() as f64 + t || y > bar.height() as f64 + t
-            } else {
-                // the only tab: libadwaita does nothing with it
-                dx.abs() > t || dy.abs() > t
-            };
-            if !left || page.is_pinned() || !holds(&this.tab_view, &page) {
-                return;
-            }
-            pressed.replace(None);
-            g.set_state(gtk::EventSequenceState::Claimed);
-            let device = g.device();
-            if let Some(device) = device {
-                this.begin_tab_drag(&page, &device, sx, sy);
+            if let (Some(this), Some((sx, sy)), Some(device)) = (this.upgrade(), g.start_point(), g.device()) {
+                this.tab_pulled(g, &p, &device, (sx, sy), (dx, dy));
             }
         });
+        // GTK 4.22 and later ends our gesture when libadwaita's starts to
+        // reorder the tab, a few pixels on; the pointer's motion still comes
+        let motion = gtk::EventControllerMotion::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let (this, g, start) = (Rc::downgrade(self), gesture.downgrade(), Rc::new(Cell::new((0.0, 0.0))));
+        let s = start.clone();
+        gesture.connect_drag_begin(move |_, x, y| s.set((x, y)));
+        motion.connect_motion(move |m, x, y| {
+            if !m.current_event_state().contains(gtk::gdk::ModifierType::BUTTON1_MASK) {
+                return;
+            }
+            if let (Some(this), Some(g), Some(device)) = (this.upgrade(), g.upgrade(), m.current_event_device()) {
+                let (sx, sy) = start.get();
+                this.tab_pulled(&g, &pressed, &device, (sx, sy), (x - sx, y - sy));
+            }
+        });
+        self.tab_bar.add_controller(motion);
         self.tab_bar.add_controller(gesture);
 
         // a window's tab strip takes a tab, where it is let go
@@ -2510,6 +2507,58 @@ impl Inner {
         });
         if let Some(strip) = self.tab_bar.parent() {
             strip.add_controller(target);
+        }
+    }
+
+    /// The pointer moved by `dx`,`dy` with the tab `pressed` at `sx`,`sy`:
+    /// our own drag begins once it leaves the bar.
+    fn tab_pulled(
+        self: &Rc<Self>,
+        gesture: &gtk::GestureDrag,
+        pressed: &RefCell<Option<adw::TabPage>>,
+        device: &gtk::gdk::Device,
+        (sx, sy): (f64, f64),
+        (dx, dy): (f64, f64),
+    ) {
+        let Some(page) = pressed.borrow().clone() else { return };
+        let bar = &self.tab_bar;
+        let t = bar.settings().gtk_dnd_drag_threshold() as f64;
+        let (x, y) = (sx + dx, sy + dy);
+        let left = if self.tab_view.n_pages() > 1 {
+            // libadwaita's drag-out starts 4 thresholds out: before that
+            x < -t || y < -t || x > bar.width() as f64 + t || y > bar.height() as f64 + t
+        } else {
+            // the only tab: libadwaita does nothing with it
+            dx.abs() > t || dy.abs() > t
+        };
+        if !left || page.is_pinned() || !holds(&self.tab_view, &page) {
+            return;
+        }
+        pressed.replace(None);
+        if !gesture.set_state(gtk::EventSequenceState::Claimed) {
+            // (libadwaita has the press: it is to let go of it)
+            self.stop_reordering();
+        }
+        self.begin_tab_drag(&page, device, sx, sy);
+    }
+
+    /// Ends libadwaita's own drag of a tab along the bar.
+    fn stop_reordering(&self) {
+        let mut stack = vec![self.tab_bar.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = stack.pop() {
+            if w.type_().name() == "AdwTabBox" {
+                for c in w.observe_controllers().iter::<glib::Object>().flatten() {
+                    if let Ok(gesture) = c.downcast::<gtk::GestureDrag>() {
+                        gesture.reset();
+                    }
+                }
+                continue;
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
         }
     }
 
