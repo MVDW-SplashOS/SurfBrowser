@@ -198,7 +198,7 @@ const MOST: u64 = if cfg!(test) { 2 } else { 512 };
 pub fn unpack_zip(bytes: &[u8], dir: &Path) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("archive: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut total = 0u64;
+    let mut left = MOST << 20;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| format!("archive: {e}"))?;
         let Some(name) = entry.enclosed_name() else {
@@ -212,14 +212,12 @@ pub fn unpack_zip(bytes: &[u8], dir: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).map_err(|e| format!("archive: {e}"))?;
-        total += data.len() as u64;
-        // a zip bomb must not fill the disk
-        if total > MOST << 20 {
-            return Err(format!("the extension unpacks to more than {MOST} MB"));
-        }
-        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // a zip bomb must not fill the memory or the disk: no more is
+        // unpacked than one byte too many (the sizes it names can be lies)
+        let written = std::io::copy(&mut entry.by_ref().take(left + 1), &mut file)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        left = left.checked_sub(written).ok_or_else(|| format!("the extension unpacks to more than {MOST} MB"))?;
     }
     Ok(())
 }
@@ -456,6 +454,13 @@ pub(crate) mod tests {
         }
         w.finish().unwrap();
         assert!(unpack_zip(&out.into_inner(), &dir).unwrap_err().contains("2 MB"));
+        // one large file is not unpacked past the limit; up to it is fine
+        let one = |size: usize| zip_of(&[("one", &"0".repeat(size))]);
+        let unpacked = || std::fs::metadata(dir.join("one")).unwrap().len();
+        assert!(unpack_zip(&one(16 << 20), &dir).unwrap_err().contains("2 MB"));
+        assert_eq!(unpacked(), (2 << 20) + 1);
+        unpack_zip(&one(2 << 20), &dir).unwrap();
+        assert_eq!(unpacked(), 2 << 20);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

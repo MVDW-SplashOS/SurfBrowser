@@ -361,7 +361,11 @@ pub fn stage(root: &Path, id: &str, fetch: Fetch) -> Result<Staged, String> {
     let crx = crx::Crx::parse(bytes, Some(id))?;
     let dir = root.join(id).join("new");
     let _ = std::fs::remove_dir_all(&dir);
-    crx.unpack(&dir)?;
+    if let Err(e) = crx.unpack(&dir) {
+        // (what was unpacked so far)
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
     fix_manifest(&dir);
     let manifest = Manifest::read(&dir)?;
     Ok(Staged { id: id.to_string(), manifest, dir })
@@ -695,6 +699,10 @@ mod tests {
         let (good, id) = package("1.0");
         stage(&root, &id, &|_| Ok(good.clone())).unwrap().discard();
         assert!(!root.join(&id).exists());
+        // too large: nothing of it stays
+        let (large, id) = crx::tests::make_crx(&crx::tests::zip_of(&[("a", &"0".repeat(3 << 20))]), false);
+        assert!(stage(&root, &id, &|_| Ok(large.clone())).err().unwrap().contains("2 MB"));
+        assert!(!root.join(&id).join("new").exists());
         // no place for the list of extensions
         std::fs::write(root.join("file"), "").unwrap();
         assert!(Registry::open(&root.join("file")).set_enabled("x", true).is_err());
