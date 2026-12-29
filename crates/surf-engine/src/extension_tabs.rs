@@ -172,6 +172,23 @@ pub(crate) fn update_page_info(values: serde_json::Value, binaries: &[(&str, &[u
     }));
 }
 
+/// The host patterns extension `id` has now, with the ones the user gave it
+/// while it ran. From Chromium's preferences: it writes them some seconds
+/// after a change.
+pub fn granted_hosts(id: &str) -> Vec<String> {
+    let Some(shared) = crate::runtime::shared() else { return Vec::new() };
+    let read = std::fs::read(shared.cache_dir.join("Default/Preferences"));
+    let Some(prefs) = read.ok().and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok()) else {
+        return Vec::new();
+    };
+    let active = &prefs["extensions"]["settings"][id]["active_permissions"];
+    ["explicit_host", "scriptable_host"]
+        .iter()
+        .flat_map(|k| active[*k].as_array().into_iter().flatten())
+        .filter_map(|p| p.as_str().map(String::from))
+        .collect()
+}
+
 /// Whether extensions can be started and stopped while the browser runs
 /// ([`load_extension`], [`unload_extension`]). False with an older or stock
 /// CEF: changes then wait for a restart.

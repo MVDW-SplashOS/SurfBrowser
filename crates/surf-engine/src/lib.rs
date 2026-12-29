@@ -95,7 +95,8 @@ pub use egl::gtk_render_node;
 #[cfg(debug_assertions)]
 pub use extension_tabs::receive_host_message;
 pub use extension_tabs::{
-    can_load_extensions, load_extension, post_host_message, query_host, set_host_handler, unload_extension,
+    can_load_extensions, granted_hosts, load_extension, post_host_message, query_host, set_host_handler,
+    unload_extension,
 };
 pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use forms::{FormEvent, FormKind, set_form_handler};

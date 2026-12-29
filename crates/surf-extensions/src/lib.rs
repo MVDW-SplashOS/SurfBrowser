@@ -18,6 +18,7 @@
 //! Extensions loaded from a folder ("unpacked", for developers) stay where
 //! they are.
 
+pub mod access;
 pub mod crx;
 pub mod manifest;
 
@@ -26,6 +27,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
+pub use access::SiteAccess;
 pub use manifest::Manifest;
 
 /// The Chromium version Web Store requests claim (the engine's milestone).

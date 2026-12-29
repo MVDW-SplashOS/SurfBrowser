@@ -20,6 +20,8 @@ pub struct Manifest {
     pub options_page: Option<String>,
     /// API permissions and host patterns.
     pub permissions: Vec<String>,
+    /// Host patterns it may ask for while it runs.
+    pub optional_hosts: Vec<String>,
     /// The page it puts in place of the new tab page.
     pub new_tab: Option<String>,
     /// The word that hands the address bar to it.
@@ -172,12 +174,14 @@ impl Manifest {
             popup: a["default_popup"].as_str().filter(|p| !p.is_empty()).map(String::from),
             icon: best_icon(&a["default_icon"]),
         });
-        let mut permissions: Vec<String> = ["permissions", "host_permissions", "optional_host_permissions"]
-            .iter()
-            .take(2)
-            .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
-            .filter_map(|p| p.as_str().map(String::from))
-            .collect();
+        let list = |keys: [&str; 2]| -> Vec<String> {
+            let values = keys.iter().flat_map(|k| v[*k].as_array().into_iter().flatten());
+            values.filter_map(|p| p.as_str().map(String::from)).collect()
+        };
+        let mut permissions = list(["permissions", "host_permissions"]);
+        // (MV2 has them among the others)
+        let mut optional_hosts = list(["optional_permissions", "optional_host_permissions"]);
+        optional_hosts.retain(|p| p == "<all_urls>" || p.contains("://"));
         // content scripts read and change the pages they match
         for cs in v["content_scripts"].as_array().into_iter().flatten() {
             for m in cs["matches"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -195,6 +199,7 @@ impl Manifest {
             options_page: v["options_ui"]["page"].as_str().or_else(|| v["options_page"].as_str()).map(String::from),
             action,
             permissions,
+            optional_hosts,
             new_tab: v["chrome_url_overrides"]["newtab"].as_str().filter(|p| !p.is_empty()).map(String::from),
             keyword: Some(text(&v["omnibox"]["keyword"]).trim().to_lowercase()).filter(|k| !k.is_empty()),
             devtools: v["devtools_page"].is_string(),
