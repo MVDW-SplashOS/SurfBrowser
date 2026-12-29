@@ -27,7 +27,8 @@
 #
 # Bundled: the libraries the browser and CEF need, except the ones every
 # system has (excludelist, plus gdk-pixbuf, whose loaders are the system's,
-# and systemd's); GTK's settings schemas; the Adwaita icons. The binary's
+# and systemd's); GTK's settings schemas; the Adwaita icons; GLib's
+# gio-launch-desktop. The binary's
 # RPATH ($ORIGIN) finds them, so nothing leaks into the programs Surf opens
 # (no LD_LIBRARY_PATH). glibc is the system's: the AppImage runs where glibc
 # is at least as new as the build machine's.
@@ -138,6 +139,8 @@ done
 # GTK) are built against. The AppImage needs a glibc at least as new as the
 # build machine's, so the system's copies are at least as new as ours; ours
 # would stop a newer driver from loading (no GPU buffers, black pages).
+# And p11-kit: the system's certificate store (NSS loads it as a module) is
+# the same library, and with ours beside it Surf crashed when it ended.
 skip=$work/skip
 grep -v '^#' "$here/excludelist" | sed 's/[[:space:]]*#.*//; /^$/d' > "$skip"
 cat >> "$skip" << 'EOF2'
@@ -156,6 +159,7 @@ libz.so.1
 libzstd.so.1
 libdbus-1.so.3
 libxkbcommon.so.0
+libp11-kit.so.0
 EOF2
 for f in "$lib/surf-browser" "$lib/libcef.so"; do
     ldd "$f" | awk '/=> \// {print $1, $3}'
@@ -165,6 +169,19 @@ done | sort -u | while read -r name path; do
     cp -L "$path" "$lib/$name"
 done
 echo "bundled $(ls "$lib" | grep -c '\.so') libraries"
+
+# GLib starts every app (of a link, a download) through this program, which it
+# looks for where the build machine has it, then on PATH (see AppRun)
+mkdir -p "$app/usr/bin"
+for f in /usr/lib/*-linux-gnu/glib-2.0/gio-launch-desktop /usr/libexec/gio-launch-desktop \
+    /usr/lib/gio-launch-desktop; do
+    if [ -x "$f" ]; then
+        install -m755 "$f" "$app/usr/bin/"
+        break
+    fi
+done
+"$app/usr/bin/gio-launch-desktop" true \
+    || { echo "$0: no working gio-launch-desktop: Surf could not open links in other apps" >&2; exit 1; }
 
 # GTK's settings (the file chooser keeps its own)
 for s in /usr/share/glib-2.0/schemas/org.gtk.gtk4.*.gschema.xml; do

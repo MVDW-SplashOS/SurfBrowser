@@ -3,6 +3,8 @@
 APPDIR=${APPDIR:-$(dirname "$(readlink -f "$0")")}
 # its icons, GTK's schemas and the content blocking data, before the system's
 export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# GLib's helper that starts other apps; last, so it hides none of the system's
+export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}:$APPDIR/usr/bin"
 # Chromium's sandbox: without its setuid helper it needs user namespaces
 if [ -z "${SURF_NO_SANDBOX:-}" ] && ! unshare -Ur true 2>/dev/null; then
     echo "Surf: this system allows no user namespaces, so pages run without Chromium's sandbox" >&2
