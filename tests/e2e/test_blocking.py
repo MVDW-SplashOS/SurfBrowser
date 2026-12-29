@@ -205,6 +205,18 @@ def banner(html, title="Shop"):
     )
 
 
+# a frame with a banner, that tells its page how often one is looked for, whether
+# its button was clicked and whether it got a stylesheet
+WATCHED_FRAME = """<div id=onetrust-consent-sdk><div id=onetrust-banner-sdk>
+<button id=onetrust-reject-all-handler onclick="clicked = true">No</button></div></div><script>
+let searched = 0, clicked = false;
+const all = document.querySelectorAll;
+document.querySelectorAll = function (s) { if (s.includes('onetrust')) searched++; return all.call(this, s); };
+setInterval(() => parent.postMessage({ from: location.host, searched, clicked,
+  styled: !!document.getElementById('surf-cookie-banners') }, '*'), 100);
+</script>"""
+
+
 class CookieBannersTest(SurfTest):
     """Real sites' rules, on stand-ins for the sites."""
 
@@ -244,6 +256,12 @@ class CookieBannersTest(SurfTest):
         + "<script>addEventListener('message', e => clicks.push(e.data))</script>",
         "https://www.dailymotion.com/embed/1": "<button class=np_DialogConsent-accept "
         "onclick=\"parent.postMessage('player', '*')\">OK</button>",
+        # Cloudflare's captcha, beside a frame of any other site
+        "https://captcha.example/": "<title>Captcha</title><script>window.told = {};"
+        "addEventListener('message', e => told[e.data.from] = e.data)</script>"
+        "<iframe src=https://challenges.cloudflare.com/turnstile></iframe><iframe src=https://other.example/></iframe>",
+        "https://challenges.cloudflare.com/turnstile": WATCHED_FRAME,
+        "https://other.example/": WATCHED_FRAME,
         # left before its banner is there
         "https://www.bol.example/": "<title>Next</title>",
         # changed objects of the page do no harm
@@ -298,6 +316,18 @@ class CookieBannersTest(SurfTest):
 
     def test_a_player_in_a_frame(self):
         self.clicks("https://news.example/", "player")
+
+    def test_a_captcha_is_left_alone(self):
+        """Cloudflare takes a search of its frame for a robot's."""
+        page = self.surf.go("https://captcha.example/")
+        told = lambda host: page.js(f"told['{host}']")  # noqa: E731
+        until("the captcha", lambda: told("challenges.cloudflare.com"))
+        # (the other frame says when it would have happened)
+        until("the other frame's banner clicked", lambda: told("other.example")["clicked"], 12)
+        time.sleep(1)
+        other, captcha = told("other.example"), told("challenges.cloudflare.com")
+        self.assertTrue(other["styled"] and other["searched"], other)
+        self.assertEqual((captcha["searched"], captcha["clicked"], captcha["styled"]), (0, False, False))
 
     def test_a_page_with_changed_objects(self):
         page = self.surf.go("https://broken.example/")
