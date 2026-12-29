@@ -987,7 +987,7 @@ pub fn style_private_windows() {
          popover.tab-hover-card > contents { padding: 0; }
          .tab-hover-picture { border-top: 1px solid alpha(currentColor, 0.1); }
          .find-bar { margin: 6px 14px; padding: 4px; border-radius: 10px; background: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 5px alpha(black, 0.3); }
-         .bookmarks-bar button, button.bookmark { font-weight: normal; }",
+         .bookmarks-bar button, button.bookmark, popover.pages button { font-weight: normal; }",
     );
     tab_groups::style();
 }
@@ -1720,6 +1720,8 @@ impl Inner {
 
         self.back.set_action_name(Some("win.back"));
         self.forward.set_action_name(Some("win.forward"));
+        self.back_menu(&self.back, true);
+        self.back_menu(&self.forward, false);
         let this = Rc::downgrade(self);
         // right click: the ways to reload, as Chrome has them
         let click = gtk::GestureClick::builder().button(3).build();
@@ -2916,6 +2918,19 @@ impl Inner {
         let marked = self.current().is_some_and(|v| bookmarks::store().contains(&v.uri()));
         self.entry.set_secondary_icon_name(Some(if marked { "starred-symbolic" } else { "non-starred-symbolic" }));
         self.entry.set_secondary_icon_tooltip_text(Some(if marked { "Edit Bookmark" } else { "Bookmark This Page" }));
+    }
+
+    /// Right click on Back or Forward: the pages it goes to.
+    fn back_menu(self: &Rc<Self>, button: &gtk::Button, back: bool) {
+        let (this, that) = (Rc::downgrade(self), Rc::downgrade(self));
+        let view = move || this.upgrade()?.current();
+        let open = move |url: &str, target| {
+            if let Some(this) = that.upgrade() {
+                this.open_target(url, target);
+            }
+        };
+        let full = self.web_app.borrow().is_none();
+        crate::back_menu::attach(button, back, full, Rc::new(view), Rc::new(open));
     }
 
     fn open_target(self: &Rc<Self>, url: &str, target: Target) {
@@ -4380,6 +4395,7 @@ impl Inner {
         if let Some((handle, strip)) = handle.and_then(|h| Some((h.clone(), h.parent().and_downcast::<gtk::Box>()?))) {
             let back = ui::icon_button("go-previous-symbolic", "Back");
             back.set_action_name(Some("win.back"));
+            self.back_menu(&back, true);
             let reload = ui::icon_button("view-refresh-symbolic", "Reload");
             reload.set_action_name(Some("win.reload"));
             let menu = gtk::MenuButton::builder()

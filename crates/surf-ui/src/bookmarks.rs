@@ -653,7 +653,7 @@ fn refresh_icons(widget: &gtk::Widget) {
     }
 }
 
-fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
+pub(crate) fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
     let label = gtk::Label::builder().label(text).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build();
     let content = gtk::Box::builder().spacing(6).build();
     content.append(icon);
