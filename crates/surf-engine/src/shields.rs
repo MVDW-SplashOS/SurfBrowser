@@ -214,10 +214,17 @@ pub(crate) fn renderer_top_url(browser: Option<&Browser>, frame: &Frame) -> Stri
         .unwrap_or(own)
 }
 
+/// Cloudflare's captcha (Turnstile, and its "Just a moment..." pages) runs in
+/// a frame of this site, and takes what looks at its document for a robot:
+/// the search for banners made it ask for a click, or not let the user in.
+fn is_captcha(url: &str) -> bool {
+    surf_paywall::host(url).is_some_and(|h| h == "challenges.cloudflare.com")
+}
+
 /// Renderer: a frame's script context: the cookie banner CSS and scripts.
 pub(crate) fn on_context_created(browser: Option<&Browser>, frame: &Frame, context: &mut V8Context) {
     let url = CefString::from(&frame.url()).to_string();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) || is_captcha(&url) {
         return;
     }
     let top = renderer_top_url(browser, frame);
@@ -241,5 +248,13 @@ mod tests {
         assert!(!lookup(&m, "https://news.example.com/").ads);
         assert!(lookup(&m, "https://example.org/").ads);
         assert_eq!(site_of("https://www.Example.com/x").as_deref(), Some("example.com"));
+    }
+
+    #[test]
+    fn captchas() {
+        assert!(is_captcha("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile"));
+        assert!(!is_captcha("https://www.cloudflare.com/"));
+        assert!(!is_captcha("https://challenges.cloudflare.com.example/"));
+        assert!(!is_captcha("https://example.com/?u=https://challenges.cloudflare.com/"));
     }
 }
