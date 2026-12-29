@@ -38,6 +38,10 @@ pub(crate) struct Console {
     rows: Cell<usize>,
     /// Messages since the panel was last looked at (for its badge).
     pub unseen_errors: Cell<u32>,
+    /// Shows a line (from 0) of a script in Sources.
+    pub open_source: RefCell<Option<super::OpenSource>>,
+    /// The call the page is paused in: what is typed runs there.
+    pub frame: RefCell<Option<String>>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -94,6 +98,8 @@ impl Console {
             history_at: Cell::new(0),
             rows: Cell::new(0),
             unseen_errors: Cell::new(0),
+            open_source: RefCell::default(),
+            frame: RefCell::default(),
         });
         let weak = Rc::downgrade(&console);
         clear.connect_clicked(move |_| {
@@ -157,9 +163,9 @@ impl Console {
         self.unseen_errors.set(0);
     }
 
-    /// Adds a row: an icon for its level, the text, its source, and the
-    /// objects to open.
-    fn add(&self, level: Level, text: &str, source: &str, objects: Vec<gtk::Widget>) {
+    /// Adds a row: an icon for its level, the text, its source (a URL and a
+    /// line, from 0), and the objects to open.
+    fn add(&self, level: Level, text: &str, from: (&str, Option<i64>), objects: Vec<gtk::Widget>) {
         let at_end = {
             let adj = self.scroller.vadjustment();
             adj.value() + adj.page_size() >= adj.upper() - 8.0
@@ -193,16 +199,29 @@ impl Console {
             body.append(&o);
         }
         row.append(&body);
+        let source = source(from.0, from.1);
         if !source.is_empty() {
-            row.append(
-                &gtk::Label::builder()
-                    .label(source)
-                    .valign(gtk::Align::Start)
-                    .ellipsize(gtk::pango::EllipsizeMode::Start)
-                    .max_width_chars(24)
-                    .css_classes(["dim-label", "caption"])
-                    .build(),
-            );
+            let label = gtk::Label::builder()
+                .label(source)
+                .valign(gtk::Align::Start)
+                .ellipsize(gtk::pango::EllipsizeMode::Start)
+                .max_width_chars(24)
+                .css_classes(["dim-label", "caption"])
+                .build();
+            match (from.1, &*self.open_source.borrow()) {
+                (Some(line), Some(open)) => {
+                    let button = gtk::Button::builder()
+                        .child(&label)
+                        .tooltip_text("Show in Sources")
+                        .valign(gtk::Align::Start)
+                        .css_classes(["flat", "devtools-declaration"])
+                        .build();
+                    let (open, url) = (open.clone(), from.0.to_string());
+                    button.connect_clicked(move |_| open(&url, line.max(0) as u32));
+                    row.append(&button);
+                }
+                _ => row.append(&label),
+            }
         }
         let list_row = gtk::ListBoxRow::builder().child(&row).activatable(false).build();
         list_row.set_widget_name(text);
@@ -237,43 +256,49 @@ impl Console {
             }
             self.history_at.set(history.len());
         }
-        self.add(Level::Input, expression, "", Vec::new());
+        self.add(Level::Input, expression, ("", None), Vec::new());
         let session = self.session.clone();
         let this = Rc::downgrade(self);
-        self.session.call(
-            "Runtime.evaluate",
-            json!({
-                "expression": expression,
-                "objectGroup": "console",
-                "includeCommandLineAPI": true,
-                "generatePreview": true,
-                "userGesture": true,
-                "replMode": true,
-            }),
-            move |r| {
-                let Some(console) = this.upgrade() else { return };
-                match r {
-                    Err(e) => console.add(Level::Error, &e, "", Vec::new()),
-                    Ok(r) => {
-                        if let Some(details) = r.get("exceptionDetails") {
-                            let text = details
-                                .get("exception")
-                                .map(|e| str_of(e, "description").to_string())
-                                .filter(|d| !d.is_empty())
-                                .unwrap_or_else(|| str_of(details, "text").to_string());
-                            console.add(Level::Error, &format!("Uncaught {text}"), "", Vec::new());
-                        } else if let Some(result) = r.get("result") {
-                            if remote::expandable(result) {
-                                let w = remote::widget(&session, None, result, true);
-                                console.add(Level::Result, "", "", vec![w]);
-                            } else {
-                                console.add(Level::Result, &remote::short(result, true), "", Vec::new());
-                            }
+        let mut params = json!({
+            "expression": expression,
+            "objectGroup": "console",
+            "includeCommandLineAPI": true,
+            "generatePreview": true,
+        });
+        let method = match &*self.frame.borrow() {
+            Some(frame) => {
+                params["callFrameId"] = frame.as_str().into();
+                "Debugger.evaluateOnCallFrame"
+            }
+            None => {
+                params["userGesture"] = true.into();
+                params["replMode"] = true.into();
+                "Runtime.evaluate"
+            }
+        };
+        self.session.call(method, params, move |r| {
+            let Some(console) = this.upgrade() else { return };
+            match r {
+                Err(e) => console.add(Level::Error, &e, ("", None), Vec::new()),
+                Ok(r) => {
+                    if let Some(details) = r.get("exceptionDetails") {
+                        let text = details
+                            .get("exception")
+                            .map(|e| str_of(e, "description").to_string())
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or_else(|| str_of(details, "text").to_string());
+                        console.add(Level::Error, &format!("Uncaught {text}"), ("", None), Vec::new());
+                    } else if let Some(result) = r.get("result") {
+                        if remote::expandable(result) {
+                            let w = remote::widget(&session, None, result, true);
+                            console.add(Level::Result, "", ("", None), vec![w]);
+                        } else {
+                            console.add(Level::Result, &remote::short(result, true), ("", None), Vec::new());
                         }
                     }
                 }
-            },
-        );
+            }
+        });
     }
 
     /// The protocol's Runtime and Log events.
@@ -284,7 +309,7 @@ impl Console {
                 let kind = str_of(params, "type");
                 if kind == "clear" {
                     self.clear();
-                    self.add(Level::Verbose, "Console was cleared", "", Vec::new());
+                    self.add(Level::Verbose, "Console was cleared", ("", None), Vec::new());
                     return;
                 }
                 // (console.groupEnd(): nothing to say)
@@ -298,9 +323,7 @@ impl Console {
                     _ => Level::Info,
                 };
                 let frame = params.pointer("/stackTrace/callFrames/0");
-                let src = frame
-                    .map(|f| source(str_of(f, "url"), f.get("lineNumber").and_then(Value::as_i64)))
-                    .unwrap_or_default();
+                let src = frame.map_or(("", None), |f| (str_of(f, "url"), f.get("lineNumber").and_then(Value::as_i64)));
                 let objects = remote::widgets(&self.session, &args);
                 // a format string takes the objects into the text; otherwise
                 // objects are shown by their widgets, the rest as text
@@ -315,7 +338,7 @@ impl Console {
                 if kind == "assert" {
                     text = format!("Assertion failed: {text}");
                 }
-                self.add(level, &text, &src, objects);
+                self.add(level, &text, src, objects);
             }
             "Runtime.exceptionThrown" => {
                 let Some(details) = params.get("exceptionDetails") else { return };
@@ -325,8 +348,8 @@ impl Console {
                     .filter(|d| !d.is_empty())
                     .map(|d| format!("Uncaught {d}"))
                     .unwrap_or_else(|| str_of(details, "text").to_string());
-                let src = source(str_of(details, "url"), details.get("lineNumber").and_then(Value::as_i64));
-                self.add(Level::Error, &text, &src, Vec::new());
+                let src = (str_of(details, "url"), details.get("lineNumber").and_then(Value::as_i64));
+                self.add(Level::Error, &text, src, Vec::new());
             }
             "Log.entryAdded" => {
                 let Some(entry) = params.get("entry") else { return };
@@ -336,8 +359,8 @@ impl Console {
                     "verbose" => Level::Verbose,
                     _ => Level::Info,
                 };
-                let src = source(str_of(entry, "url"), entry.get("lineNumber").and_then(Value::as_i64));
-                self.add(level, str_of(entry, "text"), &src, Vec::new());
+                let src = (str_of(entry, "url"), entry.get("lineNumber").and_then(Value::as_i64));
+                self.add(level, str_of(entry, "text"), src, Vec::new());
             }
             _ => {}
         }
@@ -379,7 +402,7 @@ mod tests {
         assert_eq!(console.entry.text(), "1 + 1");
         // the oldest go
         for n in 0..MAX_ROWS {
-            console.add(Level::Info, &format!("row {n}"), "", Vec::new());
+            console.add(Level::Info, &format!("row {n}"), ("", None), Vec::new());
         }
         assert_eq!(console.rows.get(), MAX_ROWS);
         assert!(!has("log error"));
