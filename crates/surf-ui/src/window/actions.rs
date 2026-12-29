@@ -10,18 +10,20 @@ use crate::bookmarks::Target;
 use crate::{bookmarks, devtools, downloads, extensions, history, prefs, ui, web_apps};
 
 impl Inner {
+    /// What an action does: `f`, while there is the window.
+    fn doing(self: &Rc<Self>, f: fn(&Rc<Inner>)) -> impl Fn() + use<> {
+        let this = Rc::downgrade(self);
+        move || {
+            if let Some(this) = this.upgrade() {
+                f(&this)
+            }
+        }
+    }
+
     /// Tabs, and finding in the page.
     pub(super) fn connect_tab_actions(self: &Rc<Self>, app: &adw::Application) {
         let w = &self.window;
-        let this = Rc::downgrade(self);
-        let with = move |f: fn(&Rc<Inner>)| {
-            let this = this.clone();
-            move || {
-                if let Some(this) = this.upgrade() {
-                    f(&this)
-                }
-            }
-        };
+        let with = |f| self.doing(f);
         ui::action(
             app,
             w,
@@ -79,15 +81,7 @@ impl Inner {
     /// The page, downloads and history.
     pub(super) fn connect_page_actions(self: &Rc<Self>, app: &adw::Application) {
         let w = &self.window;
-        let this = Rc::downgrade(self);
-        let with = move |f: fn(&Rc<Inner>)| {
-            let this = this.clone();
-            move || {
-                if let Some(this) = this.upgrade() {
-                    f(&this)
-                }
-            }
-        };
+        let with = |f| self.doing(f);
         ui::action(
             app,
             w,
@@ -175,15 +169,7 @@ impl Inner {
     /// New circuits, in Tor windows.
     pub(super) fn connect_tor_actions(self: &Rc<Self>, app: &adw::Application) {
         let w = &self.window;
-        let this = Rc::downgrade(self);
-        let with = move |f: fn(&Rc<Inner>)| {
-            let this = this.clone();
-            move || {
-                if let Some(this) = this.upgrade() {
-                    f(&this)
-                }
-            }
-        };
+        let with = |f| self.doing(f);
         // Tor windows: new circuits, then the page again over them
         if self.session == Session::Tor {
             ui::action(app, w, "win", "new-site-circuit", &["<Control><Shift>l"], with(|s| s.new_site_circuit()));
@@ -223,15 +209,7 @@ impl Inner {
     /// Settings, moving through the tab's pages, developer tools.
     pub(super) fn connect_browser_actions(self: &Rc<Self>, app: &adw::Application) {
         let w = &self.window;
-        let this = Rc::downgrade(self);
-        let with = move |f: fn(&Rc<Inner>)| {
-            let this = this.clone();
-            move || {
-                if let Some(this) = this.upgrade() {
-                    f(&this)
-                }
-            }
-        };
+        let with = |f| self.doing(f);
         // the browser's settings are a page of SplashOS Settings; elsewhere
         // a dialog of its own
         ui::action(
@@ -382,15 +360,7 @@ impl Inner {
     /// The extensions' buttons, and what is not in private windows.
     pub(super) fn connect_extensions(self: &Rc<Self>, app: &adw::Application) {
         let w = &self.window;
-        let this = Rc::downgrade(self);
-        let with = move |f: fn(&Rc<Inner>)| {
-            let this = this.clone();
-            move || {
-                if let Some(this) = this.upgrade() {
-                    f(&this)
-                }
-            }
-        };
+        let with = |f| self.doing(f);
         // extensions: toolbar buttons (in private windows of those allowed
         // there), the Extensions dialog, and the restart banner
         let this = Rc::downgrade(self);

@@ -687,6 +687,32 @@ impl Inner {
             });
         });
     }
+
+    /// Dragging tabs between windows. libadwaita reorders tabs within the
+    /// bar, but its drag out of the bar misbehaves on KWin: the press it
+    /// gives up moves the window (AdwToolbarView makes the bar a window
+    /// handle), the data it offers (application/x-rootwindow-drop) is taken
+    /// by file managers as a file to save, and a window's only tab can't
+    /// leave. So once a tab leaves the bar, we take the press (which stops
+    /// libadwaita and the window handle) and run our own drag, offering
+    /// only a type of our own: our windows take it, other apps see nothing.
+    /// An address dropped on the tab strip (a bookmark from the bar) opens
+    /// in a new tab.
+    pub(super) fn connect_address_drop(self: &Rc<Self>) {
+        let Some(strip) = self.tab_bar.parent() else { return };
+        let target = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::COPY);
+        let this = Rc::downgrade(self);
+        target.connect_drop(move |_, value, _, _| {
+            let (Some(this), Ok(url)) = (this.upgrade(), value.get::<String>()) else { return false };
+            let url = url.trim();
+            if !(url.contains("://") || url.starts_with("about:")) {
+                return false;
+            }
+            this.add_tab(url, true);
+            true
+        });
+        strip.add_controller(target);
+    }
 }
 
 #[cfg(test)]

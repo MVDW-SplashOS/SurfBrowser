@@ -265,7 +265,7 @@ pub(crate) fn ask_uninstall(window: &adw::ApplicationWindow, app: &WebApp) {
     dialog.present(Some(window));
 }
 
-/// The menu of an app's window (its own actions are in window.rs).
+/// The menu of an app's window (its own actions are in window/actions.rs).
 pub(crate) fn menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let page = gio::Menu::new();
