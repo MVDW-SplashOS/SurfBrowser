@@ -8,7 +8,21 @@
  #include "content/browser/renderer_host/dip_util.h"
  #include "content/browser/renderer_host/input/motion_event_web.h"
  #include "content/browser/renderer_host/input/synthetic_gesture_target_base.h"
-@@ -1091,6 +1092,11 @@
+@@ -255,6 +256,13 @@
+       context_factory->AllocateFrameSinkId(), context_factory,
+       base::SingleThreadTaskRunner::GetCurrentDefault(),
+       false /* enable_pixel_canvas */, use_external_begin_frame);
++  // SplashOS: a frame is done when this page's display is, as in a window. By
++  // default (made for headless screenshots) it also waits for every process
++  // with a frame in the page: one that was stuck held back all frames to
++  // come, so the whole page stood still. Only in that mode can the GPU
++  // process end at CHECK(!pending_ack_), when a display finishes a frame twice
++  // meanwhile (external_begin_frame_source_mojo.cc).
++  compositor_->set_wait_for_all_frame_sinks(false);
+   compositor_->SetAcceleratedWidget(gfx::kNullAcceleratedWidget);
+ 
+   compositor_->SetDelegate(this);
+@@ -1091,6 +1099,11 @@
    }
  }
  
@@ -20,7 +34,7 @@
  void CefRenderWidgetHostViewOSR::OnRenderFrameMetadataChangedAfterActivation(
      base::TimeTicks activation_time) {
    auto metadata =
-@@ -1265,10 +1271,16 @@
+@@ -1265,10 +1278,16 @@
    }
  
    if (compositor_) {

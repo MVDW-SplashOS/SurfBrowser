@@ -27,7 +27,7 @@ version=$(sed -n '/^\[cef\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$here/versions.to
 commit=${CEF_COMMIT:-8900448}
 
 [ -f tools/automate-git.py ] ||
-    curl -sfL "https://raw.githubusercontent.com/chromiumembedded/cef/$branch/tools/automate-git.py" \
+    curl -sfL "https://raw.githubusercontent.com/chromiumembedded/cef/$branch/tools/automate/automate-git.py" \
         -o tools/automate-git.py
 
 export PATH="$work/src/depot_tools:$PATH"
@@ -46,27 +46,37 @@ automate() {
         --minimal-distrib-only --no-distrib-docs --no-distrib-symbols "$@"
 }
 
-# 1. sources, CEF's patches, hooks (sysroot, clang, LASTCHANGE)
-automate --no-build
-[ -f src/depot_tools/python3_bin_reldir.txt ] || src/depot_tools/ensure_bootstrap || true
+# 1. sources, hooks (sysroot, clang, LASTCHANGE)
+automate --no-build --no-distrib
+# (by its full path: with a relative one it cannot find its own files)
+[ -f src/depot_tools/python3_bin_reldir.txt ] || "$work/src/depot_tools/ensure_bootstrap"
 (cd src/chromium && gclient runhooks)
 
-# 2. Splash patches (skipped when already in): Chromium files, and CEF's own
-# in both copies (automate-git copies src/cef into the Chromium tree)
-apply() { # <dir> <patch>
-    if (cd "$1" && patch -p1 -R --dry-run -s -f < "$2" >/dev/null 2>&1); then
-        echo "already applied: $(basename "$2") in $1"
-    else
-        (cd "$1" && patch -p1 -N < "$2")
-    fi
-}
-for p in "$here"/patches/splash/*-chromium.patch; do apply src/chromium/src "$p"; done
-for p in "$here"/patches/splash/*-cef.patch; do
-    apply src/cef "$p"
-    apply src/chromium/src/cef "$p"
-done
+# 2. CEF's own Chromium patches and the ninja files (gclient_hook.py), then the
+# Splash patches on top: Chromium files, and CEF's own in both copies
+# (automate-git copies src/cef into the Chromium tree). Once per work dir:
+# CEF's patcher on a tree with ours puts back what they take out (push).
+patches=$(cat "$here"/patches/splash/*.patch | sha256sum)
+if [ ! -f splash-patches ]; then
+    (cd src/chromium/src/cef && python3 tools/gclient_hook.py)
+    echo started > splash-patches
+    for p in "$here"/patches/splash/*-chromium.patch; do
+        (cd src/chromium/src && patch -p1 -N < "$p")
+    done
+    for p in "$here"/patches/splash/*-cef.patch; do
+        (cd src/cef && patch -p1 -N < "$p")
+        (cd src/chromium/src/cef && patch -p1 -N < "$p")
+    done
+    echo "$patches" > splash-patches
+elif [ "$(cat splash-patches)" != "$patches" ]; then
+    echo "$work has other Splash patches in it, or only some of them: put its sources back (git) and delete $work/splash-patches" >&2
+    exit 1
+fi
 
-# 3. build and package
-automate --no-update --force-build
+# 3. build and package, without automate-git: it runs CEF's patcher again
+(cd src/chromium/src && autoninja -C out/Release_GN_x64 cefsimple chrome_sandbox)
+mkdir -p src/chromium/src/cef/binary_distrib
+(cd src/chromium/src/cef/tools && python3 make_distrib.py --output-dir=../binary_distrib \
+    --allow-partial --ninja-build --x64-build --minimal --no-docs)
 
 ls -l src/chromium/src/cef/binary_distrib/*"$version"*minimal.tar.bz2

@@ -36,7 +36,7 @@ permissions:
 
 env:
   UBLOCK_VERSION: "1.77.4"
-  CEF_RELEASE: "158.0.7.22"
+  CEF_RELEASE: "158.0.7.23"
 
 jobs:
   package:

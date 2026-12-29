@@ -1,5 +1,6 @@
 """The GPU process ends while pages are open: they are drawn again."""
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -13,9 +14,8 @@ let n = 0;
 </script>"""
 
 
-def gpu_process(surf):
-    """Its process: the one child of the zygote without a sandbox (Chromium's
-    GPU process is made from that and keeps its command line)."""
+def children(surf):
+    """Its processes and theirs: (pid, command line)."""
     rows = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], capture_output=True, text=True, check=True).stdout
     table = {int(p): (int(parent), args) for p, parent, args in (r.split(None, 2) for r in rows.splitlines() if len(r.split(None, 2)) == 3)}
 
@@ -24,10 +24,20 @@ def gpu_process(surf):
             pid = table[pid][0]
         return pid == surf.process.pid
 
-    for pid, (parent, args) in table.items():
-        zygote = "--no-zygote-sandbox" in args and "--no-zygote-sandbox" in table.get(parent, (0, ""))[1]
-        if (zygote or "--type=gpu-process" in args) and ours(pid):
-            return pid
+    return [(pid, args) for pid, (_, args) in table.items() if pid != surf.process.pid and ours(pid)]
+
+
+def gpu_process(surf):
+    """Its process: the one child of the zygote without a sandbox (Chromium's
+    GPU process is made from that and keeps its command line)."""
+    ours = dict(children(surf))
+    for pid, args in ours.items():
+        with contextlib.suppress(OSError):
+            with open(f"/proc/{pid}/stat") as f:
+                parent = int(f.read().rsplit(")", 1)[1].split()[1])
+            zygote = "--no-zygote-sandbox" in args and "--no-zygote-sandbox" in ours.get(parent, "")
+            if zygote or "--type=gpu-process" in args:
+                return pid
     return None
 
 
