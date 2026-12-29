@@ -316,7 +316,7 @@ impl Bookmarks {
 
     fn changed(&self) {
         if let Err(e) = self.save() {
-            log::warn!("cannot save the bookmarks: {e}");
+            log::warn!("cannot save bookmarks: {e}");
         }
         let listeners: Vec<_> = self.0.listeners.borrow().clone();
         for f in listeners {
