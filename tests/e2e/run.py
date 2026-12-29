@@ -117,6 +117,20 @@ def with_cef(binary, cef, into):
     return shutil.copy2(binary, os.path.join(into, "surf-browser"))
 
 
+def remove(runtime):
+    """Deletes an XDG_RUNTIME_DIR, but nothing that is mounted in it: services
+    of the bus may show the user's own files there (the document portal in
+    doc/, network shares in gvfs/), and deleting those deletes the originals."""
+    with open("/proc/self/mounts") as f:
+        there = [line.split()[1] for line in f]
+    for folder in sorted((m for m in there if m.startswith(runtime + "/")), reverse=True):
+        for unmount in ("fusermount3", "fusermount"):
+            if shutil.which(unmount) and subprocess.run([unmount, "-uz", folder], stderr=subprocess.DEVNULL).returncode == 0:
+                break
+    # (what is still mounted, or was only just, is another file system)
+    subprocess.run(["rm", "-rf", "--one-file-system", "--", runtime], stderr=subprocess.DEVNULL)
+
+
 def run_class(name):
     runtime = tempfile.mkdtemp(prefix="surf-run-")
     env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_CURRENT_DESKTOP="headless-test", GDK_DEBUG="no-portals")
@@ -137,7 +151,7 @@ def run_class(name):
             code = "timeout"
         out.seek(0)
         text = out.read()
-    shutil.rmtree(runtime, ignore_errors=True)
+    remove(runtime)
     return name, code, time.time() - start, text
 
 
