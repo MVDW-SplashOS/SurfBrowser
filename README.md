@@ -366,8 +366,12 @@ Menu → Extensions turns them on and off, removes them, adds
 one from the store, or loads an unpacked folder. Store extensions are
 checked for updates once a day; an update is used from the next start
 (`SURF_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the
-running extensions; pin one to give it a button of its own on the toolbar
-(new ones start unpinned, as in Chrome). In private windows
+running extensions by what they may do with the page in front, as Chrome does:
+Has Access (their host patterns take in the site), Access Requested (they ask
+for a page when you use them, `activeTab`) and No Access (`access.rs` in
+`surf-extensions`). Sites given to one later (`permissions.request`) count some
+seconds after, when Chromium has written them down. Pin one to give it a button
+of its own on the toolbar (new ones start unpinned, as in Chrome). In private windows
 only those you allow there run; in Tor windows none do.
 
 With SplashOS's CEF build (`engine/patches/splash`) extensions work as in

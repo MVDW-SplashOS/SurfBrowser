@@ -15,7 +15,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::json;
 use surf_engine::{StoreReply, StoreRequest, WebView};
-use surf_extensions::{Extension, Registry, Source};
+use surf_extensions::{Extension, Registry, SiteAccess, Source};
 
 /// Google's Picture-in-Picture extension: its button runs the browser's own
 /// Picture-in-Picture.
@@ -984,13 +984,12 @@ pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>, private: bool) 
             }
             let loaded: Vec<Extension> =
                 loaded().into_iter().filter(|e| !private || options(&e.id).private == Some(true)).collect();
-            let running: Vec<Extension> = loaded.iter().filter(|e| e.manifest.action.is_some()).cloned().collect();
             let registry = registry();
-            for e in running.iter().filter(|e| registry.is_pinned(&e.id)) {
+            for e in loaded.iter().filter(|e| e.manifest.action.is_some() && registry.is_pinned(&e.id)) {
                 row.append(&pinned_button(e, open_tab.clone(), manage.clone()));
             }
             if !loaded.is_empty() {
-                row.append(&extensions_menu(&running, open_tab.clone(), manage.clone()));
+                row.append(&extensions_menu(loaded, open_tab.clone(), manage.clone()));
             }
         })
     };
@@ -1048,116 +1047,106 @@ fn pinned_button(e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>
     button
 }
 
-/// The puzzle piece: every running extension, click to use it, pin to keep
-/// it on the toolbar.
-fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::MenuButton {
-    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(280).build();
+/// The puzzle piece: every running extension, by what it may do with the page
+/// in front (as Chrome's menu); click to use it, pin to keep it on the
+/// toolbar.
+fn extensions_menu(running: Vec<Extension>, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::MenuButton {
     let button = gtk::MenuButton::builder()
         .icon_name("application-x-addon-symbolic")
         .tooltip_text("Extensions")
         .css_classes(["flat"])
         .build();
-    let popover = gtk::Popover::builder().child(&list).build();
-    button.set_popover(Some(&popover));
     MENU_BUTTONS.with_borrow_mut(|l| {
         l.retain(|b| b.upgrade().is_some());
         l.push(button.downgrade());
     });
-    let heading = gtk::Label::builder()
-        .label("Extensions")
-        .xalign(0.0)
-        .css_classes(["heading"])
-        .margin_start(6)
-        .margin_bottom(4)
-        .build();
-    list.append(&heading);
-    if running.is_empty() {
-        list.append(
-            &gtk::Label::builder()
-                .label("None of them has a button")
-                .css_classes(["dim-label"])
-                .margin_top(6)
-                .margin_bottom(6)
-                .build(),
-        );
-    }
-    let registry = registry();
-    // (extension, icon, its default): as their toolbar buttons, the icons
-    // the extensions set for the tab in front, each time the menu opens
-    let row_icons: Rc<RefCell<Vec<RowIcon>>> = Rc::default();
-    let (icons, b) = (row_icons.clone(), button.downgrade());
-    popover.connect_show(move |_| {
-        let Some(view) = b.upgrade().and_then(|b| current_tab(b.upcast_ref())) else { return };
-        for (id, image, default) in icons.borrow().iter() {
-            match action_state(id, &view).and_then(|s| s.icon) {
-                Some(texture) => image.set_paintable(Some(&texture)),
-                None => {
-                    if let Some(p) = default {
-                        image.set_paintable(Some(p));
-                    }
-                }
-            }
-        }
+    // made anew each time it opens: the sections follow the page
+    button.set_create_popup_func(move |button| {
+        button.set_popover(Some(&menu_popover(button, &running, open_tab.clone(), manage.clone())));
     });
-    for e in running {
-        let row = gtk::Box::builder().spacing(4).build();
-        let content = gtk::Box::builder().spacing(8).build();
-        let icon = action_icon(e, 16);
-        row_icons.borrow_mut().push((e.id.clone(), icon.clone(), icon.paintable()));
-        content.append(&icon);
-        content.append(
-            &gtk::Label::builder()
-                .label(&e.manifest.name)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .xalign(0.0)
-                .hexpand(true)
-                .build(),
-        );
-        let open = gtk::Button::builder()
-            .child(&content)
-            .tooltip_text(action_title(e))
-            .css_classes(["flat"])
-            .hexpand(true)
-            .build();
-        let run = action_handler(e, open_tab.clone());
-        let (b, p) = (button.downgrade(), popover.downgrade());
-        open.connect_clicked(move |_| {
-            if let Some(p) = p.upgrade() {
-                p.popdown();
-            }
-            // a popup hangs from the menu button, once the menu has gone
-            // (opened at once, the closing menu took it along)
-            let (b, run) = (b.clone(), run.clone());
-            glib::idle_add_local_once(move || {
-                if let Some(b) = b.upgrade() {
-                    run(b.upcast_ref());
-                }
-            });
-        });
-        let pinned = registry.is_pinned(&e.id);
-        let pin = gtk::ToggleButton::builder()
-            .icon_name("view-pin-symbolic")
-            .active(pinned)
-            .tooltip_text(if pinned { "Unpin" } else { "Pin to Toolbar" })
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let id = e.id.clone();
-        let p = popover.downgrade();
-        pin.connect_toggled(move |t| {
-            let id = id.clone();
-            let active = t.is_active();
-            if let Some(p) = p.upgrade() {
-                p.popdown();
-            }
-            // the menu is rebuilt: not from inside its own signal
-            glib::idle_add_local_once(move || set_pinned(&id, active));
-        });
-        row.append(&open);
-        row.append(&pin);
-        list.append(&row);
+    button
+}
+
+/// The heading of a section and what it says, for a page of `site` (None: a
+/// page closed to extensions).
+fn section_words(access: SiteAccess, site: Option<&str>) -> (&'static str, String) {
+    match (access, site) {
+        (SiteAccess::Granted, site) => ("Has Access", format!("Can read and change {}", site.unwrap_or("this page"))),
+        (SiteAccess::Requested, site) => {
+            ("Access Requested", format!("Ask to see {} when you use them", site.unwrap_or("this page")))
+        }
+        (SiteAccess::None, Some(site)) => ("No Access", format!("Cannot read or change {site}")),
+        (SiteAccess::None, None) => ("No Access", "This page is closed to extensions".into()),
     }
-    list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+}
+
+fn menu_popover(
+    button: &gtk::MenuButton,
+    running: &[Extension],
+    open_tab: Rc<dyn Fn(&str)>,
+    manage: Rc<dyn Fn()>,
+) -> gtk::Popover {
+    let content = crate::ui::popover_content(320);
+    let popover = gtk::Popover::builder().child(&content).build();
+    let view = current_tab(button.upcast_ref());
+    let url = view.as_ref().map(|v| v.uri()).unwrap_or_default();
+    let site = surf_extensions::access::is_open(&url)
+        .then(|| surf_engine::site_of(&url).unwrap_or_else(|| "this page".to_owned()));
+    let access: Vec<SiteAccess> =
+        running.iter().map(|e| e.manifest.site_access(&url, || surf_engine::granted_hosts(&e.id))).collect();
+    let registry = registry();
+
+    let sections = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    for kind in [SiteAccess::Granted, SiteAccess::Requested, SiteAccess::None] {
+        let mut members = running.iter().zip(&access).filter(|(_, a)| **a == kind).map(|(e, _)| e).peekable();
+        if members.peek().is_none() {
+            continue;
+        }
+        let (title, words) = section_words(kind, site.as_deref());
+        let title = gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading"]).build();
+        let words = gtk::Label::builder()
+            .label(words)
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            // (no wider than the menu for a long site)
+            .max_width_chars(1)
+            .hexpand(true)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let heading = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_start(10)
+            .margin_end(10)
+            .margin_bottom(4)
+            .build();
+        heading.append(&title);
+        heading.append(&words);
+        let section = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        section.update_relation(&[
+            gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()]),
+            gtk::accessible::Relation::DescribedBy(&[words.upcast_ref()]),
+        ]);
+        section.append(&heading);
+        for e in members {
+            let icon = view.as_ref().and_then(|v| action_state(&e.id, v)).and_then(|s| s.icon);
+            section.append(&menu_row(button, &popover, e, icon, registry.is_pinned(&e.id), open_tab.clone()));
+        }
+        sections.append(&section);
+    }
+    // many extensions scroll; the way to manage them stays
+    let scrolled = gtk::ScrolledWindow::builder()
+        .child(&sections)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(480)
+        .build();
+    content.append(&scrolled);
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let manage_button = gtk::Button::builder().label("Manage Extensions").css_classes(["flat"]).build();
     if let Some(l) = manage_button.child().and_downcast::<gtk::Label>() {
         l.set_xalign(0.0);
@@ -1169,8 +1158,88 @@ fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc
         }
         manage();
     });
-    list.append(&manage_button);
-    button
+    content.append(&manage_button);
+    popover
+}
+
+/// An extension in the menu, with the icon it set for the tab in front
+/// (`icon`), as on its toolbar button.
+fn menu_row(
+    button: &gtk::MenuButton,
+    popover: &gtk::Popover,
+    e: &Extension,
+    icon: Option<gdk::Texture>,
+    pinned: bool,
+    open_tab: Rc<dyn Fn(&str)>,
+) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(4).build();
+    let content = gtk::Box::builder().spacing(8).build();
+    let image = action_icon(e, 16);
+    if let Some(texture) = &icon {
+        image.set_paintable(Some(texture));
+    }
+    content.append(&image);
+    content.append(
+        &gtk::Label::builder()
+            .label(&e.manifest.name)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .hexpand(true)
+            // (a button's label is bold, as the sections' headings are)
+            .css_classes(["body"])
+            .build(),
+    );
+    if e.manifest.action.is_none() {
+        // nothing to click or pin, but it may see the page all the same
+        // (as far in as the others' buttons have it)
+        content.set_margin_start(10);
+        content.set_margin_end(10);
+        content.set_margin_top(9);
+        content.set_margin_bottom(9);
+        content.set_tooltip_text(Some("Works without a button"));
+        row.append(&content);
+        return row;
+    }
+    let open = gtk::Button::builder()
+        .child(&content)
+        .tooltip_text(action_title(e))
+        .css_classes(["flat"])
+        .hexpand(true)
+        .build();
+    let run = action_handler(e, open_tab);
+    let (b, p) = (button.downgrade(), popover.downgrade());
+    open.connect_clicked(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+        // a popup hangs from the menu button, once the menu has gone
+        // (opened at once, the closing menu took it along)
+        let (b, run) = (b.clone(), run.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(b) = b.upgrade() {
+                run(b.upcast_ref());
+            }
+        });
+    });
+    let pin = gtk::ToggleButton::builder()
+        .icon_name("view-pin-symbolic")
+        .active(pinned)
+        .tooltip_text(if pinned { "Unpin" } else { "Pin to Toolbar" })
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let (id, p) = (e.id.clone(), popover.downgrade());
+    pin.connect_toggled(move |t| {
+        let (id, active) = (id.clone(), t.is_active());
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+        // the menu is rebuilt: not from inside its own signal
+        glib::idle_add_local_once(move || set_pinned(&id, active));
+    });
+    row.append(&open);
+    row.append(&pin);
+    row
 }
 
 fn extension_menu(
@@ -1219,8 +1288,6 @@ fn extension_menu(
 /// Chrome sizes a popup to its page, from 25×25 up to 800×600.
 const POPUP_MIN: (i32, i32) = (25, 25);
 const POPUP_MAX: (i32, i32) = (800, 600);
-/// A row of the extensions menu: extension, its icon, the default one.
-type RowIcon = (String, gtk::Image, Option<gdk::Paintable>);
 
 fn show_popup(button: &gtk::Widget, url: &str) {
     // from the button inside a menu button: that closes any popover of its

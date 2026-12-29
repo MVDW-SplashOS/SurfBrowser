@@ -38,7 +38,7 @@ pub(crate) struct Shared {
     pub adblock_version: std::sync::atomic::AtomicU64,
     ozone: String,
     switches: Vec<String>,
-    cache_dir: PathBuf,
+    pub(crate) cache_dir: PathBuf,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
