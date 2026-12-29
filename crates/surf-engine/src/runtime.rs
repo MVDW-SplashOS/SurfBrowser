@@ -72,6 +72,7 @@ pub(crate) fn when_ready(f: impl FnOnce() + 'static) {
 
 fn context_initialized() {
     CONTEXT_READY.set(true);
+    crate::cards::watch();
     for f in ON_READY.with_borrow_mut(std::mem::take) {
         f();
     }
@@ -228,6 +229,12 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             context_initialized();
+        }
+
+        fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
+            if let Some(command) = command_line {
+                crate::cards::child_starts(command);
+            }
         }
 
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {

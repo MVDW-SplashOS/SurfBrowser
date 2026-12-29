@@ -120,8 +120,12 @@ fn failed_nodes(marker: &str, build: &str) -> Vec<String> {
     lines.next().unwrap_or_default().split_whitespace().map(String::from).collect()
 }
 
+pub(crate) fn nodes_that_failed() -> Vec<String> {
+    std::fs::read_to_string(marker()).map(|m| failed_nodes(&m, &build_stamp())).unwrap_or_default()
+}
+
 /// The GPUs' render nodes (/dev/dri/renderD…).
-fn render_nodes() -> Vec<String> {
+pub(crate) fn render_nodes() -> Vec<String> {
     let mut nodes: Vec<String> = std::fs::read_dir(dri_dir())
         .map(|d| {
             d.filter_map(Result::ok)
@@ -135,25 +139,26 @@ fn render_nodes() -> Vec<String> {
 }
 
 /// The render node the engine was given.
-static RENDER_NODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub(crate) static RENDER_NODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Where the last GPU frames worked: tried first at the next start.
+/// Where the last GPU frames worked: tried first at the next start. (Not
+/// `gpu-render-node`, from before `cards::plain_buffers`: the card GTK draws
+/// on failed for want of that, and a computer's second card stayed awake.)
 fn good_node_file() -> std::path::PathBuf {
-    cache_dir().join("gpu-render-node")
+    cache_dir().join("gpu-frames-worked-on")
 }
 
 /// With two GPUs or more, the render node for the engine's frame buffers
 /// (Chromium's `render-node-override`): the one frames worked on last,
 /// else `gtk`'s (the GPU GTK draws on), else one that did not fail with
-/// this build. Frames can work on one GPU and not on another (a Radeon 890M
-/// next to a Radeon RX 7600: no buffers on the 890M), so a failed one makes
-/// the next start try the next.
+/// this build. Frames can work on one GPU and not on another, so a failed one
+/// makes the next start try the next. (cards.rs: when it goes away.)
 pub fn choose_render_node(gtk: Option<String>) -> Option<String> {
     let nodes = render_nodes();
     if nodes.len() < 2 {
         return None;
     }
-    let failed = std::fs::read_to_string(marker()).map(|m| failed_nodes(&m, &build_stamp())).unwrap_or_default();
+    let failed = nodes_that_failed();
     let usable = |n: &String| nodes.contains(n) && !failed.contains(n);
     let good = std::fs::read_to_string(good_node_file()).ok().map(|n| n.trim().to_string());
     let pick = good.filter(usable).or(gtk.filter(usable)).or_else(|| nodes.iter().find(|n| usable(n)).cloned());

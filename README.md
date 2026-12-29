@@ -919,17 +919,23 @@ engine/README.md), `adblock` changes its matching between versions.
 
 ## Known gaps
 
-- dmabuf (GPU) frames are tested on one real GPU, a Radeon 890M; elsewhere
+- dmabuf (GPU) frames are tested on two real GPUs, a Radeon 890M and an RX 7700S; elsewhere
   only software GL was available (a VM: CPU frames from the start). On a GPU
   whose pages come out empty, no frames arrive while the window is drawn, or
   frames fail to copy (and none ever worked), Surf switches to CPU frames for new pages, shows a
   banner to restart for the open ones, and remembers that for this build of
   Surf (`$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; a new build tries
-  again). With two GPUs the engine's frame buffers go on one of them
-  (`render-node-override`): the one they worked on last
-  (`gpu-render-node`), else the one GTK draws on; when that fails, the next
-  start tries the other GPU before CPU frames. Buffers can fail on one GPU
-  and work on another: a Radeon 890M next to a Radeon RX 7600 makes none.
+  again). With two GPUs the engine draws on one of them
+  (`render-node-override`): the one it worked on last
+  (`gpu-frames-worked-on`), else the one GTK draws on; when that fails, the
+  next start tries the other GPU before CPU frames. When the GPU goes away
+  while Surf runs, the pages go on on another one (`cards.rs`, looked at every
+  2 seconds; tried by saying that a card is gone, not with one that was). If
+  GTK's own GPU goes, the window itself cannot be drawn.
+- Chromium drops frames in buffers with more planes than the picture has, as
+  AMD's compressed ones for screens: Surf sets `AMD_DEBUG=nodisplaydcc`
+  (`cards::plain_buffers`). Other drivers with such buffers would end up on
+  CPU frames.
 - GTK can crash while Surf closes when something reads the screen: it answers
   a question about a widget that has just gone (seen with GTK 4.18 in about
   one of 40 test runs under load; the pages and the session are saved by then).
