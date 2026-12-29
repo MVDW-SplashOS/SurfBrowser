@@ -64,7 +64,7 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     env:
-      CEF_RELEASE: "158.0.7.22" # (as in package.yml)
+      CEF_RELEASE: "158.0.7.23" # (as in package.yml)
     steps:
       - name: Install build and test dependencies
         run: |
