@@ -2221,15 +2221,19 @@ impl Inner {
     /// The free space above and beside a tab (or the new-tab button) acts as
     /// part of it: with the window maximized or fullscreen, a flick to the
     /// screen's top edge or corner lands there. Hovering there lights the tab and shows its
-    /// card; a click picks it. The tabs look as before.
+    /// card; a click picks it, and dragging moves the window, as in the rest
+    /// of the free space. The tabs look as before.
     fn connect_edge_clicks(self: &Rc<Self>, card: HoverCard) {
         let gesture = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
         // what a press there is on: it counts when it is let go there, as on
         // the button or (middle click) the tab itself
         let held: Rc<RefCell<Option<Edge>>> = Rc::default();
-        let h = held.clone();
+        // where the main button went down there, until the window moves
+        let start: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+        let (h, s) = (held.clone(), start.clone());
         gesture.connect_pressed(move |g, n, x, y| {
+            s.set(None);
             let Some(this) = this.upgrade() else { return };
             let button = g.current_button();
             if !matches!(button, gtk::gdk::BUTTON_PRIMARY | gtk::gdk::BUTTON_MIDDLE) {
@@ -2239,6 +2243,7 @@ impl Inner {
                 Some(Edge::Tab(..)) if n != 1 => {}
                 Some(Edge::Tab(_, page)) if button == gtk::gdk::BUTTON_PRIMARY => {
                     g.set_state(gtk::EventSequenceState::Claimed);
+                    s.set(Some((x, y)));
                     // (tabs are picked on the press)
                     this.tab_view.set_selected_page(&page);
                 }
@@ -2248,14 +2253,38 @@ impl Inner {
                 }
                 Some(Edge::Button(b)) if button == gtk::gdk::BUTTON_PRIMARY => {
                     g.set_state(gtk::EventSequenceState::Claimed);
+                    s.set(Some((x, y)));
                     b.set_state_flags(gtk::StateFlags::ACTIVE, false);
                     h.replace(Some(Edge::Button(b)));
                 }
                 _ => {}
             }
         });
+        let (this, h, s) = (Rc::downgrade(self), held.clone(), start.clone());
+        gesture.connect_update(move |g, sequence| {
+            let (Some(this), Some(from), Some(to)) = (this.upgrade(), s.get(), g.point(sequence)) else { return };
+            let window = &this.window;
+            let moved = window.drag_check_threshold(from.0 as i32, from.1 as i32, to.0 as i32, to.1 as i32);
+            if !moved || window.is_fullscreen() {
+                return;
+            }
+            s.set(None);
+            // (the button is not clicked)
+            if let Some(Edge::Button(b)) = h.take() {
+                b.unset_state_flags(gtk::StateFlags::ACTIVE);
+            }
+            let toplevel = window.surface().and_downcast::<gtk::gdk::Toplevel>();
+            if let (Some(toplevel), Some(device)) = (toplevel, g.device()) {
+                let (dx, dy) = window.surface_transform();
+                let button = gtk::gdk::BUTTON_PRIMARY as i32;
+                toplevel.begin_move(&device, button, from.0 + dx, from.1 + dy, g.current_event_time());
+            }
+            // (the compositor has the pointer now: no release comes here)
+            g.reset();
+        });
         let (this, h) = (Rc::downgrade(self), held.clone());
         gesture.connect_released(move |_, _, x, y| {
+            start.set(None);
             let Some(held) = h.take() else { return };
             let Some(this) = this.upgrade() else { return };
             // on the same one still, or in the free space that stands for it

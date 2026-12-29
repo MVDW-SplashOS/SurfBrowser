@@ -147,11 +147,14 @@ class TabStripTest(SurfTest):
         self.assertEqual(len(surf.tabs()), tabs)
         self.release()
         until("the new tab", lambda: len(surf.tabs()) == tabs + 1)
-        # let go elsewhere: nothing
-        self.press(self.plus(), self.ABOVE)
-        surf.input.move(600, 500)
-        self.release()
+        # dragged: the window moves, and there is no new tab
+        window = surf.input.windows()[-1]
+        place = surf.input.geometry(window)
+        surf.input.drag(self.plus(), self.ABOVE, self.plus() + 60, self.ABOVE + 40)
+        until("the window to move", lambda: surf.input.geometry(window)[:2] != place[:2], 5)
         self.assertEqual(len(surf.tabs()), tabs + 1)
+        surf.input.place(window, *place)
+        time.sleep(0.5)
         # a middle click above a tab closes it, when let go
         self.press(100, self.ABOVE, 2)
         self.assertEqual(len(surf.tabs()), tabs + 1)
