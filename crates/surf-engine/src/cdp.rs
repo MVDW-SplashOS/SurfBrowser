@@ -13,8 +13,8 @@ thread_local! {
     static NEXT: Cell<i32> = const { Cell::new(0x5_0000) };
 }
 
-/// Calls `method` in the page of `browser`; `params` are its texts and
-/// switches.
+/// Calls `method` in the page of `browser`; `params` are its texts,
+/// whole numbers and switches.
 pub(crate) fn call(browser: &Browser, method: &str, params: &[(&str, Value)], done: Done) {
     let Some(host) = browser.host() else { return done(Err("The page is not open".into())) };
     let mut observer = Observer::new();
@@ -27,6 +27,7 @@ pub(crate) fn call(browser: &Browser, method: &str, params: &[(&str, Value)], do
         for (key, value) in params {
             match value {
                 Value::Bool(b) => d.set_bool(Some(&(*key).into()), *b as _),
+                Value::Number(n) => d.set_int(Some(&(*key).into()), n.as_i64().unwrap_or_default() as _),
                 other => d.set_string(Some(&(*key).into()), Some(&other.as_str().unwrap_or_default().into())),
             };
         }

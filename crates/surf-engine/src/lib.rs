@@ -67,6 +67,7 @@ mod selftest;
 mod shields;
 mod spelling;
 mod store;
+mod tab_history;
 mod tor;
 mod touch;
 mod translate;
@@ -116,6 +117,7 @@ pub use selftest::run as selftest_dmabuf;
 pub use shields::{SiteShields, set_cookie_banner_blocking, set_site_shields, site_of, site_shields};
 pub use spelling::{set_spelling, spelling_languages};
 pub use store::{StoreReply, StoreRequest, set_store_handler};
+pub use tab_history::HistoryPage;
 pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
     start as retry_tor, tor_status,

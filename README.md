@@ -35,6 +35,8 @@ collapse it), and Chrome extensions from the Chrome Web Store.
   `window.print()` in a frame prints that frame's document, and a page that
   prints and closes itself stays until its PDF is made
   (`surf-engine/src/print.rs`).
+- **Back and Forward**: right click for the pages the tab was on (middle click
+  there opens one in a new tab)
 - **Reopen Closed Tab** (Ctrl+Shift+T): the last 25 closed tabs and windows
   where they were, without their back history (CEF cannot restore it), and
   after those the windows of the last time Surf ran. A private window has
