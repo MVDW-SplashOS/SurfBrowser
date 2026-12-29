@@ -1,0 +1,16 @@
+--- a/base/message_loop/message_pump_glib.cc
++++ b/base/message_loop/message_pump_glib.cc
+@@ -660,8 +660,12 @@
+ // Return the timeout we want passed to poll.
+ int MessagePumpGlib::HandlePrepare() {
+   // |state_| may be null during tests.
++  // SplashOS: and always with CEF's external message pump, which has a Run()
++  // of its own (browser_message_loop.cc) and leaves this source in the
++  // application's main loop. 0 is "do not wait": that loop never slept, and
++  // took all of a processor core. There is nothing to wait for here.
+   if (!state_) {
+-    return 0;
++    return -1;
+   }
+ 
+   const int next_wakeup_millis =
