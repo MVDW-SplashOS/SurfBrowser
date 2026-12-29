@@ -10,7 +10,8 @@ use gtk::glib;
 use serde_json::json;
 use surf_engine::WebView;
 
-use super::{ALL_WINDOWS, EMPTY_WINDOW, Inner, Session, TabId, tab_scroller, window_of_tab_view};
+use super::strip::tab_scroller;
+use super::{ALL_WINDOWS, EMPTY_WINDOW, Inner, Session, TabId, window_of_tab_view};
 use crate::session::{SavedGroup, SavedTab, SavedWindow};
 use crate::tab_groups::{Group, GroupId};
 use crate::{favicons, session, tab_groups};
