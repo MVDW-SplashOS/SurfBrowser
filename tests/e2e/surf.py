@@ -209,9 +209,17 @@ class Page:
                 return m["result"]
 
     def js(self, expression, gesture=False):
-        r = self.call(
-            "Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True, userGesture=gesture
-        )
+        end = time.time() + WAIT
+        while True:
+            try:
+                r = self.call(
+                    "Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True, userGesture=gesture
+                )
+                break
+            except PageError as e:  # (between two documents: nothing has run)
+                if "Cannot find default execution context" not in str(e) or time.time() > end:
+                    raise
+                time.sleep(0.05)
         if "exceptionDetails" in r:
             raise PageError(r["exceptionDetails"].get("exception", {}).get("description", "threw"))
         return r["result"].get("value")
@@ -740,14 +748,15 @@ class Surf:
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=5) as r:
             return [t for t in json.load(r) if t["type"] == kind]
 
-    def page(self, url=None, wait=WAIT):
-        """The page at `url` (a start of it, or a function), once loaded."""
+    def page(self, url=None, wait=WAIT, old=()):
+        """The page at `url` (a start of it, or a function), once loaded;
+        none that began at one of the times `old`."""
 
         def look():
             for t in self.targets():
                 if url is None or (url(t["url"]) if callable(url) else t["url"].startswith(url)):
                     page = Page(t)
-                    if page.js("document.readyState") == "complete":
+                    if page.js("document.readyState") == "complete" and page.js("performance.timeOrigin") not in old:
                         return page
                     page.close()
 
@@ -757,12 +766,27 @@ class Surf:
         """Types an address, and gives its page."""
         # (`http://site/` is not `http://site/two`)
         here = (lambda u: u == url) if url.endswith("/") else url
+        old = self.began(url)
         self.enter(url)
         try:
-            return self.page(here, WAIT / 2)
+            return self.page(here, WAIT / 2, old)
         except AssertionError:  # (a busy computer lost the Enter)
             self.enter(url)
-            return self.page(here)
+            return self.page(here, old=old)
+
+    def began(self, url):
+        """When the pages there are now began: another tab may be at this
+        address already, and `go` is about the one that goes there."""
+        times = []
+        for t in [] if "#" in url else self.targets():
+            try:
+                page = Page(t)
+                page.sock.settimeout(1)  # (one that is stuck)
+                times.append(page.js("performance.timeOrigin"))
+                page.close()
+            except (OSError, PageError):
+                pass
+        return times
 
     def enter(self, text):
         """Types into the address bar, and Enter."""
