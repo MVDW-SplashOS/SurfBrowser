@@ -23,26 +23,32 @@ def id_of(folder):
     return "".join(chr(ord("a") + int(c, 16)) for c in hashlib.sha256(folder.encode()).hexdigest()[:32])
 
 
+def install(surf, extensions):
+    """Has Surf start with them ({name: more of its manifest}); {name: id}."""
+    entries, ids = [], {}
+    for name, more in extensions.items():
+        folder = os.path.realpath(surf.path("extensions of the test")) + "/" + name
+        os.makedirs(folder)
+        manifest = {"manifest_version": 3, "name": name, "version": "1.0", **more}
+        for file, text in (("manifest.json", json.dumps(manifest)), ("nothing.js", ""), ("popup.html", "<title>Its page</title>page")):
+            with open(os.path.join(folder, file), "w") as f:
+                f.write(text)
+        ids[name] = id_of(folder)
+        entries.append({"id": ids[name], "path": folder, "enabled": True})
+    root = os.path.join(surf.data, "extensions")
+    os.makedirs(root)
+    with open(os.path.join(root, "registry.json"), "w") as f:
+        json.dump({"extensions": entries}, f)
+    return ids
+
+
 @own_cef
 class ExtensionsMenuTest(SurfTest):
     pages = {"/": "<title>Host</title><p>some text"}
 
     @classmethod
     def before(cls):
-        entries, cls.ids = [], {}
-        for name, more in EXTENSIONS.items():
-            folder = os.path.realpath(cls.surf.path("extensions of the test")) + "/" + name
-            os.makedirs(folder)
-            manifest = {"manifest_version": 3, "name": name, "version": "1.0", **more}
-            for file, text in (("manifest.json", json.dumps(manifest)), ("nothing.js", ""), ("popup.html", "<title>Its page</title>page")):
-                with open(os.path.join(folder, file), "w") as f:
-                    f.write(text)
-            cls.ids[name] = id_of(folder)
-            entries.append({"id": cls.ids[name], "path": folder, "enabled": True})
-        root = os.path.join(cls.surf.data, "extensions")
-        os.makedirs(root)
-        with open(os.path.join(root, "registry.json"), "w") as f:
-            json.dump({"extensions": entries}, f)
+        cls.ids = install(cls.surf, EXTENSIONS)
 
     def sections(self):
         """{section: its extensions}, from the menu, which closes again."""
@@ -95,3 +101,25 @@ class ExtensionsMenuTest(SurfTest):
         surf.click("Extensions", "toggle button")
         surf.find("Unpin")
         surf.keys("Esc")
+
+
+@own_cef
+class LongExtensionsMenuTest(SurfTest):
+    @classmethod
+    def before(cls):
+        install(cls.surf, {f"Extension {i} with a name longer than the menu is wide": BUTTON for i in range(20)})
+
+    def test_scrollbar_beside_the_pins(self):
+        surf = self.surf
+        surf.click("Extensions", "toggle button")
+        pin = surf.find("Pin to Toolbar")
+        time.sleep(0.5)
+        # (one that lies over the list is there only while the mouse moves)
+        x, y = pin.spot()
+        ox, oy = surf.input.geometry(surf.input.windows()[-1])[:2]
+        for i in range(5):
+            surf.input.move(ox + x - i, oy + y)
+        bar = surf.find(role="scroll bar")
+        pin, bar = pin.place(), bar.place()
+        self.assertGreater(bar.width, 0)
+        self.assertLessEqual(pin.x + pin.width, bar.x)
