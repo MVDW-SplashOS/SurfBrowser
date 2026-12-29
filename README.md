@@ -649,6 +649,8 @@ menu at the end), GNOME's parts and manners
 - Titles, buttons, menu entries, rows and tooltips Have Capitals Like This;
   explanations are sentences. … when it asks for more first. Typographic
   quotes and apostrophes.
+- Every banner is in `ui::closable`, which gives it an X; what shows the banner
+  keeps it closed, in all windows, until there is something else to say.
 - Every action with a key is in `shortcuts.rs` (Ctrl+?), which asks the
   application for the keys.
 

@@ -56,20 +56,30 @@ fn arrived(at_start: Option<&str>, now: Option<&str>) -> bool {
 }
 
 fn restart() {
+    set(true);
+}
+
+/// The user closed the banner.
+pub(crate) fn restart_later() {
+    set(false);
+}
+
+fn set(restart: bool) {
     let s = STATE.with(Rc::clone);
-    s.restart.set(true);
+    s.restart.set(restart);
     let listeners: Vec<_> = s.listeners.borrow().clone();
     for f in listeners {
         f();
     }
 }
 
-/// A new Widevine is waiting for a restart.
+/// A new Widevine is waiting for a restart (and the user did not close the
+/// banner).
 pub fn restart_needed() -> bool {
     STATE.with(|s| s.restart.get())
 }
 
-/// `f` runs once, when a restart becomes needed.
+/// `f` runs when a restart becomes needed, and when the user puts it off.
 pub fn connect_changed(f: impl Fn() + 'static) {
     STATE.with(|s| s.listeners.borrow_mut().push(Rc::new(f)));
 }
@@ -97,6 +107,8 @@ mod tests {
         });
         assert!(!restart_needed());
         restart();
-        assert!(restart_needed() && fired.get());
+        assert!(restart_needed() && fired.replace(false));
+        restart_later();
+        assert!(!restart_needed() && fired.get());
     }
 }

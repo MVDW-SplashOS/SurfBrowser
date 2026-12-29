@@ -61,6 +61,30 @@ class CrashTest(SurfTest):
         until("the tab", lambda: "Second" in surf.tabs())
 
 
+class CrashDismissedTest(SurfTest):
+    """The banner's X: the tabs are not offered again, in any window."""
+
+    pages = PAGES
+
+    def test_the_banner_closes(self):
+        surf, text = self.surf, "Surf did not close properly last time"
+        surf.go(self.web.url("/"))
+        file = os.path.join(surf.data, "session.json")
+        until("the session file", lambda: self.web.url("/") in open(file).read())
+        surf.kill()
+        surf.start()
+        surf.find(text, "label")
+        surf.keys("Ctrl+n")
+        until("it in both windows", lambda: len(surf.all(text, "label")) == 2)
+        surf.all("Dismiss", "button")[0].click()
+        surf.gone(text, "label")
+        self.assertFalse(surf.all("Dismiss", "button"))
+        surf.keys("Ctrl+n")
+        until("a third window", lambda: len(surf.windows()) == 3)
+        time.sleep(0.5)
+        self.assertFalse(surf.all(text, "label"))
+
+
 class SecondStartTest(SurfTest):
     pages = PAGES
 

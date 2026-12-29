@@ -93,6 +93,17 @@ class UpdateAgainTest(UpdateTest):
         until("the banner", offered, 30)
         until("the same answer", lambda: getattr(cls, "unchanged", False), 20)
         self.assertTrue(offered())
+        # closed: the next answers do not bring it back, the user's question does
+        surf.click("Dismiss", "button")
+        until("the banner to close", lambda: not offered())
+        cls.unchanged = False
+        until("the same answer", lambda: cls.unchanged, 20)
+        time.sleep(1)
+        self.assertFalse(offered())
+        surf.app_do("check-for-updates")
+        until("the banner again", offered)
+        surf.containing("There is a new version of Surf", wait=30)
+        surf.answer("There is a new version of Surf", "Close")
         cls.answer = "old"
         until("the banner to go", lambda: not offered(), 20)
         cls.answer = "broken"

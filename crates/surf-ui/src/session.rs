@@ -177,6 +177,13 @@ pub(crate) fn crashed() -> bool {
     STATE.with(|s| s.crashed.get())
 }
 
+/// The user does not want the tabs of the crashed session (Ctrl+Shift+T
+/// still has them).
+pub(crate) fn decline() {
+    STATE.with(|s| s.crashed.set(false));
+    tell();
+}
+
 /// Opens the windows of the last session; whether there were any.
 pub(crate) fn restore() -> bool {
     let (windows, time) = STATE.with(|s| {
@@ -210,7 +217,8 @@ pub(crate) fn reopened(window: &SavedWindow) {
     }
 }
 
-/// `f` runs once the tabs of a crashed session are open again.
+/// `f` runs once the tabs of a crashed session are no longer offered: they
+/// are open again, forgotten, or declined.
 pub(crate) fn connect_restored(f: impl Fn() + 'static) {
     STATE.with(|s| s.restored.borrow_mut().push(Box::new(f)));
 }
@@ -311,6 +319,14 @@ mod tests {
         assert!(!start_with(|_, _| true));
         let left = || STATE.with(|s| s.previous.borrow().len());
         assert_eq!(left(), 2);
+        // not wanted: no longer offered, but not lost
+        let told = std::rc::Rc::new(Cell::new(0));
+        let t = told.clone();
+        connect_restored(move || t.set(t.get() + 1));
+        assert!(crashed());
+        decline();
+        assert_eq!((crashed(), told.get(), left()), (false, 1, 2));
+        STATE.with(|s| s.crashed.set(true));
         // all opened again by themselves: nothing to offer
         reopened(&window("a"));
         assert_eq!((left(), STATE.with(|s| s.crashed.get())), (1, true));

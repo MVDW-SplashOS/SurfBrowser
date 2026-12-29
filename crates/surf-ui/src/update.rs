@@ -63,15 +63,41 @@ thread_local! {
     /// The checksum of one that could not be installed: not downloaded
     /// again and again by itself.
     static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// What the user closed the bar on: not shown again.
+    static CLOSED: RefCell<Option<State>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn set(state: State) {
     STATE.set(state);
+    tell();
+}
+
+fn tell() {
     let listeners: Vec<_> = LISTENERS.with_borrow(|l| l.clone());
     for f in listeners {
         f();
     }
+}
+
+/// The user closed the bar, in all windows: it comes back when there is
+/// something else to say (a newer version, the end of the download), or when
+/// the user looks for updates.
+pub(crate) fn close() {
+    let state = STATE.with_borrow(Clone::clone);
+    if let State::Failed(_) = state {
+        // (the next check finds it again)
+        return set(State::Nothing);
+    }
+    CLOSED.set(Some(state));
+    tell();
+}
+
+fn closed(state: &State) -> bool {
+    CLOSED.with_borrow(|closed| match (closed, state) {
+        (Some(State::Downloading(_)), State::Downloading(_)) => true,
+        (closed, state) => closed.as_ref() == Some(state),
+    })
 }
 
 /// The AppImage to start at a restart, once it was updated.
@@ -224,6 +250,9 @@ fn busy() -> bool {
 /// `asked`: by the user, who may try again what failed before.
 fn look_again(wanted: impl Fn() -> Wanted + 'static, asked: bool, done: impl FnOnce(Checked) + 'static) {
     let Some(image) = appimage::image() else { return done(Checked::Packaged) };
+    if asked && CLOSED.take().is_some() {
+        tell();
+    }
     if busy() {
         return done(Checked::New);
     }
@@ -312,6 +341,7 @@ fn summary(surf: &Checked, lists: Option<bool>) -> String {
 
 fn fetch(new: Image) {
     let Some(image) = appimage::image() else { return };
+    CLOSED.set(None);
     set(State::Downloading(0));
     let done = Arc::new(AtomicU64::new(0));
     let (count, size) = (done.clone(), new.size.max(1));
@@ -349,6 +379,9 @@ pub fn banner() -> adw::Banner {
     let show = move || {
         let Some(banner) = weak.upgrade() else { return };
         let state = STATE.with_borrow(Clone::clone);
+        if closed(&state) {
+            return banner.set_revealed(false);
+        }
         let (title, button) = match &state {
             State::Nothing => return banner.set_revealed(false),
             State::Found(new) => {
@@ -356,7 +389,7 @@ pub fn banner() -> adw::Banner {
             }
             State::Downloading(percent) => (format!("Downloading the new version of Surf: {percent}%"), None),
             State::Installed => ("Surf is updated. Restart it to use the new version".to_string(), Some("Restart")),
-            State::Failed(e) => (format!("Surf could not be updated: {e}"), Some("Close")),
+            State::Failed(e) => (format!("Surf could not be updated: {e}"), None),
         };
         banner.set_title(&glib::markup_escape_text(&title));
         banner.set_button_label(button);
@@ -369,9 +402,7 @@ pub fn banner() -> adw::Banner {
         State::Installed => {
             let _ = banner.activate_action(crate::extensions::RESTART_ACTION, None);
         }
-        // (the next check finds it again)
-        State::Failed(_) => set(State::Nothing),
-        State::Nothing | State::Downloading(_) => {}
+        State::Nothing | State::Downloading(_) | State::Failed(_) => {}
     });
     banner
 }
@@ -441,15 +472,30 @@ mod tests {
             (State::Found(new), "(5 MB)", true),
             (State::Downloading(7), "7%", false),
             (State::Installed, "is updated", true),
-            (State::Failed("no <room>".into()), "no &lt;room&gt;", true),
+            (State::Failed("no <room>".into()), "no &lt;room&gt;", false),
         ] {
             set(state);
             assert!(banner.is_revealed() && banner.title().contains(words), "{}", banner.title());
             assert_eq!(banner.button_label().is_some_and(|l| !l.is_empty()), button);
         }
         // seen: gone
-        banner.emit_by_name::<()>("button-clicked", &[]);
+        close();
         assert!(!banner.is_revealed());
+        banner.emit_by_name::<()>("button-clicked", &[]);
+        // closed: until there is something else to say
+        let found = |sum: &str| State::Found(Image { url: String::new(), sha256: sum.into(), size: 5, time: 0 });
+        for (state, same, other) in
+            [(found("a"), found("a"), found("b")), (State::Downloading(7), State::Downloading(8), State::Installed)]
+        {
+            set(state);
+            close();
+            assert!(!banner.is_revealed());
+            set(same);
+            assert!(!banner.is_revealed());
+            set(other);
+            assert!(banner.is_revealed());
+        }
+        set(State::Nothing);
         banner.emit_by_name::<()>("button-clicked", &[]);
         assert!(installed().is_none());
     }

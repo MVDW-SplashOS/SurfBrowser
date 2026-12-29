@@ -1,5 +1,6 @@
 //! The Addresses and Cards window.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -12,9 +13,14 @@ use crate::ui;
 pub fn show(parent: &impl IsA<gtk::Widget>) {
     let page = adw::PreferencesPage::new();
     let banner = adw::Banner::builder().button_label("Unlock").build();
+    // what it said when the user closed it: not again in this dialog
+    let closed: Rc<RefCell<Option<glib::GString>>> = Rc::default();
     let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&adw::HeaderBar::new());
-    view.add_top_bar(&banner);
+    let (b, c) = (banner.downgrade(), closed.clone());
+    view.add_top_bar(&ui::closable(&banner, move || {
+        c.replace(b.upgrade().map(|b| b.title()));
+    }));
     let dialog =
         adw::Dialog::builder().title("Addresses and Cards").content_width(600).content_height(620).child(&view).build();
 
@@ -42,7 +48,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
         }
     });
 
-    let shown: Rc<std::cell::RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>> = Rc::default();
+    let shown: Rc<RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>> = Rc::default();
     let fill = {
         let (places, wallet, banner, d) =
             (places.downgrade(), wallet.downgrade(), banner.downgrade(), dialog.downgrade());
@@ -99,7 +105,8 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
                 "No keyring on this computer: cards are kept unencrypted in your Surf profile"
             });
             banner.set_button_label(cards.locked.then_some("Unlock"));
-            banner.set_revealed(cards.locked || cards.in_file);
+            let closed = closed.borrow().as_ref() == Some(&banner.title());
+            banner.set_revealed((cards.locked || cards.in_file) && !closed);
         }
     };
     let fill = Rc::new(fill);
@@ -167,7 +174,7 @@ fn editor(
     header.pack_end(&ok);
     let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&header);
-    view.add_top_bar(&wrong);
+    view.add_top_bar(&ui::closable(&wrong, || {}));
     let dialog = adw::Dialog::builder().title(title).content_width(460).child(&view).build();
     if let Some(delete) = delete {
         let button = adw::ButtonRow::builder().title("Delete").build();
