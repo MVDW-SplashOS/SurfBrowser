@@ -76,6 +76,7 @@ fn run() -> ExitCode {
     surf_ui::profiles::init(&std::env::args().collect::<Vec<_>>());
     name_audio_stream();
     name_app();
+    surf_engine::plain_buffers();
     // SplashBrowser's profile becomes Surf's (before anything opens it)
     if let Err(e) = migrate::from_splash() {
         eprintln!("surf-browser: {e}");
