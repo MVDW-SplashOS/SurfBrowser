@@ -11,9 +11,9 @@ const MARK: &str = "delete-profile";
 
 /// Not personal: downloaded filter lists, how this computer's GPU draws,
 /// Surf's own icon; and the other profiles (profiles.rs).
-const KEEP_DATA: &[&str] = &["adblock", "profiles", "profiles.json"];
+const KEEP_DATA: &[&str] = &["adblock", "profiles", "profiles.json", "profiles.json.damaged"];
 const KEEP_CACHE: &[&str] =
-    &["adblock", "gpu-frames-failed", "gpu-render-node", "icons", "safe-browsing", "profiles", "guest"];
+    &["adblock", "gpu-frames-failed", "gpu-render-node", "icons", "safe-browsing", "profiles", "guest", "guest.lock"];
 
 fn data_dir() -> PathBuf {
     crate::profiles::data_dir()
@@ -80,11 +80,13 @@ pub fn delete_if_requested() -> bool {
     let mut failed = false;
     failed |= !empty_dir(&data_dir(), KEEP_DATA);
     failed |= !empty_dir(&crate::profiles::cache_dir(), KEEP_CACHE);
-    if let Err(e) = std::fs::remove_file(&settings)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("surf-browser: {}: {e}", settings.display());
-        failed = true;
+    for file in [surf_extensions::json_file::damaged_copy(&settings), settings] {
+        if let Err(e) = std::fs::remove_file(&file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("surf-browser: {}: {e}", file.display());
+            failed = true;
+        }
     }
     // only once, even when something stayed
     let _ = std::fs::remove_file(mark());

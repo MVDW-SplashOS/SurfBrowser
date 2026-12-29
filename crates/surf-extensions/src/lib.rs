@@ -20,11 +20,13 @@
 
 pub mod access;
 pub mod crx;
+pub mod json_file;
 pub mod manifest;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use access::SiteAccess;
@@ -70,16 +72,37 @@ pub struct Registry {
     entries: Vec<Value>,
 }
 
+/// registry.json.
+#[derive(Default, Serialize, Deserialize)]
+struct Listed {
+    extensions: Vec<Value>,
+}
+
+/// The Web Store extensions there are files of, for when the list of them
+/// is damaged. Off: which ones the user had turned off is not known.
+fn found(root: &Path) -> Vec<Value> {
+    let Ok(folders) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut ids: Vec<_> = folders
+        .flatten()
+        .filter(|f| f.path().join("current/manifest.json").is_file())
+        .map(|f| f.file_name().to_string_lossy().into_owned())
+        .filter(|id| crx::is_id(id))
+        .collect();
+    ids.sort();
+    ids.into_iter().map(|id| json!({ "id": id, "enabled": false })).collect()
+}
+
 impl Registry {
     pub fn open(root: &Path) -> Self {
-        let entries = std::fs::read_to_string(root.join("registry.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["extensions"].as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e["id"].as_str().is_some_and(crx::is_id))
-            .collect();
+        let mut entries = match json_file::read::<Listed>(&root.join("registry.json")) {
+            Ok(listed) => listed.unwrap_or_default().extensions,
+            Err(e) => {
+                let found = found(root);
+                log::warn!("extensions: {e}; {} found by their files, turned off", found.len());
+                found
+            }
+        };
+        entries.retain(|e| e["id"].as_str().is_some_and(crx::is_id));
         Self { root: root.to_path_buf(), entries }
     }
 
@@ -88,12 +111,7 @@ impl Registry {
     }
 
     fn save(&self) -> Result<(), String> {
-        std::fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
-        let text = serde_json::to_string_pretty(&json!({ "extensions": self.entries })).unwrap();
-        let tmp = self.root.join("registry.json.tmp");
-        std::fs::write(&tmp, text)
-            .and_then(|()| std::fs::rename(&tmp, self.root.join("registry.json")))
-            .map_err(|e| format!("{}: {e}", self.root.display()))
+        json_file::write(&self.root.join("registry.json"), &Listed { extensions: self.entries.clone() })
     }
 
     fn dir_of(&self, entry: &Value) -> PathBuf {
@@ -644,6 +662,24 @@ mod tests {
         reg.remove(&id).unwrap();
         reg.delete_files(&id);
         assert!(!root.join(&id).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_list_deletes_nothing() {
+        let root = temp("damaged");
+        let (package, id) = package("1.0");
+        let mut reg = Registry::open(&root);
+        reg.install_from_store(&id, &|_| Ok(package.clone())).unwrap();
+        std::fs::write(root.join("registry.json"), r#"{"extensions": [{"id""#).unwrap();
+        let mut reg = Registry::open(&root);
+        reg.prepare();
+        assert!(!reg.get(&id).unwrap().enabled);
+        // turned on again: listed, also at the next start
+        reg.set_enabled(&id, true).unwrap();
+        assert!(json_file::damaged_copy(&root.join("registry.json")).is_file());
+        Registry::open(&root).prepare();
+        assert_eq!(enabled(&root), vec![root.join(&id).join("current")]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -10,12 +10,14 @@
 //! person stays shared: filter lists, dangerous site lists, translation
 //! models, the GPU's state, Tor.
 
+use std::fs::{File, TryLockError};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use serde::{Deserialize, Serialize};
+use surf_extensions::json_file;
 
 /// This process's profile: None for the first one.
 static CURRENT: OnceLock<Option<String>> = OnceLock::new();
@@ -24,6 +26,9 @@ const GUEST: &str = "guest";
 /// The sign-in window's (surf-browser's sign_in.rs): it never sees the
 /// person's own cookies, and is deleted when it closes.
 const SIGN_IN: &str = "signin";
+
+/// The argument of a Surf that restarted itself.
+pub const RESTARTED: &str = "--restarted";
 
 /// Reads `--profile=ID` or `--guest` from the arguments; before anything
 /// opens a profile's files.
@@ -36,12 +41,34 @@ pub fn init(args: &[String]) {
         args.iter().find_map(|a| a.strip_prefix("--profile=")).filter(|id| valid_id(id)).map(str::to_string)
     };
     let _ = CURRENT.set(id);
-    if is_guest() {
-        // a guest starts empty
+    // a guest starts empty (one that crashed left its files); not when it
+    // restarts, nor when this only opens a window in the one that runs
+    if is_guest() && !in_use(GUEST) && !args.iter().any(|a| a == RESTARTED) {
         remove_guest();
     }
-    // (one that crashed left it)
-    end_sign_in();
+    if current() == Some(SIGN_IN) && !in_use("sign-in") {
+        end_sign_in();
+    }
+}
+
+/// Whether another process uses this temporary profile. If not, this one
+/// does from now on, until it ends (however it ends).
+fn in_use(name: &str) -> bool {
+    static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
+    let dir = shared_cache_dir();
+    let file = std::fs::create_dir_all(&dir).and_then(|()| File::create(dir.join(format!("{name}.lock"))));
+    let locked = file.map_err(TryLockError::Error).and_then(|f| f.try_lock().map(|()| f));
+    match locked {
+        Ok(file) => {
+            HELD.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(e)) => {
+            eprintln!("surf-browser: {name}.lock: {e}");
+            false
+        }
+    }
 }
 
 /// An id is a folder name and a part of the application id.
@@ -173,10 +200,25 @@ fn list_file() -> PathBuf {
     shared_data_dir().join("profiles.json")
 }
 
+/// The profiles there are folders of, for when the list is damaged: a new
+/// profile must not get the folder of one that is there.
+fn found() -> Vec<Profile> {
+    let Ok(folders) = std::fs::read_dir(shared_data_dir().join("profiles")) else { return Vec::new() };
+    let mut ids: Vec<_> =
+        folders.flatten().filter(|f| f.path().is_dir()).map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    ids.sort();
+    ids.into_iter().map(|id| Profile { name: format!("Profile {id}"), id: Some(id) }).collect()
+}
+
 /// The profiles, the first one first (named "Personal" until renamed).
 pub fn list() -> Vec<Profile> {
-    let mut list: Vec<Profile> =
-        std::fs::read(list_file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    let mut list: Vec<Profile> = match json_file::read(&list_file()) {
+        Ok(list) => list.unwrap_or_default(),
+        Err(e) => {
+            log::warn!("profiles: {e}");
+            found()
+        }
+    };
     list.retain(|p| p.id.as_deref().is_none_or(valid_id));
     if !list.iter().any(|p| p.id.is_none()) {
         list.insert(0, Profile { id: None, name: "Personal".into() });
@@ -184,16 +226,8 @@ pub fn list() -> Vec<Profile> {
     list
 }
 
-fn save(list: &[Profile]) -> Result<(), String> {
-    let path = list_file();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let data = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    let new = path.with_extension("json.new");
-    std::fs::write(&new, data)
-        .and_then(|()| std::fs::rename(&new, &path))
-        .map_err(|e| format!("{}: {e}", path.display()))
+fn save(list: &Vec<Profile>) -> Result<(), String> {
+    json_file::write(&list_file(), list)
 }
 
 /// This process's profile's name.
@@ -325,6 +359,13 @@ mod tests {
     }
 
     #[test]
+    fn one_uses_a_temporary_profile() {
+        assert!(!in_use("test"));
+        assert!(in_use("test"));
+        assert!(!in_use("other"));
+    }
+
+    #[test]
     fn the_list() {
         assert!(!running(Some("p9")));
         let id = add(" Work ").unwrap();
@@ -339,6 +380,16 @@ mod tests {
         remove(&id).unwrap();
         assert!(!folder.exists());
         assert_eq!(names(), ["Me"]);
+        // a damaged list: the profiles are still there
+        let id = add("Work").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(list_file(), "[{").unwrap();
+        assert_eq!(names(), ["Personal".to_string(), format!("Profile {id}")]);
+        assert_ne!(add("New").unwrap(), id);
+        assert_eq!(std::fs::read_to_string(json_file::damaged_copy(&list_file())).unwrap(), "[{");
+        for p in list().into_iter().filter_map(|p| p.id) {
+            remove(&p).unwrap();
+        }
         // something in the way
         let id = add("Work").unwrap();
         std::fs::write(&folder, "").unwrap();

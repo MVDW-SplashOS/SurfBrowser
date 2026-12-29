@@ -345,6 +345,11 @@ on SplashOS) and their keyring items marked `surf-profile`. Filter lists,
 dangerous site lists, translation models and the GPU's state are shared.
 Websites are installed as apps from the first profile only.
 
+Bookmarks, settings, the lists of profiles, extensions and web apps are JSON
+files. One that is damaged is copied to `<name>.damaged` before it is written
+again; profiles and Web Store extensions are then found by their folders
+(the extensions turned off).
+
 ### Extensions
 
 The Chrome Web Store works as in Chrome: "Add to Chrome" downloads the
