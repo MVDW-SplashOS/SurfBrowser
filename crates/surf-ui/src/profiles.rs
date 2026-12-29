@@ -11,7 +11,7 @@
 //! models, the GPU's state, Tor.
 
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use gtk::prelude::*;
@@ -41,6 +41,19 @@ pub fn init(args: &[String]) {
         args.iter().find_map(|a| a.strip_prefix("--profile=")).filter(|id| valid_id(id)).map(str::to_string)
     };
     let _ = CURRENT.set(id);
+}
+
+/// Makes Surf's folders ready, before anything opens a profile's files (and
+/// after SplashBrowser's were moved: it moves nothing to a folder that is
+/// there).
+pub fn prepare(args: &[String]) {
+    // the history, open tabs, bookmarks and the log (with addresses in it)
+    // are nobody else's to read
+    for dir in [Some(shared_data_dir()), Some(shared_cache_dir()), state_dir()].into_iter().flatten() {
+        if let Err(e) = private_dir(&dir) {
+            eprintln!("surf-browser: others may be able to read {}: {e}", dir.display());
+        }
+    }
     // a guest starts empty (one that crashed left its files); not when it
     // restarts, nor when this only opens a window in the one that runs
     if is_guest() && !in_use(GUEST) && !args.iter().any(|a| a == RESTARTED) {
@@ -49,6 +62,17 @@ pub fn init(args: &[String]) {
     if current() == Some(SIGN_IN) && !in_use("sign-in") {
         end_sign_in();
     }
+}
+
+/// Makes a folder only this user can open, whether it is new or not.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let mode = std::fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700))?;
+    }
+    Ok(())
 }
 
 /// Whether another process uses this temporary profile. If not, this one
@@ -125,6 +149,14 @@ pub fn shared_data_dir() -> PathBuf {
 /// `$XDG_CACHE_HOME/surf-browser`.
 pub fn shared_cache_dir() -> PathBuf {
     shared(glib::user_cache_dir())
+}
+
+/// `$XDG_STATE_HOME/surf-browser`: the logs.
+pub fn state_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(shared(base))
 }
 
 /// The settings file of a profile other than the first (whose settings are
@@ -356,6 +388,24 @@ mod tests {
         assert_eq!(new_id(&list[..1]), "p2");
         let json = serde_json::to_string(&list).unwrap();
         assert_eq!(json, r#"[{"name":"Personal"},{"id":"p2","name":"Work"}]"#);
+    }
+
+    #[test]
+    fn private_folders() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = std::env::temp_dir().join(format!("surf-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        let dir = top.join("new");
+        private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        // one from before
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::write(top.join("file"), "").unwrap();
+        assert!(private_dir(&top.join("file")).is_err());
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

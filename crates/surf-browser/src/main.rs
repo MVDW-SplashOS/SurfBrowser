@@ -84,6 +84,7 @@ fn run() -> ExitCode {
         migrate::show_error(&e);
         return ExitCode::FAILURE;
     }
+    surf_ui::profiles::prepare(&std::env::args().collect::<Vec<_>>());
     // the user asked for a start as new (Settings → Delete Profile)
     surf_ui::profile::delete_if_requested();
     // on SplashOS file choosers are SplashFiles', through the portal
@@ -879,10 +880,7 @@ fn log_panics() {
 }
 
 fn log_file() -> Option<std::fs::File> {
-    let dir = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?
-        .join("surf-browser");
+    let dir = surf_ui::profiles::state_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
     // (each profile's Surf its own)
     let name = surf_ui::profiles::current().map_or("surf-browser".to_string(), |id| format!("surf-browser-{id}"));

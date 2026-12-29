@@ -137,6 +137,27 @@ class ProfilesTest(SurfTest):
         self.assertEqual(guest.stop(), 0)
         self.assertFalse(os.path.exists(folder))
 
+    def test_a_guest_first_after_the_old_browser(self):
+        """SplashBrowser's files move, also when Surf starts as a guest."""
+        guest = Surf(web=self.web)
+        self.addCleanup(guest.cleanup)
+        os.makedirs(guest.path("cache/splash-browser"))
+        with open(guest.path("cache/splash-browser/mark"), "w"):
+            pass
+        guest.start("--guest")
+        self.assertTrue(os.path.exists(guest.path("cache/surf-browser/mark")))
+        self.assertEqual(guest.stop(), 0)
+
+    def test_nobody_else_can_read_the_files(self):
+        other = Surf(web=self.web)
+        self.addCleanup(other.cleanup)
+        folders = [other.path(f"{d}/surf-browser") for d in ("data", "cache", "state")]
+        os.makedirs(folders[0])
+        os.chmod(folders[0], 0o755)  # (from before)
+        other.start("--profile=private")
+        self.assertEqual([oct(os.stat(f).st_mode & 0o777) for f in folders], ["0o700"] * 3)
+        self.assertEqual(other.stop(), 0)
+
     def test_another_profile(self):
         other = Surf(web=self.web)
         self.addCleanup(other.cleanup)
