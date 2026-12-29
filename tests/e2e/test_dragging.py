@@ -158,6 +158,29 @@ class ManyTabsTest(SurfTest):
             surf.input.click(x, 27, 5)
         until("the last ones again", lambda: left() <= end + 5)
 
+    def test_z_the_window_moves(self):
+        """Dragged by the space above the buttons beside the tabs, and above
+        a tab; a click there is still theirs."""
+        surf, place = self.surf, (40, 40, 1000, 700)
+        window = surf.input.windows()[-1]
+        top = lambda: surf.input.geometry(window)[:2]  # noqa: E731
+        tabs = len(surf.tabs())
+        for name in ("Scroll Tabs Left", "Scroll Tabs Right", "New Tab", "Search Tabs", None):
+            with self.subTest(name or "a tab"):
+                surf.input.place(window, *place)
+                time.sleep(0.7)
+                x = surf.find(name, "button").spot()[0] + 8 if name else 300
+                surf.input.drag(40 + x, 42, 40 + x + 70, 42 + 50)
+                until("the window to move", lambda: top() != (40, 40), 5)
+                time.sleep(0.3)
+                self.assertGreater(top()[1], 60)
+                self.assertEqual(len(surf.tabs()), tabs)
+                self.assertFalse(surf.all(role="dialog"))
+        surf.input.place(window, *place)
+        time.sleep(0.7)
+        surf.input.click(40 + surf.find("New Tab", "button").spot()[0] + 8, 42)
+        until("a new tab", lambda: len(surf.tabs()) == tabs + 1)
+
 
 class ToolbarTest(SurfTest):
     """The buttons of the toolbar, with every mouse button."""
