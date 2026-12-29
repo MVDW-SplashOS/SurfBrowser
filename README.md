@@ -795,7 +795,9 @@ out by address; each page gets ISDCAC's common CSS (and its site's), and
 once the document is parsed, in frames too, its handler: the site's (what to
 click, or to store or set as a cookie), or the default that finds
 "accept"/"close" buttons. The handlers (`run.rs`) work on the page's own
-objects through V8; no script goes into the page.
+objects through V8; no script goes into the page. Cloudflare's captcha
+frames (`challenges.cloudflare.com`) are left alone: it takes a search of
+its document for a robot's.
 
 `crates/surf-cookies/isdcac/` is ISDCAC as imported (rules as JSON, the
 tables in its page scripts as `handlers.json`, the CSS, licence; the commit
