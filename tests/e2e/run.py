@@ -55,6 +55,53 @@ def end(p):
         p.wait()
 
 
+def ask(bus, name, path, method, *args):
+    """A call on the bus at an address; what it answers, None if it cannot."""
+    from gi.repository import Gio, GLib
+
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    interface, method = method.rsplit(".", 1)
+    try:
+        connection = Gio.DBusConnection.new_for_address_sync(bus, flags, None, None)
+        try:
+            values = GLib.Variant(*args) if args else None
+            return connection.call_sync(name, path, interface, method, values, None, 0, 10000, None).unpack()
+        finally:
+            connection.close_sync(None)
+    except GLib.Error:
+        return None
+
+
+def accessibility():
+    """Sees to it that the widgets can be read. The buses start the two
+    services themselves, but not everywhere (Fedora: one may not, the other
+    asks systemd, which is not in this session): then they are started here.
+    Returns what was."""
+    started = []
+
+    def service(file, answers, **env):
+        if answers():
+            return
+        path = os.path.join("/usr/share/dbus-1", file)
+        if not os.path.exists(path):
+            return  # (the tests say what they miss)
+        with open(path) as f:
+            command = next(line[5:].split() for line in f if line.startswith("Exec="))
+        started.append(subprocess.Popen(command, env=dict(os.environ, **env)))
+        end = time.time() + 10
+        while not answers() and time.time() < end:
+            time.sleep(0.05)
+
+    session = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    address = lambda: ask(session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus.GetAddress")  # noqa: E731
+    service("services/org.a11y.Bus.service", address)
+    if bus := address():
+        root = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
+        registry = lambda: ask(bus[0], *root, "org.a11y.atspi.Accessible.GetChildren")  # noqa: E731
+        service("accessibility-services/org.a11y.atspi.Registry.service", registry, AT_SPI_BUS_ADDRESS=bus[0])
+    return started
+
+
 def inside(name):
     """In the session run_class made: an X server, then the tests."""
     sys.path.insert(0, HERE)
@@ -62,7 +109,15 @@ def inside(name):
     found = getattr(importlib.import_module(module), cls)
     assert inspect.isclass(found)
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(found)
-    run = lambda: 0 if unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite).wasSuccessful() else 1  # noqa: E731
+
+    def run():
+        services = accessibility()
+        try:
+            return 0 if unittest.TextTestRunner(verbosity=2, stream=sys.stdout).run(suite).wasSuccessful() else 1
+        finally:
+            for p in reversed(services):
+                end(p)
+
     if found.wayland:
         return in_wayland(run)
     read, write = os.pipe()
@@ -138,6 +193,10 @@ def run_class(name):
     # say, would put the pages among the widgets)
     env["GSETTINGS_BACKEND"] = "memory"
     for k in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "XAUTHORITY"):
+        env.pop(k, None)
+    # (by these Chromium knows GNOME and KDE, and asks them for the proxy: it
+    # would pass over the tests' and go to the internet)
+    for k in ("DESKTOP_SESSION", "GDMSESSION", "GNOME_DESKTOP_SESSION_ID", "KDE_FULL_SESSION", "KDE_SESSION_VERSION"):
         env.pop(k, None)
     start = time.time()
     # (to a file: services of the bus may outlive it and hold a pipe open)
