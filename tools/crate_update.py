@@ -30,7 +30,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHANGE = re.compile(r"^\s*(Updating|Adding|Removing|Downgrading|Upgrading)\s+(\S+)\s+(.+?)\s*$")
 CHECKS = [
     ("Clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
-    ("Tests", ["cargo", "test", "--workspace"]),
+    ("Tests", ["tests/headless.py", "cargo", "test", "--workspace"]),
 ]
 TAIL = 80
 INDEX = "https://index.crates.io/"
@@ -151,8 +151,9 @@ def update(channel):
     if code != 0:
         raise SystemExit("cargo update failed")
     found = [m.groups() for m in map(CHANGE.match, out.splitlines()) if m]
-    # ("Updating crates.io index": the registry, not a crate)
-    return [c for c in found if c[2] != "index"], []
+    # ("Updating crates.io index", "Updating git repository `...`": where
+    # they come from, not crates)
+    return [c for c in found if c[2] != "index" and not c[2].startswith("repository ")], []
 
 
 def report(channel, changes, refused, results):

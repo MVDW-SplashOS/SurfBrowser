@@ -61,7 +61,9 @@ class ImageTextTest(SurfTest):
         surf = cls.surf
         program = surf.path("splash-ocr")
         with open(program, "w") as f:
-            f.write(f"#!/bin/sh\nhead -c 23 > '{surf.path('asked')}'\ncat > /dev/null\nsleep $(cat '{surf.path('wait')}')\ncat '{surf.path('says')}'\n")
+            # (more than one may run: the file is never there half written)
+            asked = surf.path("asked")
+            f.write(f"#!/bin/sh\nhead -c 23 > '{asked}'.$$\nmv '{asked}'.$$ '{asked}'\ncat > /dev/null\nsleep $(cat '{surf.path('wait')}')\ncat '{surf.path('says')}'\n")
         os.chmod(program, 0o755)
         with open(surf.path("worker.js"), "w") as f:
             f.write(WORKER)

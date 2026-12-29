@@ -44,6 +44,17 @@ def classes():
                     yield f"{module}.{node.name}"
 
 
+def end(p):
+    """Ends a program. Xvfb can miss the signal, when a client goes at the
+    same moment: then it is killed."""
+    p.terminate()
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+
+
 def inside(name):
     """In the session run_class made: an X server, then the tests."""
     sys.path.insert(0, HERE)
@@ -66,9 +77,8 @@ def inside(name):
     try:
         return run()
     finally:
-        for p in (manager, x):
-            p.terminate()
-            p.wait()
+        end(manager)
+        end(x)
 
 
 def in_wayland(run):
@@ -91,8 +101,7 @@ def in_wayland(run):
         os.environ["WAYLAND_DISPLAY"] = name
         return run()
     finally:
-        kwin.terminate()
-        kwin.wait()
+        end(kwin)
 
 
 def with_cef(binary, cef, into):
