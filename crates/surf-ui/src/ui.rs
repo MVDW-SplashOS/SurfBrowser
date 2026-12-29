@@ -116,6 +116,38 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).build()
 }
 
+/// `banner` with an X at its end that closes it (libadwaita's has none).
+/// `closed` runs after that: whoever shows the banner keeps it closed.
+pub(crate) fn closable(banner: &adw::Banner, closed: impl Fn() + 'static) -> gtk::Overlay {
+    static STYLED: std::sync::Once = std::sync::Once::new();
+    // (room for the X, in the banner's own colors)
+    STYLED.call_once(|| {
+        style(
+            "overlay.closable > banner > revealer > widget:dir(ltr) { padding-right: 42px; }
+             overlay.closable > banner > revealer > widget:dir(rtl) { padding-left: 42px; }
+             overlay.closable > button { min-width: 24px; min-height: 24px; padding: 0; margin: 0 9px; }",
+        );
+    });
+    let close = icon_button("window-close-symbolic", "Dismiss");
+    close.set_css_classes(&["flat", "circular"]);
+    close.set_focus_on_click(false);
+    close.set_halign(gtk::Align::End);
+    close.set_valign(gtk::Align::Center);
+    banner.bind_property("revealed", &close, "visible").sync_create().build();
+    let b = banner.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(b) = b.upgrade() {
+            b.set_revealed(false);
+        }
+        closed();
+    });
+    let overlay = gtk::Overlay::builder().child(banner).css_classes(["closable"]).build();
+    // (while the banner slides in and out)
+    overlay.set_overflow(gtk::Overflow::Hidden);
+    overlay.add_overlay(&close);
+    overlay
+}
+
 /// Makes `popover` a child of `parent`, until it closes. A parent that goes
 /// first (its tab or window closes) takes it along: GTK leaves that to us,
 /// and a popover whose parent is gone crashes.

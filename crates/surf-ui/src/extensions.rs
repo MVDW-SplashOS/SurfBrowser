@@ -100,8 +100,16 @@ fn commands(id: &str) -> Vec<(String, String, String)> {
     out
 }
 
+/// A change waits for a restart (and the user did not close the banner).
 pub fn restart_needed() -> bool {
     state().restart.get()
+}
+
+/// The user closed the banner: not asked again until the next change that
+/// needs a restart.
+pub(crate) fn restart_later() {
+    state().restart.set(false);
+    notify();
 }
 
 /// `f` runs when the installed or running set changes.
@@ -548,7 +556,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
 
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
-    view.add_top_bar(&banner);
+    view.add_top_bar(&crate::ui::closable(&banner, restart_later));
     view.set_content(Some(&page));
     let dialog = adw::Dialog::builder().title("Extensions").content_width(560).content_height(620).child(&view).build();
     // the rows follow the changes as long as the dialog is there

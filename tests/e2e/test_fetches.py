@@ -139,8 +139,8 @@ class RefusedUpdateTest(UpdateTest):
         with open(self.image, "rb") as f:
             self.assertEqual(f.read(), b"\x7fELF the old one")
         self.assertFalse(os.path.exists(self.image + ".part"))
-        self.surf.click("Close", "button")
-        self.surf.gone(lambda n: "could not be updated" in n)
+        self.surf.click("Dismiss", "button")
+        self.surf.gone(lambda n: "could not be updated" in n, "label")
 
 
 class UpdateByItselfTest(UpdateTest):

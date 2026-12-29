@@ -138,6 +138,8 @@ static NEXT_CLOSED: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// What was closed in the normal windows, the last at the end.
     static CLOSED: RefCell<Vec<ClosedEntry>> = const { RefCell::new(Vec::new()) };
+    /// The banner about the graphics card in every window: closed in all.
+    static GPU_BANNERS: RefCell<Vec<glib::WeakRef<adw::Banner>>> = const { RefCell::new(Vec::new()) };
     /// Every browser window, to find where a dragged tab came from.
     static ALL_WINDOWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
     /// Opens an empty window (private or not) for a tab dragged out.
@@ -1600,7 +1602,7 @@ impl Inner {
             .action_name(extensions::RESTART_ACTION)
             .revealed(extensions::restart_needed())
             .build();
-        self.toolbar.add_top_bar(&banner);
+        self.toolbar.add_top_bar(&ui::closable(&banner, extensions::restart_later));
         extensions::connect_changed(glib::clone!(
             #[weak]
             banner,
@@ -1613,14 +1615,21 @@ impl Inner {
             .button_label("Restart")
             .action_name(extensions::RESTART_ACTION)
             .build();
-        self.toolbar.add_top_bar(&gpu);
+        GPU_BANNERS.with_borrow_mut(|all| {
+            all.retain(|b| b.upgrade().is_some());
+            all.push(gpu.downgrade());
+        });
+        self.toolbar.add_top_bar(&ui::closable(&gpu, || {
+            let all: Vec<_> = GPU_BANNERS.with_borrow(|all| all.iter().filter_map(|b| b.upgrade()).collect());
+            all.iter().for_each(|b| b.set_revealed(false));
+        }));
         surf_engine::connect_gpu_frames_failed(glib::clone!(
             #[weak]
             gpu,
             move |failed| gpu.set_revealed(failed)
         ));
         if !self.private {
-            self.toolbar.add_top_bar(&crate::update::banner());
+            self.toolbar.add_top_bar(&ui::closable(&crate::update::banner(), crate::update::close));
         }
         // after a crash: the tabs that were open
         if !self.private && session::crashed() {
@@ -1629,7 +1638,7 @@ impl Inner {
                 .button_label("Restore Tabs")
                 .revealed(true)
                 .build();
-            self.toolbar.add_top_bar(&banner);
+            self.toolbar.add_top_bar(&ui::closable(&banner, session::decline));
             let this = Rc::downgrade(self);
             banner.connect_button_clicked(move |banner| {
                 banner.set_revealed(false);
@@ -1652,11 +1661,11 @@ impl Inner {
             .action_name(extensions::RESTART_ACTION)
             .revealed(widevine::restart_needed())
             .build();
-        self.toolbar.add_top_bar(&widevine);
+        self.toolbar.add_top_bar(&ui::closable(&widevine, widevine::restart_later));
         widevine::connect_changed(glib::clone!(
             #[weak]
             widevine,
-            move || widevine.set_revealed(true)
+            move || widevine.set_revealed(widevine::restart_needed())
         ));
         // every window follows the shared list
         let this = Rc::downgrade(self);

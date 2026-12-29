@@ -1,5 +1,6 @@
 //! The Passwords window.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -21,6 +22,8 @@ fn copy_secret(widget: &impl IsA<gtk::Widget>, text: &str) {
 pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let search = crate::ui::search_entry("Search Passwords");
     let banner = adw::Banner::builder().button_label("Unlock").build();
+    // what it said when the user closed it: not again in this dialog
+    let closed: Rc<RefCell<Option<glib::GString>>> = Rc::default();
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -59,7 +62,10 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     header.pack_end(&more);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
-    view.add_top_bar(&banner);
+    let (b, c) = (banner.downgrade(), closed.clone());
+    view.add_top_bar(&ui::closable(&banner, move || {
+        c.replace(b.upgrade().map(|b| b.title()));
+    }));
     view.set_content(Some(&stack));
     let dialog = adw::Dialog::builder().title("Passwords").content_width(680).content_height(600).child(&view).build();
 
@@ -85,7 +91,8 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
                 "No keyring on this computer: passwords are kept unencrypted in your Surf profile"
             });
             banner.set_button_label(loaded.locked.then_some("Unlock"));
-            banner.set_revealed(loaded.locked || loaded.in_file);
+            let closed = closed.borrow().as_ref() == Some(&banner.title());
+            banner.set_revealed((loaded.locked || loaded.in_file) && !closed);
         }
     };
     let fill = Rc::new(fill);
