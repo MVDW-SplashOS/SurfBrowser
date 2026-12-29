@@ -1,4 +1,5 @@
-"""The GPU process ends while pages are open: they are drawn again."""
+"""The GPU process ends while pages are open: they are drawn again. And
+Surf rests when nothing happens."""
 
 import contextlib
 import os
@@ -60,3 +61,25 @@ class GpuProcessTest(SurfTest):
             os.kill(old, signal.SIGKILL)
             until("another GPU process", lambda: gpu_process(surf) not in (None, old))
             until("frames after the GPU process ended", drawn)
+
+
+@own_cef
+class RestTest(SurfTest):
+    pages = {"/": "<title>Still</title>Nothing moves here"}
+
+    def used(self):
+        """Processor time of Surf's own process, in seconds."""
+        with open(f"/proc/{self.surf.process.pid}/stat") as f:
+            user, system = f.read().rsplit(")", 1)[1].split()[11:13]
+        return (int(user) + int(system)) / os.sysconf("SC_CLK_TCK")
+
+    def test_a_still_page(self):
+        """(Chromium's message pump kept GTK's main loop from ever waiting.)"""
+        self.surf.go(self.web.url("/"))
+
+        def rests():
+            before = self.used()
+            time.sleep(3)
+            return self.used() - before < 1
+
+        until("it to rest", rests, 20)
