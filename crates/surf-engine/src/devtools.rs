@@ -7,7 +7,7 @@
 //! on the UI thread; dropping the last handle of a session ends it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 
 use cef::*;
@@ -21,14 +21,35 @@ type Listener = Rc<dyn Fn(&str, &Value)>;
 thread_local! {
     /// Message ids of all sessions (above the ones downloads use).
     static NEXT_ID: Cell<i32> = const { Cell::new(0x10_0000) };
+    /// How many answers and events are being told about.
+    static TELLING: Cell<u32> = const { Cell::new(0) };
     /// Chromium's own DevTools windows.
     static WINDOWS: RefCell<Vec<Browser>> = const { RefCell::new(Vec::new()) };
+}
+
+/// While an answer or event is told about. Chromium answers some calls at
+/// once, and must not have another answer to tell about then.
+struct Telling;
+
+impl Telling {
+    fn new() -> Self {
+        TELLING.set(TELLING.get() + 1);
+        Self
+    }
+}
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        TELLING.set(TELLING.get() - 1);
+    }
 }
 
 struct Inner {
     /// None: no page (tests of the panels).
     host: Option<BrowserHost>,
     pending: RefCell<HashMap<i32, Reply>>,
+    /// Calls made meanwhile, in their order.
+    waiting: RefCell<VecDeque<(i32, String)>>,
     listeners: RefCell<Vec<(u64, Listener)>>,
     next_listener: Cell<u64>,
     registration: RefCell<Option<Registration>>,
@@ -48,6 +69,7 @@ impl DevTools {
         Self(Rc::new(Inner {
             host: None,
             pending: RefCell::default(),
+            waiting: RefCell::default(),
             listeners: RefCell::default(),
             next_listener: Cell::new(1),
             registration: RefCell::default(),
@@ -58,6 +80,7 @@ impl DevTools {
         let inner = Rc::new(Inner {
             host: Some(host.clone()),
             pending: RefCell::default(),
+            waiting: RefCell::default(),
             listeners: RefCell::default(),
             next_listener: Cell::new(1),
             registration: RefCell::default(),
@@ -93,10 +116,18 @@ impl DevTools {
             message["sessionId"] = session.into();
         }
         let message = message.to_string();
-        if self.0.host.as_ref().map_or(0, |h| h.send_dev_tools_message(Some(message.as_bytes()))) == 0
-            && let Some(reply) = self.0.pending.borrow_mut().remove(&id)
-        {
-            reply(Err("The page is not open".into()));
+        let first = self.0.waiting.borrow().is_empty();
+        if first && TELLING.get() == 0 {
+            return self.0.post(id, &message);
+        }
+        self.0.waiting.borrow_mut().push_back((id, message));
+        if first {
+            let weak = Rc::downgrade(&self.0);
+            gtk::glib::timeout_add_local_once(std::time::Duration::ZERO, move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.post_waiting();
+                }
+            });
         }
     }
 
@@ -127,8 +158,32 @@ impl DevTools {
     }
 }
 
+impl Inner {
+    fn post(&self, id: i32, message: &str) {
+        if self.host.as_ref().map_or(0, |h| h.send_dev_tools_message(Some(message.as_bytes()))) == 0 {
+            // (out of the borrow: the reply may call something else)
+            let reply = self.pending.borrow_mut().remove(&id);
+            if let Some(reply) = reply {
+                reply(Err("The page is not open".into()));
+            }
+        }
+    }
+
+    fn post_waiting(&self) {
+        // (one at a time: what is called meanwhile comes after the others)
+        loop {
+            let next = self.waiting.borrow().front().cloned();
+            let Some((id, message)) = next else { break };
+            self.post(id, &message);
+            self.waiting.borrow_mut().pop_front();
+        }
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
+        // (what turns things off again is often the last)
+        self.post_waiting();
         // the observer goes with its registration
         self.registration.borrow_mut().take();
         for (_, reply) in self.pending.borrow_mut().drain() {
@@ -169,6 +224,7 @@ wrap_dev_tools_message_observer! {
             let Some(inner) = self.inner.0.upgrade() else { return };
             // other sessions' and the downloads' ids come here too
             let Some(reply) = inner.pending.borrow_mut().remove(&message_id) else { return };
+            let _telling = Telling::new();
             let value = result.and_then(|r| serde_json::from_slice::<Value>(r).ok()).unwrap_or(Value::Null);
             if success != 0 {
                 reply(Ok(value));
@@ -180,6 +236,7 @@ wrap_dev_tools_message_observer! {
 
         fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
             let Some(inner) = self.inner.0.upgrade() else { return };
+            let _telling = Telling::new();
             let method = method.map(|m| m.to_string()).unwrap_or_default();
             let params = params.and_then(|p| serde_json::from_slice::<Value>(p).ok()).unwrap_or(Value::Null);
             // out of the borrow: a listener may add or remove listeners
@@ -319,6 +376,31 @@ pub(crate) fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_while_told_about_another() {
+        let session = DevTools::without_page();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let call = |session: &DevTools, n: u32| {
+            let said = said.clone();
+            session.call("Page.enable", json!({}), move |r| said.borrow_mut().push((n, r.is_err())));
+        };
+        call(&session, 1);
+        assert_eq!(*said.borrow(), [(1, true)]);
+        let telling = Telling::new();
+        call(&session, 2);
+        drop(telling);
+        // (after the one that waits)
+        call(&session, 3);
+        assert_eq!(said.borrow().len(), 1);
+        session.0.post_waiting();
+        assert_eq!(*said.borrow(), [(1, true), (2, true), (3, true)]);
+        let telling = Telling::new();
+        call(&session, 4);
+        drop(telling);
+        drop(session);
+        assert_eq!(said.borrow().last(), Some(&(4, true)));
+    }
 
     #[test]
     fn frames() {

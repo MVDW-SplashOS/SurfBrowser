@@ -631,15 +631,31 @@ Ctrl+Shift+C picks an element, and Inspect in the page's menu shows the
 element under the pointer.
 
 - Elements: the DOM as a tree, kept current as the page changes; the element
-  under the pointer highlighted in the page; its matched rules (with their
-  file and line) and computed style. Right click: copy its HTML, scroll to
-  it, delete it.
+  under the pointer highlighted in the page; a search by text, selector or
+  XPath; its matched rules (with their file and line, those of its
+  pseudo-elements, and what it inherits) and computed style. A click on a
+  declaration edits it (`styles.rs`), its box switches it off, `+` adds one;
+  `:hov` holds the element in a state. Right click: edit it as HTML, copy its
+  HTML or a selector for it, scroll to it, delete it.
 - Console: the page's messages (also those from before it opened), errors
   and failed loads, with objects to open; a JavaScript prompt with history
-  and the console helpers (`$0` is the selected element).
+  and the console helpers (`$0` is the selected element). While the page is
+  paused, what is typed runs in the call shown in Sources.
 - Network: the page's requests from when it opens (reload for all), with
-  status, type, size and time, filters, and each one's headers and response
-  (images shown, JSON formatted).
+  status, type, size and time, filters, and each one's headers, timing,
+  payload, web socket messages and response (images shown, JSON formatted),
+  or as a cURL command. Its menu keeps the log over pages, turns the cache
+  off and makes the network slow or absent.
+- Sources: the page's scripts, with breakpoints (a click on a line's number,
+  or Ctrl+B), steps, a pause on uncaught exceptions, and the calls and
+  variables where the page is paused. Chromium's debugger runs from when the
+  panel is first looked at until DevTools closes.
+- Performance: how busy the page is, how long it took to load, and a
+  recording of the time each function takes.
+- Memory: the JavaScript heap, and snapshots of it by kind of object, with
+  what grew since the one before; they can be saved for Chromium's DevTools.
+- Application: local and session storage, cookies, IndexedDB, Cache Storage
+  and service workers, to look at, change (the first three) and delete.
 
 ### How it looks
 
@@ -990,9 +1006,11 @@ engine/README.md), `adblock` changes its matching between versions.
   build with them (release `cef-158.0.7.25`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- DevTools (Surf's own) has Elements, Console and Network; styles are shown,
-  not edited. The button "All DevTools" opens Chromium's in a window, with
-  Sources (debugger), Performance, Memory, Application and extensions' panels.
+- DevTools (Surf's own) has no device emulation, no source maps or conditional
+  breakpoints in Sources, no timeline in Performance, no retainers in Memory,
+  and does not show the scripts and storage of frames of other sites. The
+  button "All DevTools" opens Chromium's in a window, with those and
+  extensions' panels.
 - Content blocking: uBO's isolated-world scriptlets run in the page's world
   (see `spikes/adblock`); procedural filters work in the page itself, so
   `:remove-attr` and the like are applied just after the page changes, not

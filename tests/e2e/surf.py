@@ -647,13 +647,13 @@ class Surf:
     def click(self, name, role=None):
         until(f"{name!r} to work", lambda: (w := self.find(name, role)).enabled and w).click()
 
-    def point(self, widget, button=1, times=1, dy=0):
+    def point(self, widget, button=1, times=1, dy=0, dx=0):
         """The mouse on a widget (rows of lists have no action to do). GTK
-        leaves the padding of what is around it out of its place: `dy`."""
+        leaves the padding of what is around it out of its place: `dy`, `dx`."""
         time.sleep(0.4)  # (a dialog may still be sliding in)
         x, y = widget.spot()
         ox, oy = self.input.geometry(self.input.windows()[-1])[:2]
-        self.input.click(ox + x, oy + y + dy, button, times)
+        self.input.click(ox + x + dx, oy + y + dy, button, times)
 
     def dump(self):
         return [line for w in self.windows() for line in w.dump()]
