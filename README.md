@@ -645,6 +645,9 @@ element under the pointer.
   and failed loads, with objects to open; a JavaScript prompt with history
   and the console helpers (`$0` is the selected element). While the page is
   paused, what is typed runs in the call shown in Sources.
+  The mouse selects a part of a message, or whole ones when it goes from one
+  into others (`console_selection.rs`); Ctrl+A all of them. Right click: copy,
+  select all, clear.
 - Network: the page's requests from when it opens (reload for all), with
   status, type, size and time, filters, and each one's headers, timing,
   payload, web socket messages and response (images shown, JSON formatted),

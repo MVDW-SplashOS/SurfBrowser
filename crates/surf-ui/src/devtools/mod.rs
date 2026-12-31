@@ -9,6 +9,7 @@ mod animations;
 mod audit;
 mod code;
 mod console;
+mod console_selection;
 mod coverage;
 mod details;
 mod device;
@@ -127,6 +128,7 @@ fn style() {
         crate::ui::style(
             ".devtools-console row.error-row { background: alpha(@error_color, 0.08); color: @error_color; }
              .devtools-console row.warning-row { background: alpha(@warning_color, 0.1); }
+             .devtools-console row:selected { background: alpha(@accent_bg_color, 0.25); }
              .devtools-console row { border-bottom: 1px solid alpha(currentColor, 0.06); }
              .devtools-network row { min-height: 0; padding: 0; } .devtools-network .error { color: @error_color; }
              .devtools-prompt { border-radius: 0; box-shadow: none; }

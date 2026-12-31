@@ -1226,6 +1226,112 @@ class ExtensionPanelTest(SurfTest):
         until("its page gone", lambda: not any(t["url"].endswith("/dev.html") for t in surf.targets() + surf.targets("other")))
 
 
+class ConsoleSelectionTest(SurfTest):
+    """Messages of the Console, selected and copied."""
+
+    pages = {
+        "/": "<title>Says</title><link rel=icon href=data:,><script src=/a.js></script>",
+        "/a.js": ("text/javascript", "console.log('first of all');\nconsole.error('an error here');\nconsole.log('the third');\n"
+                  "console.warn('the last');\n"),
+    }  # fmt: skip
+    ALL = ["a.js:1 first of all", "a.js:2 an error here", "a.js:3 the third", "a.js:4 the last"]
+
+    def setUp(self):
+        self.surf.go(self.web.url("/"))
+        self.surf.keys("Ctrl+Shift+j")
+        self.surf.containing("the last")
+        time.sleep(0.5)
+        self.addCleanup(self.surf.keys, "F12")
+
+    def spot(self, text, dx=2):
+        """A place in a message's text, from its start, on the screen."""
+        surf = self.surf
+        e = surf.containing(text, "label").place()
+        ox, oy = surf.input.geometry(surf.input.windows()[-1])[:2]
+        # (GTK leaves out the padding of what is around it, see Surf.point)
+        return ox + e.x + 12 + dx, oy + e.y + 12 + e.height / 2
+
+    def drag(self, a, b):
+        self.surf.input.drag(*a, *b)
+        time.sleep(0.4)
+
+    def copied(self):
+        """What Ctrl+C copies, pasted into the prompt."""
+        surf = self.surf
+        surf.keys("Ctrl+c")
+        return self.pasted()
+
+    def pasted(self):
+        surf = self.surf
+        time.sleep(0.3)
+        entry = surf.fields("JavaScript")[0]
+        surf.point(entry)
+        surf.keys("Ctrl+a")
+        surf.keys("Ctrl+v")
+        time.sleep(0.4)
+        text = entry.text
+        entry.write("")
+        return text.splitlines()
+
+    def test_from_one_message_into_others(self):
+        self.drag(self.spot("first of all"), self.spot("the third", 40))
+        self.assertEqual(self.copied(), self.ALL[:3])
+        # upwards, begun in an error
+        self.drag(self.spot("an error here", 40), self.spot("first of all", 10))
+        self.assertEqual(self.copied(), self.ALL[:2])
+
+    def test_next_to_the_text(self):
+        # (from an error's icon, and from the empty room behind its text)
+        self.drag(self.spot("an error here", -16), self.spot("an error here", 60))
+        self.assertEqual(self.copied(), self.ALL[1:2])
+        self.drag(self.spot("an error here", 200), self.spot("the last", 200))
+        self.assertEqual(self.copied(), self.ALL[1:])
+
+    def test_a_part_of_a_message(self):
+        self.drag(self.spot("an error here"), self.spot("an error here", 200))
+        self.assertEqual(self.copied(), ["an error here"])
+
+    def test_everything(self):
+        surf = self.surf
+        surf.input.click(*self.spot("an error here"))
+        surf.keys("Ctrl+a")
+        time.sleep(0.3)
+        self.assertEqual(self.copied(), self.ALL)
+
+    def test_past_the_edge(self):
+        """The list scrolls on, as long as the mouse is held there."""
+        surf = self.surf
+        surf.page().js("for (let i = 0; i < 80; i++) console.log('number ' + i + '.'); 0")
+        x, y = self.spot("number 79.")
+        time.sleep(0.5)
+        x, y = self.spot("number 79.")
+        surf.input.move(x, y)
+        surf.input.button(1, 1)
+        top = self.surf.fields("Filter")[0].spot()[1]
+        for at in (y - 60, y - 200, top):
+            surf.input.move(x, at)
+            time.sleep(0.1)
+        time.sleep(5)
+        surf.input.button(1, 0)
+        copied = self.copied()
+        self.assertEqual((len(copied), copied[0]), (84, self.ALL[0]))
+
+    def test_the_menu(self):
+        surf = self.surf
+        surf.input.click(*self.spot("the third"), 3)
+        surf.find("Copy", "menu item").click()
+        surf.gone("Copy", "menu item")
+        self.assertEqual(self.pasted(), self.ALL[2:3])
+        surf.input.click(*self.spot("the third"), 3)
+        surf.find("Select All", "menu item").click()
+        surf.gone("Copy", "menu item")
+        time.sleep(0.4)
+        self.assertEqual(self.copied(), self.ALL)
+        surf.input.click(*self.spot("the third"), 3)
+        surf.find("Clear Console", "menu item").click()
+        surf.gone("the third")
+
+
 class PausesTest(SurfTest):
     """Pauses on requests, events and changes to an element."""
 
