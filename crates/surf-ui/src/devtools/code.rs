@@ -76,7 +76,7 @@ fn shown_parts(text: &str, parts: &[(u32, u32)]) -> Vec<(i32, i32)> {
         }
     }
     found.extend(ends.map(|_| shown));
-    found.chunks_exact(2).map(|p| (p[0], p[1])).filter(|(from, to)| from < to).collect()
+    found.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).filter(|(from, to)| from < to).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
