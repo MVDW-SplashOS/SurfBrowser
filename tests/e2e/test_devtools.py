@@ -5,7 +5,7 @@ import json
 import os
 import time
 
-from surf import SurfTest, own_cef, until
+from surf import S, SurfTest, own_cef, until
 
 
 def press(surf, name, role=None):
@@ -686,8 +686,14 @@ class StorageTest(SurfTest):
     def test_caches(self):
         surf, page = self.surf, self.page
         self.kind(4)
-        surf.point(surf.find(lambda n: n.endswith("/kept"), "list item"), dy=5)
-        until("its text", lambda: any("kept text" in w.text for w in surf.all(role="text") if w.text))
+
+        def chosen():
+            # (again: the list may just be read anew)
+            surf.point(surf.find(lambda n: n.endswith("/kept"), "list item"), dy=5)
+            time.sleep(1)
+            return any("kept text" in w.text for w in surf.all(role="text") if w.text)
+
+        until("its text", chosen)
         surf.click("Delete", "button")
         until("it gone", lambda: page.js("caches.open('shelf').then(c => c.keys()).then(k => k.length)") == 0)
 
@@ -1115,7 +1121,7 @@ class AuditTest(SurfTest):
         surf.go(self.web.url(path))
         surf.keys("F12")
         self.addCleanup(surf.keys, "F12")
-        surf.point(surf.find("Audit", "page tab"))
+        surf.find("Audit", "page tab").click()
         surf.click("Reload and Audit")
         surf.containing("Judged as a computer's page", wait=60)
 
@@ -1128,7 +1134,7 @@ class AuditTest(SurfTest):
         surf.point(reach(surf, "Texts stand out from what is behind them (1)", "label"))
         press(surf, lambda n: n.endswith(" : 1  #faint") and n[0] == "1", "button")
         surf.containing("color: #bbb")
-        self.assertTrue(surf.find("Elements", "page tab").has("SELECTED"))
+        self.assertTrue(surf.find("Elements", "page tab").has(S.SELECTED))
 
     def test_a_good_page(self):
         self.audit("/good")
@@ -1199,7 +1205,7 @@ class ExtensionPanelTest(SurfTest):
         surf.keys("F12")
         tab = surf.find("Tester Host", "page tab")
         time.sleep(1)  # (the row makes room for it)
-        surf.point(tab)
+        tab.click()  # (which may be out of sight)
         dev = self.its_page()
         frame = "document.querySelector('iframe').contentWindow"
         until("the panel", lambda: "in its own world" in (dev.js(f"{frame}?.document.body?.innerText ?? ''") or ""))
