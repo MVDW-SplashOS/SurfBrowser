@@ -1230,14 +1230,14 @@ class ConsoleSelectionTest(SurfTest):
     """Messages of the Console, selected and copied."""
 
     pages = {
-        "/": "<title>Says</title><link rel=icon href=data:,><script src=/a.js></script>",
+        "/": "<title>Says</title><link rel=icon href=data:,><textarea id=t></textarea><script src=/a.js></script>",
         "/a.js": ("text/javascript", "console.log('first of all');\nconsole.error('an error here');\nconsole.log('the third');\n"
                   "console.warn('the last');\n"),
     }  # fmt: skip
     ALL = ["a.js:1 first of all", "a.js:2 an error here", "a.js:3 the third", "a.js:4 the last"]
 
     def setUp(self):
-        self.surf.go(self.web.url("/"))
+        self.page = self.surf.go(self.web.url("/"))
         self.surf.keys("Ctrl+Shift+j")
         self.surf.containing("the last")
         time.sleep(0.5)
@@ -1256,22 +1256,36 @@ class ConsoleSelectionTest(SurfTest):
         time.sleep(0.4)
 
     def copied(self):
-        """What Ctrl+C copies, pasted into the prompt."""
-        surf = self.surf
-        surf.keys("Ctrl+c")
+        """What Ctrl+C copies."""
+        self.surf.keys("Ctrl+c")
         return self.pasted()
 
     def pasted(self):
-        surf = self.surf
+        """The clipboard, pasted into the page (older GTKs do not tell what
+        is in the prompt)."""
+        surf, page = self.surf, self.page
         time.sleep(0.3)
-        entry = surf.fields("JavaScript")[0]
-        surf.point(entry)
-        surf.keys("Ctrl+a")
+        page.js("t.value = ''; 0")
+        # (next to the panel it is not where press() looks for it)
+        surf.press(page, "#t")
+        page.js("t.focus(); 0")
         surf.keys("Ctrl+v")
-        time.sleep(0.4)
-        text = entry.text
-        entry.write("")
-        return text.splitlines()
+        try:
+            until("the text", lambda: page.js("t.value"), 5)
+        except AssertionError:
+            return []
+        return page.js("t.value").splitlines()
+
+    def menu(self, entry):
+        """The right-click menu's entry of that number, from 0 (it opens on
+        the first). With the keyboard: not every GTK tells the accessibility
+        bus what is in there."""
+        self.surf.input.click(*self.spot("the third"), 3)
+        time.sleep(0.7)
+        for _ in range(entry):
+            self.surf.keys("Down")
+        self.surf.keys("Enter")
+        time.sleep(0.7)
 
     def test_from_one_message_into_others(self):
         self.drag(self.spot("first of all"), self.spot("the third", 40))
@@ -1301,7 +1315,7 @@ class ConsoleSelectionTest(SurfTest):
     def test_past_the_edge(self):
         """The list scrolls on, as long as the mouse is held there."""
         surf = self.surf
-        surf.page().js("for (let i = 0; i < 80; i++) console.log('number ' + i + '.'); 0")
+        self.page.js("for (let i = 0; i < 80; i++) console.log('number ' + i + '.'); 0")
         x, y = self.spot("number 79.")
         time.sleep(0.5)
         x, y = self.spot("number 79.")
@@ -1317,19 +1331,12 @@ class ConsoleSelectionTest(SurfTest):
         self.assertEqual((len(copied), copied[0]), (84, self.ALL[0]))
 
     def test_the_menu(self):
-        surf = self.surf
-        surf.input.click(*self.spot("the third"), 3)
-        surf.find("Copy", "menu item").click()
-        surf.gone("Copy", "menu item")
+        self.menu(0)
         self.assertEqual(self.pasted(), self.ALL[2:3])
-        surf.input.click(*self.spot("the third"), 3)
-        surf.find("Select All", "menu item").click()
-        surf.gone("Copy", "menu item")
-        time.sleep(0.4)
+        self.menu(1)
         self.assertEqual(self.copied(), self.ALL)
-        surf.input.click(*self.spot("the third"), 3)
-        surf.find("Clear Console", "menu item").click()
-        surf.gone("the third")
+        self.menu(2)
+        self.surf.gone("the third")
 
 
 class PausesTest(SurfTest):
