@@ -1,21 +1,25 @@
 //! The browser's own DevTools, in GTK and libadwaita (not Chrome's web
 //! front end): Elements, Console, Sources, Network, Performance, Memory,
-//! Application, Device and Audit, and the panels of extensions; docked beside
+//! Application, Device, Animations, Coverage and Audit, and the panels of extensions; docked beside
 //! the page as in Chrome, one per tab. They speak the Chrome DevTools
 //! Protocol to the page (`surf_engine::DevTools`), and to its frames of other
 //! sites and its workers, which have sessions of their own (`page`).
 
+mod animations;
 mod audit;
 mod code;
 mod console;
+mod coverage;
 mod details;
 mod device;
+mod edits;
 mod elements;
 mod extension_panels;
 mod heap;
 mod memory;
 mod network;
 mod page;
+mod pauses;
 mod performance;
 mod remote;
 mod source_map;
@@ -72,6 +76,8 @@ struct Panel {
     memory: Rc<memory::Memory>,
     device: Rc<device::Emulation>,
     audit: Rc<audit::Audit>,
+    animations: Rc<animations::Animations>,
+    coverage: Rc<coverage::Coverage>,
     extensions: Rc<extension_panels::Extensions>,
 }
 
@@ -84,6 +90,8 @@ impl Drop for Panel {
         self.device.forget();
         self.performance.forget();
         self.sources.forget();
+        self.animations.forget();
+        self.coverage.forget();
         // Off again: the page would go on keeping its requests for nobody,
         // and the console tells what was logged before only when it is
         // turned on.
@@ -99,7 +107,8 @@ const DOMAINS: [&str; 7] = ["Page", "DOM", "CSS", "Overlay", "Runtime", "Log", "
 
 /// Turned on by the panels that need them, when they are looked at: a page
 /// runs slower with a debugger, and stops at its `debugger` statements.
-const LATER: [&str; 6] = ["Debugger", "HeapProfiler", "Performance", "DOMStorage", "ServiceWorker", "Audits"];
+const LATER: [&str; 7] =
+    ["Debugger", "Animation", "HeapProfiler", "Performance", "DOMStorage", "ServiceWorker", "Audits"];
 
 /// A tab's dock and its panel.
 type Docked = (glib::WeakRef<gtk::Paned>, Rc<Panel>);
@@ -293,14 +302,16 @@ impl Panel {
         let details = details::Details::new(&elements);
         let console = console::Console::new(page.clone());
         let network = network::Network::new(page.clone(), reload());
-        let sources = sources::Sources::new(page.clone());
+        let sources = sources::Sources::new(page.clone(), reload());
         let performance = performance::Performance::new(page.clone(), reload());
         let memory = memory::Memory::new(page.clone());
         let storage = storage::Storage::new(page.clone());
         let device = device::Emulation::new(page.clone(), Some(view), reload());
         let audit = audit::Audit::new(page.clone(), reload());
+        let animations = animations::Animations::new(page.clone());
+        let coverage = coverage::Coverage::new(page.clone(), reload());
         let stack = adw::ViewStack::new();
-        let all: [(&gtk::Box, &str, &str, &str); 9] = [
+        let all: [(&gtk::Box, &str, &str, &str); 11] = [
             (&elements.root, "elements", "Elements", "view-list-symbolic"),
             (&console.root, "console", "Console", "utilities-terminal-symbolic"),
             (&network.root, "network", "Network", "network-transmit-receive-symbolic"),
@@ -309,6 +320,8 @@ impl Panel {
             (&memory.root, "memory", "Memory", "drive-harddisk-solidstate-symbolic"),
             (&storage.root, "storage", "Application", "folder-symbolic"),
             (&device.root, "device", "Device", "phone-symbolic"),
+            (&animations.root, "animations", "Animations", "media-playback-start-symbolic"),
+            (&coverage.root, "coverage", "Coverage", "view-reveal-symbolic"),
             (&audit.root, "audit", "Audit", "object-select-symbolic"),
         ];
         for (root, name, title, icon) in all {
@@ -346,6 +359,26 @@ impl Panel {
                     e.reveal_backend(&from, node);
                 }
             });
+        }));
+        let (weak_stack, e) = (stack.downgrade(), Rc::downgrade(&elements));
+        *animations.reveal.borrow_mut() = Some(Rc::new(move |session, node| {
+            if let (Some(stack), Some(e)) = (weak_stack.upgrade(), e.upgrade()) {
+                stack.set_visible_child_name("elements");
+                e.reveal_backend(session, node);
+            }
+        }));
+        let s = Rc::downgrade(&sources);
+        *elements.on_break.borrow_mut() = Some(Box::new(move |session, node, change, name| {
+            if let Some(s) = s.upgrade() {
+                s.pause_on_element(session, node, change, name);
+            }
+        }));
+        let (weak_stack, s, c) = (stack.downgrade(), Rc::downgrade(&sources), Rc::downgrade(&coverage));
+        *coverage.show.borrow_mut() = Some(Box::new(move |url| {
+            if let (Some(stack), Some(s), Some(c)) = (weak_stack.upgrade(), s.upgrade(), c.upgrade()) {
+                stack.set_visible_child_name("sources");
+                s.show_unused(url, c.unused(url));
+            }
         }));
         let extensions =
             extension_panels::Extensions::new(view, page.clone(), &stack, &elements, &network, open_source);
@@ -391,6 +424,8 @@ impl Panel {
                 memory,
                 device,
                 audit,
+                animations,
+                coverage,
                 extensions,
             }
         });
@@ -418,13 +453,21 @@ impl Panel {
             self.console.show_places();
         }
         match method.split('.').next().unwrap_or("") {
-            "DOM" | "CSS" | "Overlay" => self.elements.on_event(&session, method, p),
+            "CSS" => {
+                self.elements.on_event(&session, method, p);
+                self.sources.on_event(&session, method, p);
+                self.coverage.on_event(&session, method, p);
+            }
+            "DOM" | "Overlay" => self.elements.on_event(&session, method, p),
+            "Animation" => self.animations.on_event(&session, method, p),
+            "Fetch" => self.sources.on_event(&session, method, p),
             "Runtime" | "Log" => {
                 // (the page's log has what its workers say)
                 if !worker {
                     self.console.on_event(&session, method, p);
                 }
                 self.sources.on_event(&session, method, p);
+                self.coverage.on_event(&session, method, p);
             }
             "Debugger" => self.sources.on_event(&session, method, p),
             "DOMStorage" | "ServiceWorker" => self.storage.on_event(method, p),
@@ -442,6 +485,7 @@ impl Panel {
             "Page.loadEventFired" => {
                 self.performance.loaded();
                 self.audit.loaded();
+                self.sources.loaded();
             }
             // a new page in the tab (not a frame in it): new lists
             "Page.frameNavigated" if p["frame"].get("parentId").is_none() => {
@@ -449,6 +493,8 @@ impl Panel {
                 self.network.navigated(p["frame"]["loaderId"].as_str().unwrap_or(""));
                 self.storage.on_event(method, p);
                 self.audit.navigated();
+                self.animations.clear();
+                self.coverage.navigated();
                 self.extensions.navigated(p["frame"]["url"].as_str().unwrap_or(""));
             }
             _ => {}
@@ -472,6 +518,8 @@ impl Panel {
         self.network.attached(&frame);
         self.memory.attached(&frame);
         self.device.attached(&frame);
+        self.animations.attached(&frame);
+        self.coverage.attached(&frame);
         self.storage.frames_changed();
         if self.audit.root.is_mapped() && !frame.worker {
             frame.session.send("Audits.enable", json!({}));
@@ -485,6 +533,7 @@ impl Panel {
         self.memory.detached(at);
         self.sources.detached(&frame);
         self.elements.detached(&frame);
+        self.coverage.detached(&frame);
         self.storage.frames_changed();
         self.console.show_places();
     }
@@ -514,11 +563,13 @@ mod tests {
             ("elements", elements::Elements::new(page.clone()).root.clone()),
             ("console", console::Console::new(page.clone()).root.clone()),
             ("network", network::Network::new(page.clone(), || {}).root.clone()),
-            ("sources", sources::Sources::new(page.clone()).root.clone()),
+            ("sources", sources::Sources::new(page.clone(), || {}).root.clone()),
             ("performance", performance::Performance::new(page.clone(), || {}).root.clone()),
             ("memory", memory::Memory::new(page.clone()).root.clone()),
             ("storage", storage::Storage::new(page.clone()).root.clone()),
             ("device", device::Emulation::new(page.clone(), None, || {}).root.clone()),
+            ("animations", animations::Animations::new(page.clone()).root.clone()),
+            ("coverage", coverage::Coverage::new(page.clone(), || {}).root.clone()),
             ("audit", audit::Audit::new(page, || {}).root.clone()),
         ]
         .map(|(name, root)| (name, root.measure(gtk::Orientation::Horizontal, -1).0));

@@ -640,7 +640,7 @@ element under the pointer.
   listeners and properties, and what a screen reader says of it. A click on a
   declaration edits it (`styles.rs`), its box switches it off, `+` adds one;
   `:hov` holds the element in a state. Right click: edit it as HTML, copy its
-  HTML or a selector for it, scroll to it, delete it.
+  HTML or a selector for it, scroll to it, pause when it changes, delete it.
 - Console: the page's messages (also those from before it opened), errors
   and failed loads, with objects to open; a JavaScript prompt with history
   and the console helpers (`$0` is the selected element). While the page is
@@ -656,8 +656,11 @@ element under the pointer.
   Ctrl+Alt+B) gives a breakpoint a condition, or has the line write to the
   console instead. Scripts with a source map are shown, and stopped in, as
   they were written (`source_map.rs`); others can be laid out with a
-  statement on each line. Chromium's debugger runs from when the panel is
-  first looked at until DevTools closes.
+  statement on each line. The page can also pause on requests, events and
+  changes to an element (`pauses.rs`). Scripts, style sheets and pages can be
+  changed: Ctrl+S gives the page the new text, now and each time it loads
+  until DevTools closes (`edits.rs`), and any file can be saved. Chromium's
+  debugger runs from when the panel is first looked at until DevTools closes.
 - Performance: how busy the page is, how long it took to load, and
   recordings (also of loading the page): a timeline of what each thread did,
   with its pictures, requests and long tasks (`trace.rs`, `timeline.rs`), and
@@ -672,6 +675,11 @@ element under the pointer.
   as seen with poor eyesight; a slower processor, another place, time zone
   and language; what is painted and what moves. All of it ends when DevTools
   closes.
+- Animations: the animations and transitions that start; all of them slower
+  or standing still, or one at any moment of it, again, or with another
+  duration and delay.
+- Coverage: how much of its scripts and style sheets the page uses, while it
+  is used or as it loads; what is not is marked in Sources.
 - Audit: how fast the page loads, whether everybody can use it, good practice
   and search engines, with a score for each (`audit.js`), and the issues
   Chromium finds. The speed's scores are figured as Lighthouse does, but
@@ -1027,8 +1035,10 @@ engine/README.md), `adblock` changes its matching between versions.
   build with them (release `cef-158.0.7.25`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- DevTools has no code coverage, no breakpoints on elements, events or
-  requests, no editing of scripts or files, and no animation inspector.
+- DevTools: a script that is changed runs once the page loads again
+  (Chromium no longer changes one that runs), and one the page names by its
+  hash (`integrity`) is refused when changed. Files as they were written
+  (from a source map) can be read, not changed.
 - Content blocking: uBO's isolated-world scriptlets run in the page's world
   (see `spikes/adblock`); procedural filters work in the page itself, so
   `:remove-attr` and the like are applied just after the page changes, not

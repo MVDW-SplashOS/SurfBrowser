@@ -1,7 +1,7 @@
 //! The page looked at, with the frames of other sites and the workers in it:
 //! Chromium runs those apart, each with a session of its own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -34,6 +34,10 @@ pub(crate) struct Page {
     pub session: Rc<DevTools>,
     frames: RefCell<Vec<Rc<Frame>>>,
     pub contexts: RefCell<Vec<Context>>,
+    /// Nothing is taken from the cache: as asked for in Network, and while
+    /// files are changed in Sources.
+    pub cache_off: Cell<bool>,
+    pub edited: Cell<bool>,
 }
 
 fn text(v: &Value) -> String {
@@ -42,7 +46,13 @@ fn text(v: &Value) -> String {
 
 impl Page {
     pub fn new(session: DevTools) -> Rc<Self> {
-        Rc::new(Self { session: Rc::new(session), frames: RefCell::default(), contexts: RefCell::default() })
+        Rc::new(Self {
+            session: Rc::new(session),
+            frames: RefCell::default(),
+            contexts: RefCell::default(),
+            cache_off: Cell::new(false),
+            edited: Cell::new(false),
+        })
     }
 
     /// The session an event is from.
@@ -51,6 +61,12 @@ impl Page {
             None => Some(self.session.clone()),
             Some(_) => self.frames.borrow().iter().find(|f| f.session.id() == id).map(|f| f.session.clone()),
         }
+    }
+
+    /// Tells a session whether it may use the cache.
+    pub fn tell_cache(&self, session: &DevTools) {
+        let off = self.cache_off.get() || self.edited.get();
+        session.send("Network.setCacheDisabled", json!({ "cacheDisabled": off }));
     }
 
     /// The page's session and all others.
