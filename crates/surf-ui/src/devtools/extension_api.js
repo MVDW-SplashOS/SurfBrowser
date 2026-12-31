@@ -3,7 +3,6 @@
 // `TAB` and `THEME` come before this; `__surfDevtools` is Surf's ear, and
 // `__surfTell` what it calls.
 (() => {
-  if (location.protocol !== 'chrome-extension:') return;
   const give = (api) => {
     const chrome = (globalThis.chrome ??= {});
     Object.defineProperty(chrome, 'devtools', { value: api, configurable: true, enumerable: true });
@@ -13,12 +12,15 @@
       } catch {}
     }
   };
+  // (also while it is empty still: when a script looks into it by then, the
+  // page that comes gets the same window, and this does not run again)
   if (window !== top) {
     try {
       if (top.__surfApi) give(top.__surfApi);
     } catch {} // (another site's frame)
     return;
   }
+  if (location.protocol !== 'chrome-extension:') return;
 
   const waiting = new Map();
   let last = 0;

@@ -2,9 +2,11 @@
 //! when a source map tells), breakpoints in them, and where the page is when
 //! it is paused: its calls and their variables, step by step. It is
 //! Chromium's debugger, turned on when the panel is first looked at; the
-//! page, its frames of other sites and its workers each have one.
+//! page, its frames of other sites and its workers each have one. Scripts,
+//! style sheets and pages can be changed here (`edits`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,7 +16,10 @@ use serde_json::{Value, json};
 use surf_engine::DevTools;
 
 use super::code::{CodeView, Mark, laid_out, line as line_label};
+use super::coverage::Parts;
+use super::edits::Edits;
 use super::page::{Frame, Page, fetch};
+use super::pauses::{self, Pauses};
 use super::source_map::{MAX_MAP, SourceMap};
 use super::{network, remote};
 
@@ -35,6 +40,9 @@ struct File {
     map: Map,
     /// The script this file is a part of, and its number in that one's map.
     part_of: Option<(String, usize)>,
+    /// The style sheet this is, not a script.
+    style: Option<String>,
+    module: bool,
 }
 
 #[derive(Clone, Default)]
@@ -86,6 +94,9 @@ impl Breakpoint {
 /// (the call's id, and whose debugger it is)
 type OnPause = Box<dyn Fn(Option<(Rc<DevTools>, String)>)>;
 
+/// Shows a text, and whether it is all of a file that can be changed.
+type Shows = Box<dyn FnOnce(&str, bool)>;
+
 pub(crate) struct Sources {
     pub root: gtk::Box,
     page: Rc<Page>,
@@ -122,6 +133,29 @@ pub(crate) struct Sources {
     frames: RefCell<Vec<Value>>,
     /// Hears the call shown while the page is paused, and None when it goes on.
     pub on_pause: RefCell<Option<OnPause>>,
+    pauses: Rc<Pauses>,
+    edits: Edits,
+    reload: Box<dyn Fn()>,
+    /// Style sheets that are listed once the scripts are.
+    sheets: RefCell<Vec<File>>,
+    listed: Cell<bool>,
+    /// The file to show when it comes (back).
+    back: RefCell<Option<String>>,
+    /// The browser's own scripts in the page, by session, and their hashes.
+    ours: RefCell<HashSet<(Option<String>, String)>>,
+    our_hashes: RefCell<HashSet<String>>,
+    /// What of a file was not used.
+    unused: RefCell<Option<(String, Parts)>>,
+    /// The text shown as it is in the page, when it can be changed.
+    text: RefCell<Option<String>>,
+    /// Changes that were not applied yet, by file.
+    drafts: RefCell<HashMap<String, String>>,
+    edit: gtk::Button,
+    save: gtk::Button,
+    edit_bar: gtk::Box,
+    message: gtk::Label,
+    changes: gtk::Box,
+    change_list: gtk::ListBox,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -140,6 +174,9 @@ fn title(url: &str) -> String {
 
 /// Why the page is paused.
 fn reason(p: &Value) -> String {
+    if let Some(why) = pauses::reason(p) {
+        return why;
+    }
     match str_of(p, "reason") {
         "exception" | "promiseRejection" => {
             let what = p.pointer("/data/description").and_then(Value::as_str);
@@ -201,7 +238,7 @@ fn section(title: &str, child: &impl IsA<gtk::Widget>) -> gtk::Box {
 }
 
 impl Sources {
-    pub fn new(page: Rc<Page>) -> Rc<Self> {
+    pub fn new(page: Rc<Page>, reload: impl Fn() + 'static) -> Rc<Self> {
         let names = gtk::StringList::new(&[]);
         let expression =
             gtk::PropertyExpression::new(gtk::StringObject::static_type(), gtk::Expression::NONE, "string");
@@ -243,6 +280,23 @@ impl Sources {
         let find_bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_bottom(6).build();
         find_bar.append(&find);
         find_bar.append(&format);
+        let edit = button("document-edit-symbolic", "Edit This File");
+        let save = button("document-save-symbolic", "Save This File…");
+        edit.set_sensitive(false);
+        find_bar.append(&edit);
+        find_bar.append(&save);
+
+        let message = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).build();
+        message.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        let cancel = gtk::Button::builder().label("Cancel").valign(gtk::Align::Center).build();
+        let apply = gtk::Button::builder().label("Apply").valign(gtk::Align::Center).build();
+        apply.set_tooltip_text(Some("Apply (Ctrl+S)"));
+        apply.add_css_class("suggested-action");
+        let edit_bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_bottom(6).build();
+        edit_bar.append(&message);
+        edit_bar.append(&cancel);
+        edit_bar.append(&apply);
+        edit_bar.set_visible(false);
 
         // set once the panel exists
         let me: Rc<RefCell<std::rc::Weak<Sources>>> = Rc::default();
@@ -260,8 +314,11 @@ impl Sources {
                 }
             },
         );
-        let empty =
-            gtk::Label::builder().label("The page has no scripts").css_classes(["dim-label"]).can_target(false).build();
+        let empty = gtk::Label::builder()
+            .label("The page has no scripts or style sheets")
+            .css_classes(["dim-label"])
+            .can_target(false)
+            .build();
         let overlay = gtk::Overlay::builder().child(&code.root).vexpand(true).build();
         overlay.add_overlay(&empty);
 
@@ -295,6 +352,13 @@ impl Sources {
             .build();
         state.append(&paused_box);
         state.append(&section("Breakpoints", &breakpoint_list));
+        let pauses = Pauses::new(page.clone());
+        state.append(&section("Pause On", &pauses.root));
+        let change_list = list();
+        change_list.set_selection_mode(gtk::SelectionMode::None);
+        let changes = section("Changed Files", &change_list);
+        changes.set_visible(false);
+        state.append(&changes);
         let paned = super::split(
             &overlay,
             &gtk::ScrolledWindow::builder().child(&state).hscrollbar_policy(gtk::PolicyType::Never).build(),
@@ -303,11 +367,29 @@ impl Sources {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         root.append(&bar);
         root.append(&find_bar);
+        root.append(&edit_bar);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&paned);
 
         let sources = Rc::new(Self {
             root,
+            pauses,
+            edits: Edits::new(page.clone()),
+            reload: Box::new(reload),
+            sheets: RefCell::default(),
+            listed: Cell::new(false),
+            back: RefCell::default(),
+            ours: RefCell::default(),
+            our_hashes: RefCell::default(),
+            unused: RefCell::default(),
+            text: RefCell::default(),
+            drafts: RefCell::default(),
+            edit,
+            save,
+            edit_bar,
+            message,
+            changes,
+            change_list,
             page,
             code,
             files: RefCell::default(),
@@ -379,6 +461,50 @@ impl Sources {
             }
         });
         let weak = Rc::downgrade(&sources);
+        sources.edit.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                let shown = s.shown.borrow().clone();
+                let style = shown.is_some() && s.stoppable().is_none();
+                s.set_editing(
+                    true,
+                    if style {
+                        "Changes stay until DevTools closes."
+                    } else {
+                        "Changes stay until DevTools closes. Applying them reloads the page."
+                    },
+                );
+            }
+        });
+        let weak = Rc::downgrade(&sources);
+        sources.save.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.save_shown();
+            }
+        });
+        let weak = Rc::downgrade(&sources);
+        cancel.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.show_as_is();
+            }
+        });
+        let weak = Rc::downgrade(&sources);
+        apply.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.apply();
+            }
+        });
+        // (Ctrl+S, which the window has: it asks here first)
+        let ctrl_s = gio::SimpleAction::new("save", None);
+        let weak = Rc::downgrade(&sources);
+        ctrl_s.connect_activate(move |_, _| {
+            if let Some(s) = weak.upgrade() {
+                if s.code.view.is_editable() { s.apply() } else { s.save_shown() }
+            }
+        });
+        let group = gio::SimpleActionGroup::new();
+        group.add_action(&ctrl_s);
+        sources.root.insert_action_group("sources", Some(&group));
+        let weak = Rc::downgrade(&sources);
         sources.find.connect_activate(move |f| {
             if let Some(s) = weak.upgrade() {
                 let there = s.code.find(&f.text());
@@ -398,6 +524,8 @@ impl Sources {
     /// Before the panel goes: Chromium would keep the breakpoints for the next
     /// one, which knows nothing of them.
     pub fn forget(&self) {
+        self.pauses.forget();
+        self.edits.forget();
         for b in self.breakpoints.take() {
             remove(&b);
         }
@@ -423,12 +551,226 @@ impl Sources {
         let weak = Rc::downgrade(self);
         self.page.session.call("Debugger.enable", json!({}), move |_| {
             // (one that is in no script known now: the page itself)
-            if let Some(s) = weak.upgrade()
-                && let Some((url, line, column)) = s.wanted.take()
-            {
+            let Some(s) = weak.upgrade() else { return };
+            // (after the scripts: those are looked at more)
+            s.listed.set(true);
+            s.sheets.take().into_iter().for_each(|f| s.add_file(f));
+            if let Some((url, line, column)) = s.wanted.take() {
                 s.open(&url, line, column);
             }
         });
+    }
+
+    /// Pauses when something happens to an element, or no longer.
+    pub fn pause_on_element(self: &Rc<Self>, session: &Rc<DevTools>, node: i64, change: &str, name: &str) {
+        self.enable();
+        self.pauses.toggle_element(session, node, change, name);
+    }
+
+    /// Shows a file with what was not used of it marked.
+    pub fn show_unused(self: &Rc<Self>, url: &str, parts: Parts) {
+        *self.unused.borrow_mut() = Some((url.into(), parts));
+        match self.file(url) {
+            Some(at) => {
+                if self.shown.borrow().as_deref() == Some(url) {
+                    // (its text is asked for again)
+                    self.put_aside();
+                    self.shown.take();
+                }
+                self.show_file(at, None);
+            }
+            // (the panel was not looked at before)
+            None => *self.back.borrow_mut() = Some(url.into()),
+        }
+    }
+
+    /// The page is there: a file that did not come back by now will not.
+    pub fn loaded(self: &Rc<Self>) {
+        let (weak, back) = (Rc::downgrade(self), self.back.borrow().clone());
+        // (but for the maps of its scripts)
+        glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            if let Some(s) = weak.upgrade().filter(|s| *s.back.borrow() == back) {
+                s.back.take();
+            }
+        });
+    }
+
+    fn add_file(self: &Rc<Self>, file: File) {
+        // (a page is not taken for the styles in it)
+        if file.style.is_some()
+            && let Some(at) = self.file(&file.url)
+        {
+            let mut files = self.files.borrow_mut();
+            if files[at].style.is_some() {
+                files[at] = file;
+            }
+            return;
+        }
+        self.empty.set_visible(false);
+        let url = file.url.clone();
+        self.files.borrow_mut().push(file);
+        self.names.append(&title(&url));
+        if self.back.borrow().as_deref() == Some(url.as_str()) {
+            self.back.take();
+            let last = self.files.borrow().len() - 1;
+            self.show_file(last, None);
+        }
+    }
+
+    /// Lets the text shown be changed, or no longer.
+    fn set_editing(&self, on: bool, message: &str) {
+        self.code.set_editing(on);
+        self.edit_bar.set_visible(on);
+        self.say(message, false);
+        self.edit.set_sensitive(!on && self.text.borrow().is_some());
+        self.format.set_visible(!on);
+    }
+
+    /// Writes the file shown to one of the user's.
+    fn save_shown(&self) {
+        let url = self.shown.borrow().clone();
+        if let Some(url) = url {
+            super::save_file(&self.root, &network::name_of(&url), self.code.text().into_bytes());
+        }
+    }
+
+    fn say(&self, message: &str, wrong: bool) {
+        self.message.set_label(message);
+        self.message.set_css_classes(if wrong { &["error"] } else { &["dim-label"] });
+    }
+
+    /// The file is shown no longer: what was typed waits for it.
+    fn put_aside(&self) {
+        if self.code.view.is_editable()
+            && let Some(url) = self.shown.borrow().clone()
+        {
+            let text = self.code.text();
+            if self.text.borrow().as_ref() != Some(&text) {
+                self.drafts.borrow_mut().insert(url, text);
+            }
+        }
+        self.text.take();
+        self.set_editing(false, "");
+    }
+
+    /// The file as it is in the page, without what was typed.
+    fn show_as_is(&self) {
+        let text = self.text.borrow().clone();
+        if let (Some(text), Some(url)) = (text, self.shown.borrow().clone()) {
+            self.drafts.borrow_mut().remove(&url);
+            let line = self.code.cursor_line();
+            self.code.set_text(&text);
+            self.code.go_to(line);
+        }
+        self.set_editing(false, "");
+        self.mark_breakpoints();
+        self.mark_here();
+    }
+
+    /// Gives the page what was typed.
+    fn apply(self: &Rc<Self>) {
+        let Some(url) = self.shown.borrow().clone() else { return };
+        let Some(at) = self.file(&url) else { return };
+        let (session, whole, style, module) = {
+            let files = self.files.borrow();
+            let f = &files[at];
+            (f.session.clone(), f.whole, f.style.clone(), f.module)
+        };
+        let text = self.code.text();
+        if self.text.borrow().as_ref() == Some(&text) {
+            return self.show_as_is();
+        }
+        let weak = Rc::downgrade(self);
+        if let Some(id) = style {
+            let params = json!({ "styleSheetId": id, "text": text });
+            return session.call("CSS.setStyleSheetText", params, move |r| match (weak.upgrade(), r) {
+                (Some(s), Ok(_)) => s.applied(&url, text),
+                (Some(s), Err(e)) => s.say(&e, true),
+                _ => {}
+            });
+        }
+        // Chromium cannot change a script that runs: the page loads again,
+        // with the new one.
+        let load = move |s: &Rc<Self>, text: String| {
+            s.applied(&url, text);
+            (s.reload)();
+        };
+        if !whole || module {
+            return load(self, text);
+        }
+        // (whether it is one at all; a module is not read as a script)
+        let params = json!({ "expression": text, "sourceURL": "", "persistScript": false });
+        session.call("Runtime.compileScript", params, move |r| {
+            let Some(s) = weak.upgrade() else { return };
+            match r.as_ref().ok().and_then(|r| r.get("exceptionDetails")) {
+                Some(details) => {
+                    let what = details.pointer("/exception/description").and_then(Value::as_str);
+                    let what = what.unwrap_or(str_of(details, "text")).lines().next().unwrap_or("");
+                    s.say(&format!("Line {}: {what}", number(details, "lineNumber") + 1), true);
+                }
+                None => load(&s, text),
+            }
+        });
+    }
+
+    /// The page has that text now, also when it loads again.
+    fn applied(self: &Rc<Self>, url: &str, text: String) {
+        self.edits.set(url, Some(text.clone()));
+        self.drafts.borrow_mut().remove(url);
+        self.unused.take();
+        // (made of the old one)
+        let laid_out = self.file(&format!("{url}{LAID_OUT}"));
+        if let Some(at) = laid_out {
+            self.remove_file(at);
+            if let Some(at) = self.file(url) {
+                self.files.borrow_mut()[at].map = Map::None;
+            }
+        }
+        self.show_changes();
+        if self.shown.borrow().as_deref() == Some(url) {
+            *self.text.borrow_mut() = Some(text);
+            self.show_as_is();
+            self.format.set_sensitive(self.file(url).is_some_and(|at| {
+                let f = &self.files.borrow()[at];
+                f.whole && f.style.is_none()
+            }));
+        }
+    }
+
+    fn show_changes(self: &Rc<Self>) {
+        super::empty(&self.change_list);
+        self.changes.set_visible(self.edits.any());
+        for url in self.edits.urls() {
+            let row = gtk::Box::builder().spacing(6).margin_start(8).margin_end(2).build();
+            let label = line_label(&network::name_of(&url));
+            label.set_tooltip_text(Some(&url));
+            label.set_hexpand(true);
+            row.append(&label);
+            let undo = crate::ui::row_button("edit-undo-symbolic", "Undo Changes and Reload");
+            let weak = Rc::downgrade(self);
+            undo.connect_clicked(move |_| {
+                if let Some(s) = weak.upgrade() {
+                    s.edits.set(&url, None);
+                    s.show_changes();
+                    (s.reload)();
+                }
+            });
+            row.append(&undo);
+            self.change_list.append(&gtk::ListBoxRow::builder().child(&row).activatable(false).build());
+        }
+    }
+
+    fn remove_file(&self, at: usize) {
+        let gone = self.files.borrow_mut().remove(at);
+        if self.shown.borrow().as_deref() == Some(gone.url.as_str()) {
+            self.request.set(self.request.get() + 1);
+            self.put_aside();
+            self.shown.take();
+            self.code.set_text("");
+            self.mark_breakpoints();
+        }
+        self.names.remove(at as u32);
+        self.empty.set_visible(self.files.borrow().is_empty());
     }
 
     /// A frame or worker that came: it pauses where the others do.
@@ -438,6 +780,10 @@ impl Sources {
         }
         frame.session.send("Debugger.enable", json!({}));
         self.watch_exceptions(&frame.session);
+        self.pauses.attached(&frame.session);
+        if self.edits.any() {
+            self.edits.watch(&frame.session);
+        }
         let numbers: Vec<u64> = self.breakpoints.borrow().iter().map(|b| b.number).collect();
         numbers.into_iter().for_each(|n| self.set_in(&frame.session, n));
     }
@@ -454,26 +800,16 @@ impl Sources {
 
     /// The files of a session are gone.
     fn drop_files(&self, session: &DevTools) {
-        let shown = self.shown.borrow().clone();
+        self.sheets.borrow_mut().retain(|f| f.session.id() != session.id());
         let mut at = 0;
         loop {
             let next = self.files.borrow().get(at).map(|f| f.session.id() == session.id());
             match next {
                 None => break,
                 Some(false) => at += 1,
-                Some(true) => {
-                    let gone = self.files.borrow_mut().remove(at);
-                    if shown.as_deref() == Some(gone.url.as_str()) {
-                        self.request.set(self.request.get() + 1);
-                        self.shown.take();
-                        self.code.set_text("");
-                        self.mark_breakpoints();
-                    }
-                    self.names.remove(at as u32);
-                }
+                Some(true) => self.remove_file(at),
             }
         }
-        self.empty.set_visible(self.files.borrow().is_empty());
     }
 
     fn file(&self, url: &str) -> Option<usize> {
@@ -515,7 +851,7 @@ impl Sources {
     }
 
     fn show_file(self: &Rc<Self>, at: usize, place: Option<(u32, u32)>) {
-        let (url, session, script, frame, whole, start, part) = match self.files.borrow().get(at) {
+        let (url, session, script, frame, whole, start, part, style) = match self.files.borrow().get(at) {
             Some(f) => (
                 f.url.clone(),
                 f.session.clone(),
@@ -524,6 +860,7 @@ impl Sources {
                 f.whole,
                 f.start,
                 f.part_of.clone(),
+                f.style.clone(),
             ),
             None => return,
         };
@@ -537,15 +874,24 @@ impl Sources {
         if self.shown.borrow().as_deref() == Some(url.as_str()) {
             return self.arrive();
         }
-        self.format.set_sensitive(whole && part.is_none());
+        self.put_aside();
+        self.format.set_sensitive(whole && part.is_none() && style.is_none());
         let request = self.request.get() + 1;
         self.request.set(request);
         let show = {
             let (weak, url) = (Rc::downgrade(self), url.clone());
-            move |text: &str| {
+            // (`all`: it is all of a file that can be changed)
+            move |text: &str, all: bool| {
                 let Some(s) = weak.upgrade().filter(|s| s.request.get() == request) else { return };
-                s.code.set_text(text);
+                let draft = s.drafts.borrow_mut().remove(&url).filter(|_| all);
+                s.code.set_text(draft.as_deref().unwrap_or(text));
                 *s.shown.borrow_mut() = Some(url.clone());
+                *s.text.borrow_mut() = all.then(|| text.to_string());
+                s.set_editing(draft.is_some(), "These changes are not applied yet.");
+                let unused = s.unused.borrow();
+                if let Some((_, parts)) = unused.as_ref().filter(|(of, _)| all && whole && *of == url) {
+                    s.code.set_unused(text, parts);
+                }
                 s.mark_breakpoints();
                 s.mark_here();
                 s.arrive();
@@ -554,26 +900,38 @@ impl Sources {
         if let Some((of, number)) = part {
             let map = self.file(&of).and_then(|at| self.files.borrow()[at].map.get().cloned());
             return match map.as_ref().and_then(|m| m.sources[number].text.as_deref()) {
-                Some(text) => show(text),
+                Some(text) => show(text, false),
                 None => fetch(session, &frame, &url, move |r| match r {
-                    Ok(text) => show(&String::from_utf8_lossy(&text)),
-                    Err(e) => show(&format!("// {e}")),
+                    Ok(text) => show(&String::from_utf8_lossy(&text), false),
+                    Err(e) => show(&format!("// {e}"), false),
                 }),
             };
         }
+        if let Some(id) = style {
+            return session.call("CSS.getStyleSheetText", json!({ "styleSheetId": id }), move |r| match r {
+                Ok(r) => show(str_of(&r, "text"), true),
+                Err(e) => show(&format!("/* {e} */"), false),
+            });
+        }
         // the script alone, at its place in the page
         let d = session.clone();
-        let script_source = move |show: Box<dyn FnOnce(&str)>| {
+        let script_source = move |show: Shows| {
             d.call("Debugger.getScriptSource", json!({ "scriptId": script }), move |r| match r {
-                Ok(r) => show(&format!("{}{}", "\n".repeat(start.max(0) as usize), str_of(&r, "scriptSource"))),
-                Err(e) => show(&format!("// {e}")),
+                Ok(r) if whole => show(str_of(&r, "scriptSource"), true),
+                Ok(r) => {
+                    let text = format!("{}{}", "\n".repeat(start.max(0) as usize), str_of(&r, "scriptSource"));
+                    show(&text, false);
+                }
+                Err(e) => show(&format!("// {e}"), false),
             });
         };
         if whole {
             return script_source(Box::new(show));
         }
         session.call("Page.getResourceContent", json!({ "frameId": frame, "url": url }), move |r| match r {
-            Ok(r) if !r.get("base64Encoded").and_then(Value::as_bool).unwrap_or(false) => show(str_of(&r, "content")),
+            Ok(r) if !r.get("base64Encoded").and_then(Value::as_bool).unwrap_or(false) => {
+                show(str_of(&r, "content"), true)
+            }
             _ => script_source(Box::new(show)),
         });
     }
@@ -641,15 +999,16 @@ impl Sources {
                 start: 0,
                 map: Map::None,
                 part_of: Some((url.to_string(), number)),
+                style: None,
+                module: false,
             };
             match there {
                 // (one that is in several scripts: where it was found first)
                 Some(there) if files[there].part_of.as_ref().is_some_and(|p| p.0 == url) => files[there] = file,
                 Some(_) => {}
                 None => {
-                    files.push(file);
                     drop(files);
-                    self.names.append(&title(&source));
+                    self.add_file(file);
                 }
             }
         }
@@ -703,8 +1062,15 @@ impl Sources {
         breakpoints.iter().find(|b| b.url == url && (b.line == line || b.line == moved && b.at == at)).cloned()
     }
 
+    /// The file shown, when a breakpoint can be in it.
+    fn stoppable(&self) -> Option<String> {
+        let url = self.shown.borrow().clone()?;
+        let style = self.file(&url).is_some_and(|at| self.files.borrow()[at].style.is_some());
+        (!style).then_some(url)
+    }
+
     fn toggle_breakpoint(self: &Rc<Self>, line: u32) {
-        let Some(url) = self.shown.borrow().clone() else { return };
+        let Some(url) = self.stoppable() else { return };
         match self.breakpoint_at(&url, line) {
             Some(b) => self.remove_breakpoint(b.number),
             None => self.add_breakpoint(url, line, Mark::Pause, String::new()),
@@ -771,7 +1137,7 @@ impl Sources {
 
     /// Asks when to pause at a line, or what to write there.
     fn ask_condition(self: &Rc<Self>, line: u32, place: &gdk::Rectangle) {
-        let Some(url) = self.shown.borrow().clone() else { return };
+        let Some(url) = self.stoppable() else { return };
         let old = self.breakpoint_at(&url, line);
         let content = crate::ui::popover_content(280);
         let kinds = gtk::DropDown::from_strings(&["Pause When", "Write to the Console"]);
@@ -959,6 +1325,15 @@ impl Sources {
             "Debugger.scriptParsed" => {
                 let url = str_of(p, "url");
                 if url.is_empty() {
+                    // No address, and no script of the page made it (as with
+                    // `eval`): the browser's. (Unless it is in a frame that
+                    // a script makes: known by its hash there.)
+                    let hash = str_of(p, "hash");
+                    if p.get("stackTrace").is_none() || self.our_hashes.borrow().contains(hash) {
+                        self.our_hashes.borrow_mut().insert(hash.into());
+                        let key = (from.id().map(str::to_string), str_of(p, "scriptId").to_string());
+                        self.ours.borrow_mut().insert(key);
+                    }
                     return;
                 }
                 let start = number(p, "startLine");
@@ -975,6 +1350,8 @@ impl Sources {
                     start,
                     map: Map::None,
                     part_of: None,
+                    style: None,
+                    module: p["isModule"] == true,
                 };
                 let map = Some(str_of(p, "sourceMapURL")).filter(|m| !m.is_empty() && file.whole);
                 let at = match self.file(url) {
@@ -987,9 +1364,7 @@ impl Sources {
                         at
                     }
                     None => {
-                        self.empty.set_visible(false);
-                        self.files.borrow_mut().push(file);
-                        self.names.append(&title(url));
+                        self.add_file(file);
                         self.files.borrow().len() - 1
                     }
                 };
@@ -1002,6 +1377,12 @@ impl Sources {
                 }
             }
             "Debugger.paused" => {
+                // (an event the page is to pause on, heard by the browser)
+                let script = p.pointer("/callFrames/0/location/scriptId").and_then(Value::as_str);
+                let key = (from.id().map(str::to_string), script.unwrap_or("").to_string());
+                if pauses::reason(p).is_some() && self.ours.borrow().contains(&key) {
+                    return from.send("Debugger.resume", json!({}));
+                }
                 let frames = p.get("callFrames").and_then(Value::as_array).cloned().unwrap_or_default();
                 self.status.set_label(&reason(p));
                 self.calls.remove_all();
@@ -1027,8 +1408,46 @@ impl Sources {
                 }
                 from.send("Overlay.setPausedInDebuggerMessage", json!({}));
             }
+            "Fetch.requestPaused" => self.edits.paused(from, p),
+            "CSS.styleSheetAdded" => {
+                let header = &p["header"];
+                let url = str_of(header, "sourceURL");
+                let of_page = str_of(header, "origin") == "regular" && header["isInline"] != true;
+                if url.is_empty() || !of_page {
+                    return;
+                }
+                let file = File {
+                    url: url.into(),
+                    session: from.clone(),
+                    script: String::new(),
+                    frame: str_of(header, "frameId").into(),
+                    whole: true,
+                    start: 0,
+                    map: Map::None,
+                    part_of: None,
+                    style: Some(str_of(header, "styleSheetId").into()),
+                    module: false,
+                };
+                if self.listed.get() { self.add_file(file) } else { self.sheets.borrow_mut().push(file) }
+            }
+            "CSS.styleSheetRemoved" => {
+                let id = str_of(p, "styleSheetId");
+                let gone = |f: &File| f.style.as_deref() == Some(id) && f.session.id() == from.id();
+                self.sheets.borrow_mut().retain(|f| !gone(f));
+                let at = self.files.borrow().iter().position(gone);
+                if let Some(at) = at {
+                    self.remove_file(at);
+                }
+            }
             // another page: other scripts (the breakpoints stay, by URL)
             "Runtime.executionContextsCleared" => {
+                let shown = self.shown.borrow().clone();
+                if shown.is_some() && from.id().is_none() {
+                    *self.back.borrow_mut() = shown;
+                }
+                self.unused.take();
+                self.ours.borrow_mut().retain(|(session, _)| session.as_deref() != from.id());
+                self.pauses.left(from);
                 self.drop_files(from);
                 if self.paused.borrow().as_ref().is_some_and(|s| s.id() == from.id()) {
                     self.set_paused(None);
@@ -1078,9 +1497,64 @@ mod tests {
     }
 
     #[gtk::test]
+    fn no_pause_in_what_is_not_the_pages() {
+        adw::init().unwrap();
+        let s = Sources::new(Page::new(DevTools::without_page()), || {});
+        let session = s.page.session.clone();
+        let parsed = [
+            json!({"scriptId": "1", "url": "", "hash": "a"}),
+            json!({"scriptId": "2", "url": "", "hash": "b", "stackTrace": {"callFrames": []}}),
+            json!({"scriptId": "3", "url": "", "hash": "a", "stackTrace": {"callFrames": []}}),
+        ];
+        parsed.iter().for_each(|p| s.on_event(&session, "Debugger.scriptParsed", p));
+        let paused = |script: &str, reason: &str| {
+            json!({"reason": reason, "data": {"eventName": "listener:click"},
+                "callFrames": [{"url": "", "location": {"scriptId": script}, "functionName": "f"}]})
+        };
+        for browsers in ["1", "3"] {
+            s.on_event(&session, "Debugger.paused", &paused(browsers, "EventListener"));
+            assert!(s.paused.borrow().is_none());
+        }
+        s.on_event(&session, "Debugger.paused", &paused("2", "EventListener"));
+        assert!(s.paused.borrow().is_some());
+    }
+
+    #[gtk::test]
+    fn a_file_that_is_changed() {
+        adw::init().unwrap();
+        let s = Sources::new(Page::new(DevTools::without_page()), || {});
+        let session = s.page.session.clone();
+        let sheet = |id: &str, inline: bool| {
+            json!({"header": {"origin": "regular", "sourceURL": "https://a.example/s.css", "styleSheetId": id,
+                "isInline": inline}})
+        };
+        s.on_event(&session, "CSS.styleSheetAdded", &sheet("1", true));
+        assert!(s.sheets.borrow().is_empty());
+        s.on_event(&session, "CSS.styleSheetAdded", &sheet("2", false));
+        // (listed after the scripts)
+        assert!(s.files.borrow().is_empty());
+        s.listed.set(true);
+        s.sheets.take().into_iter().for_each(|f| s.add_file(f));
+        *s.shown.borrow_mut() = Some("https://a.example/s.css".into());
+        *s.text.borrow_mut() = Some("p {}".into());
+        s.code.set_text("p {}");
+        assert!(s.stoppable().is_none());
+        s.set_editing(true, "");
+        s.code.view.buffer().set_text("b {}");
+        // what was typed waits while another file is shown
+        s.put_aside();
+        assert_eq!(s.drafts.borrow().get("https://a.example/s.css").map(String::as_str), Some("b {}"));
+        s.applied("https://a.example/s.css", "b {}".into());
+        assert!(s.drafts.borrow().is_empty() && s.changes.is_visible());
+        assert_eq!(s.edits.get("https://a.example/s.css").as_deref(), Some("b {}"));
+        s.on_event(&session, "CSS.styleSheetRemoved", &json!({"styleSheetId": "2"}));
+        assert!(s.files.borrow().is_empty() && s.shown.borrow().is_none());
+    }
+
+    #[gtk::test]
     fn a_page_that_pauses() {
         adw::init().unwrap();
-        let sources = Sources::new(Page::new(DevTools::without_page()));
+        let sources = Sources::new(Page::new(DevTools::without_page()), || {});
         let page = sources.page.session.clone();
         let calls = Rc::new(RefCell::new(Vec::new()));
         let c = calls.clone();
@@ -1117,7 +1591,7 @@ mod tests {
     #[gtk::test]
     fn the_files_a_script_was_made_of() {
         adw::init().unwrap();
-        let sources = Sources::new(Page::new(DevTools::without_page()));
+        let sources = Sources::new(Page::new(DevTools::without_page()), || {});
         let page = sources.page.session.clone();
         let url = "https://a.example/js/app.js";
         sources.on_event(

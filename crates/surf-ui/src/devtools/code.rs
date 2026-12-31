@@ -1,7 +1,7 @@
 //! A source text with line numbers, breakpoints beside them and JavaScript's
 //! colours: what the Sources panel shows a script in.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -35,6 +35,48 @@ fn broken_up(text: &str) -> (String, Vec<u32>) {
         }
     }
     (out, lines)
+}
+
+/// The line each of the lines shown is a part of.
+fn lines_of(buffer: &gtk::TextBuffer) -> Vec<u32> {
+    let broken = buffer.tag_table().lookup("broken");
+    let mut number = 0;
+    let line = |at: i32| {
+        let mut end = buffer.iter_at_line(at)?;
+        // (the end of the line before)
+        if at > 0 && end.backward_char() && !broken.as_ref().is_some_and(|t| end.has_tag(t)) {
+            number += 1;
+        }
+        Some(number)
+    };
+    (0..buffer.line_count()).map_while(line).collect()
+}
+
+/// Where parts of a text (in UTF-16 units, in order) are in what
+/// `broken_up` makes of it (in characters).
+fn shown_parts(text: &str, parts: &[(u32, u32)]) -> Vec<(i32, i32)> {
+    let mut ends = parts.iter().flat_map(|(from, to)| [*from, *to]).peekable();
+    let mut found = Vec::new();
+    let (mut unit, mut shown) = (0, 0);
+    'lines: for line in text.split_inclusive('\n') {
+        let kept = line.trim_end_matches('\n').trim_end_matches('\r').chars().count();
+        for (n, c) in line.chars().enumerate() {
+            while ends.next_if(|end| *end <= unit).is_some() {
+                found.push(shown);
+            }
+            if ends.peek().is_none() {
+                break 'lines;
+            }
+            // (one more where a long line is broken)
+            if n > 0 && n < kept && n % MAX_LINE == 0 {
+                shown += 1;
+            }
+            unit += c.len_utf16() as u32;
+            shown += i32::from(n < kept || c == '\n');
+        }
+    }
+    found.extend(ends.map(|_| shown));
+    found.chunks_exact(2).map(|p| (p[0], p[1])).filter(|(from, to)| from < to).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -379,6 +421,7 @@ pub(crate) struct CodeView {
     pub root: gtk::ScrolledWindow,
     pub view: gtk::TextView,
     gutter: Gutter,
+    editing: Rc<Cell<bool>>,
 }
 
 fn colours() -> [(&'static str, &'static str); 4] {
@@ -390,12 +433,43 @@ fn colours() -> [(&'static str, &'static str); 4] {
 }
 
 impl CodeView {
-    /// All of the text.
-    #[cfg(test)]
+    /// All of the text, its long lines whole.
     pub fn text(&self) -> String {
         let buffer = self.view.buffer();
+        let (mut at, end) = buffer.bounds();
+        let Some(tag) = buffer.tag_table().lookup("broken") else { return String::new() };
+        let mut text = String::new();
+        while at < end {
+            let mut to = at;
+            if !to.forward_to_tag_toggle(Some(&tag)) {
+                to = end;
+            }
+            if !at.has_tag(&tag) {
+                text.push_str(&buffer.text(&at, &to, true));
+            }
+            at = to;
+        }
+        text
+    }
+
+    /// Lets the text be changed, or no longer.
+    pub fn set_editing(&self, on: bool) {
+        self.editing.set(on);
+        self.view.set_editable(on);
+        if on {
+            self.view.grab_focus();
+        }
+    }
+
+    /// Marks what of the text was not used. (`text`: as it was given, whose
+    /// parts these are, in UTF-16 units.)
+    pub fn set_unused(&self, text: &str, parts: &[(u32, u32)]) {
+        let buffer = self.view.buffer();
         let (start, end) = buffer.bounds();
-        buffer.text(&start, &end, true).into()
+        buffer.remove_tag_by_name("unused", &start, &end);
+        for (from, to) in shown_parts(text, parts) {
+            buffer.apply_tag_by_name("unused", &buffer.iter_at_offset(from), &buffer.iter_at_offset(to));
+        }
     }
 
     /// `toggle` hears of a line (from 0) whose number was clicked, or that
@@ -411,6 +485,9 @@ impl CodeView {
         }
         let here = gdk::RGBA::new(0.96, 0.76, 0.07, 0.3);
         buffer.create_tag(Some("here"), &[("paragraph-background-rgba", &here)]);
+        buffer.create_tag(Some("unused"), &[("background-rgba", &gdk::RGBA::new(0.88, 0.11, 0.14, 0.18))]);
+        // (on the line ends that are not the text's own)
+        buffer.create_tag(Some("broken"), &[]);
         let gutter: Gutter = glib::Object::builder()
             .property("css-classes", ["monospace"].as_slice())
             .property(
@@ -463,13 +540,31 @@ impl CodeView {
             glib::Propagation::Stop
         });
         view.add_controller(keys);
-        Rc::new(Self { root, view, gutter })
+        let editing = Rc::new(Cell::new(false));
+        let (g, e) = (gutter.downgrade(), editing.clone());
+        buffer.connect_changed(move |buffer| {
+            // the lines are others by now
+            if let Some(g) = g.upgrade().filter(|_| e.get()) {
+                *g.imp().lines.borrow_mut() = lines_of(buffer);
+                g.queue_resize();
+            }
+        });
+        Rc::new(Self { root, view, gutter, editing })
     }
 
     pub fn set_text(&self, text: &str) {
         let (text, lines) = broken_up(text);
         let buffer = self.view.buffer();
         buffer.set_text(&text);
+        for (at, pair) in lines.windows(2).enumerate() {
+            if pair[0] == pair[1]
+                && let Some(next) = buffer.iter_at_line(at as i32 + 1)
+            {
+                let mut end = next;
+                end.backward_char();
+                buffer.apply_tag_by_name("broken", &end, &next);
+            }
+        }
         *self.gutter.imp().lines.borrow_mut() = lines;
         self.gutter.queue_resize();
         if text.len() <= MAX_COLOURED {
@@ -490,6 +585,13 @@ impl CodeView {
     pub fn set_marks(&self, marks: HashMap<u32, Mark>) {
         *self.gutter.imp().marks.borrow_mut() = marks;
         self.gutter.queue_draw();
+    }
+
+    /// The line of the source with the cursor.
+    pub fn cursor_line(&self) -> u32 {
+        let buffer = self.view.buffer();
+        let at = buffer.iter_at_mark(&buffer.get_insert()).line();
+        self.gutter.imp().lines.borrow().get(at as usize).copied().unwrap_or(0)
     }
 
     /// Scrolls to a line of the source (from 0) and puts the cursor there.
@@ -558,6 +660,35 @@ mod tests {
         assert_eq!(broken_up("a\r\nb\n"), ("a\nb\n".into(), vec![0, 1, 2]));
         assert_eq!(broken_up(&long), (long.clone(), vec![0]));
         assert_eq!(broken_up(&format!("a\n{long}b\nc")), (format!("a\n{long}\nb\nc"), vec![0, 1, 1, 2]));
+    }
+
+    #[test]
+    fn parts_as_they_are_shown() {
+        // (a pair of UTF-16 units is one character, a "\r" is not shown)
+        assert_eq!(shown_parts("a😀b\r\ncd", &[(1, 3), (6, 8)]), [(1, 2), (4, 6)]);
+        let long = "x".repeat(MAX_LINE + 5);
+        let end = MAX_LINE as i32;
+        assert_eq!(shown_parts(&long, &[(end as u32 + 1, end as u32 + 5)]), [(end + 2, end + 6)]);
+        assert_eq!(shown_parts("ab", &[(0, 99)]), [(0, 2)]);
+    }
+
+    #[gtk::test]
+    fn a_text_that_is_changed() {
+        let code = CodeView::new(|_| {}, |_, _| {});
+        let long = "é".repeat(MAX_LINE * 2 + 3);
+        let text = format!("a\n{long}\nb\n");
+        code.set_text(&text);
+        assert_eq!(code.text(), text);
+        code.set_editing(true);
+        let buffer = code.view.buffer();
+        // at the end of a part of the long line, and a line more above
+        let mut at = buffer.iter_at_line(2).unwrap();
+        at.backward_char();
+        buffer.insert(&mut at, "Z");
+        buffer.insert(&mut buffer.start_iter(), "new\n");
+        assert_eq!(code.text().matches('\n').count(), 4);
+        assert!(code.text().contains("éZé"));
+        assert_eq!(*code.gutter.imp().lines.borrow(), [0, 1, 2, 2, 2, 3, 4]);
     }
 
     #[test]

@@ -198,10 +198,6 @@ impl Request {
     }
 }
 
-fn set_cache(session: &DevTools, on: bool) {
-    session.send("Network.setCacheDisabled", json!({ "cacheDisabled": !on }));
-}
-
 /// Makes the network as slow as one of the `SPEEDS`.
 fn set_speed(session: &DevTools, at: u32) {
     let (name, latency, down, up) = SPEEDS[(at as usize).min(SPEEDS.len() - 1)];
@@ -467,7 +463,8 @@ impl Network {
         super::name(&options, "Network Options");
         let pages = page.clone();
         no_cache.connect_toggled(move |b| {
-            pages.all().iter().for_each(|s| set_cache(s, !b.is_active()));
+            pages.cache_off.set(b.is_active());
+            pages.all().iter().for_each(|s| pages.tell_cache(s));
         });
         let (pages, o) = (page.clone(), options.downgrade());
         speed.connect_selected_notify(move |d| {
@@ -730,7 +727,7 @@ impl Network {
     /// A frame or worker that came: as slow as the page.
     pub fn attached(&self, frame: &Frame) {
         if self.no_cache.is_active() {
-            set_cache(&frame.session, false);
+            self.page.tell_cache(&frame.session);
         }
         if self.speed.selected() != 0 {
             set_speed(&frame.session, self.speed.selected());

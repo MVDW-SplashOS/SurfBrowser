@@ -5,7 +5,7 @@ import json
 import os
 import time
 
-from surf import SurfTest, own_cef, until
+from surf import S, SurfTest, own_cef, until
 
 
 def press(surf, name, role=None):
@@ -686,8 +686,14 @@ class StorageTest(SurfTest):
     def test_caches(self):
         surf, page = self.surf, self.page
         self.kind(4)
-        surf.point(surf.find(lambda n: n.endswith("/kept"), "list item"), dy=5)
-        until("its text", lambda: any("kept text" in w.text for w in surf.all(role="text") if w.text))
+
+        def chosen():
+            # (again: the list may just be read anew)
+            surf.point(surf.find(lambda n: n.endswith("/kept"), "list item"), dy=5)
+            time.sleep(1)
+            return any("kept text" in w.text for w in surf.all(role="text") if w.text)
+
+        until("its text", chosen)
         surf.click("Delete", "button")
         until("it gone", lambda: page.js("caches.open('shelf').then(c => c.keys()).then(k => k.length)") == 0)
 
@@ -1115,7 +1121,7 @@ class AuditTest(SurfTest):
         surf.go(self.web.url(path))
         surf.keys("F12")
         self.addCleanup(surf.keys, "F12")
-        surf.point(surf.find("Audit", "page tab"))
+        surf.find("Audit", "page tab").click()
         surf.click("Reload and Audit")
         surf.containing("Judged as a computer's page", wait=60)
 
@@ -1128,7 +1134,7 @@ class AuditTest(SurfTest):
         surf.point(reach(surf, "Texts stand out from what is behind them (1)", "label"))
         press(surf, lambda n: n.endswith(" : 1  #faint") and n[0] == "1", "button")
         surf.containing("color: #bbb")
-        self.assertTrue(surf.find("Elements", "page tab").has("SELECTED"))
+        self.assertTrue(surf.find("Elements", "page tab").has(S.SELECTED))
 
     def test_a_good_page(self):
         self.audit("/good")
@@ -1199,7 +1205,7 @@ class ExtensionPanelTest(SurfTest):
         surf.keys("F12")
         tab = surf.find("Tester Host", "page tab")
         time.sleep(1)  # (the row makes room for it)
-        surf.point(tab)
+        tab.click()  # (which may be out of sight)
         dev = self.its_page()
         frame = "document.querySelector('iframe').contentWindow"
         until("the panel", lambda: "in its own world" in (dev.js(f"{frame}?.document.body?.innerText ?? ''") or ""))
@@ -1218,3 +1224,210 @@ class ExtensionPanelTest(SurfTest):
         until("the other page", lambda: dev.js("document.title").endswith("/two"))
         surf.keys("F12")
         until("its page gone", lambda: not any(t["url"].endswith("/dev.html") for t in surf.targets() + surf.targets("other")))
+
+
+class PausesTest(SurfTest):
+    """Pauses on requests, events and changes to an element."""
+
+    pages = {
+        "/": "<!doctype html><title>Pauses</title><body><p id=p>text</p><button id=b>press</button>"
+        "<script src=/a.js></script>",
+        "/a.js": ("text/javascript", "b.onclick = () => { window.pressed = 1 };\n"
+                  "function ask() {\n  return fetch('/data/list');\n}\n"
+                  "function change() {\n  p.className = 'new';\n  window.changed = 1;\n}\n"),
+        "/data/list": ("application/json", "[]"),
+    }  # fmt: skip
+
+    def setUp(self):
+        self.page = self.surf.go(self.web.url("/"))
+        self.surf.keys("F12")
+        self.surf.point(self.surf.find("Sources", "page tab"))
+        until("the script", lambda: "function ask" in self.surf.find("Source").text)
+        self.addCleanup(self.surf.keys, "F12")
+
+    def resume(self):
+        self.surf.click("Resume")
+        self.surf.gone(lambda n: n.startswith("Paused"))
+
+    def test_a_request(self):
+        surf, page = self.surf, self.page
+        enter(surf, "Part of a Request's Address", "data/")
+        surf.containing("Requests with data/")
+        page.js("setTimeout(() => ask().then(() => window.asked = 1)); 0")
+        surf.containing("Paused on a request: ")
+        surf.containing("ask  a.js:3")
+        self.resume()
+        until("the answer", lambda: page.js("window.asked") == 1)
+        surf.click("Do Not Pause on This")
+        surf.gone("Requests with data/")
+        time.sleep(0.5)
+        page.js("window.asked = 0; setTimeout(() => ask().then(() => window.asked = 2)); 0")
+        until("the answer", lambda: page.js("window.asked") == 2)
+
+    def test_an_event(self):
+        surf, page = self.surf, self.page
+        surf.find("Events to Pause On", "toggle button").click()
+        time.sleep(0.5)
+        # (Mouse is the first there, click the first in it)
+        surf.keys("Enter")
+        surf.find("click", "check box")
+        surf.keys("Tab")
+        surf.keys("space")
+        surf.keys("Esc")
+        surf.containing("Events (1)")
+        page.js("setTimeout(() => b.click()); 0")
+        surf.containing("Paused on event: click")
+        self.resume()
+        until("the click", lambda: page.js("window.pressed") == 1)
+
+    def test_an_element(self):
+        surf, page = self.surf, self.page
+        surf.point(surf.find("Elements", "page tab"))
+        enter(surf, "Find Text, Selector or XPath", "body > p")
+        surf.containing("1 of 1")
+        time.sleep(1)
+        # (Pause When is the fifth, attributes the second in it)
+        surf.point(surf.containing("<p id="), 3, dy=8)
+        time.sleep(0.5)
+        for _ in range(4):
+            surf.keys("Down")
+        surf.keys("Enter")
+        time.sleep(0.7)
+        press(surf, "Its Attributes Change")
+        surf.point(surf.find("Sources", "page tab"))
+        surf.containing("attributes of <p#p>")
+        page.js("setTimeout(change); 0")
+        surf.containing("Paused: an element's attribute changes")
+        surf.containing("change  a.js:6")
+        self.resume()
+        until("the change", lambda: page.js("window.changed") == 1)
+
+
+class EditedFilesTest(SurfTest):
+    """Scripts, style sheets and pages changed in Sources."""
+
+    pages = {
+        "/": "<!doctype html><title>Files</title><link rel=stylesheet href=/s.css><p id=p>text</p><script src=/a.js></script>",
+        "/a.js": ("text/javascript", "function answer() {\n  return 41;\n}\n"),
+        "/s.css": ("text/css", "p { color: rgb(1, 1, 1) }\n"),
+        "/page": "<!doctype html><title>Page</title><p id=p>as it was</p><script>window.ran = 1</script>",
+    }  # fmt: skip
+
+    def open(self, path, text):
+        self.page = self.surf.go(self.web.url(path))
+        self.surf.keys("F12")
+        self.surf.point(self.surf.find("Sources", "page tab"))
+        self.source = self.surf.find("Source")
+        until("the file", lambda: text in self.source.text)
+        self.addCleanup(self.surf.keys, "F12")
+
+    def edit(self, old, new):
+        surf = self.surf
+        surf.click("Edit This File")
+        until("it to be editable", lambda: surf.all("Apply"))
+        self.source.write(self.source.text.replace(old, new))
+        surf.point(self.source)
+        surf.keys("Ctrl+s")
+
+    def test_a_script(self):
+        surf = self.surf
+        self.open("/", "return 41")
+        page = self.page
+        self.edit("41", "42")
+        until("the new script", lambda: page.js("window.answer && answer()") == 42)
+        surf.find("Undo Changes and Reload")
+        # one that is none
+        self.edit("return", "return return")
+        surf.containing("Line 2: SyntaxError")
+        surf.click("Cancel")
+        until("the script as it was", lambda: "return 42" in self.source.text)
+        self.edit("42", "43")
+        until("the next script", lambda: page.js("window.answer && answer()") == 43)
+        # it stays when the page loads again
+        page.js("window.old = 1; location.reload(); 0")
+        until("the page", lambda: page.js("!window.old && window.answer && answer()") == 43)
+        until("the file again", lambda: "return 43" in self.source.text)
+        surf.click("Undo Changes and Reload")
+        until("the script that is sent", lambda: page.js("window.answer && answer()") == 41)
+
+    def test_a_style_sheet(self):
+        surf = self.surf
+        self.open("/", "return 41")
+        page = self.page
+        unfold(surf, "a.js")
+        surf.type("s.css")
+        time.sleep(0.5)
+        surf.keys("Down")
+        surf.keys("Enter")
+        until("the styles", lambda: "color" in self.source.text)
+        self.edit("1, 1, 1", "7, 8, 9")
+        color = lambda: page.js("getComputedStyle(p).color")  # noqa: E731
+        until("the color", lambda: color() == "rgb(7, 8, 9)")
+        page.js("location.reload(); 0")
+        time.sleep(1)
+        until("the color again", lambda: color() == "rgb(7, 8, 9)")
+
+    def test_a_page(self):
+        self.open("/page", "as it was")
+        self.edit("as it was", "as it is now é")
+        until("the page", lambda: self.page.js("document.body && p.textContent") == "as it is now é")
+
+
+class CoverageTest(SurfTest):
+    """How much of its files a page uses."""
+
+    pages = {
+        "/": "<!doctype html><title>Used</title><link rel=stylesheet href=/s.css><p id=p>text</p><script src=/a.js></script>",
+        "/a.js": ("text/javascript", "function used() { return 1 }\nfunction never() { return 'nobody asks for this' }\nused();\n"),
+        "/s.css": ("text/css", "p { color: red }\n.nowhere { color: blue; background: green }\n"),
+    }  # fmt: skip
+
+    def test_a_page(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.keys("F12")
+        self.addCleanup(surf.keys, "F12")
+        surf.find("Coverage", "page tab").click()
+        surf.click("Reload and Record")
+        surf.containing("Recording")
+        time.sleep(2)
+        surf.click("Stop")
+        surf.containing("was not used (")
+        for name in ("a.js", "s.css"):
+            surf.find(name)
+        shares = [w.name for w in surf.all(lambda n: "% not used" in n, "label")]
+        self.assertEqual(len(set(shares)), 2, shares)
+        self.assertFalse(any(" 0 %" in s or "100 %" in s for s in shares), shares)
+        surf.point(surf.find("s.css"))
+        source = surf.find("Source")
+        until("the styles", lambda: ".nowhere" in source.text)
+
+
+class AnimationsTest(SurfTest):
+    """What moves in a page."""
+
+    pages = {
+        "/": "<!doctype html><title>Moves</title><style>@keyframes slide { to { margin-left: 100px } }"
+        ".go { animation: slide 4s linear infinite }</style><p id=p>text</p>",
+    }  # fmt: skip
+
+    def test_an_animation(self):
+        surf = self.surf
+        page = surf.go(self.web.url("/"))
+        surf.keys("F12")
+        self.addCleanup(surf.keys, "F12")
+        surf.find("Animations", "page tab").click()
+        time.sleep(1)
+        page.js("p.className = 'go'; 0")
+        row = surf.find("Animation slide")
+        surf.containing("4000 ms, for ever, linear")
+        surf.point(row)
+        surf.find("Play Again")
+        moment = "p.getAnimations()[0]"
+        scale = surf.find("Moment", "slider")
+        surf.point(scale)
+        until("it to stand still", lambda: page.js(f"{moment}.playState") == "paused")
+        surf.click("Play Again")
+        until("it to move", lambda: page.js(f"{moment}.playState") == "running")
+        surf.click("Show Element")
+        surf.containing("<p id=")

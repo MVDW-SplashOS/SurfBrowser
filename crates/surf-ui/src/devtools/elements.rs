@@ -201,6 +201,9 @@ pub(crate) struct Elements {
     me: Weak<Self>,
     /// Told of the element chosen: its session, and its number there.
     pub on_select: RefCell<Vec<OnSelect>>,
+    /// Told to pause when an element changes: its session, its number there,
+    /// what is to happen to it, and what it is called.
+    pub on_break: RefCell<Option<OnBreak>>,
     nodes: RefCell<HashMap<i64, Rc<Node>>>,
     /// The document's children: the tree's top level.
     top: gio::ListStore,
@@ -236,6 +239,7 @@ pub(crate) struct Elements {
 }
 
 type OnSelect = Box<dyn Fn(&Rc<DevTools>, i64)>;
+type OnBreak = Box<dyn Fn(&Rc<DevTools>, i64, &str, &str)>;
 
 /// One rule as the Styles page shows it.
 struct Rule<'a> {
@@ -405,6 +409,7 @@ impl Elements {
             others: RefCell::default(),
             me: me.clone(),
             on_select: RefCell::default(),
+            on_break: RefCell::default(),
             nodes: RefCell::default(),
             top,
             tree,
@@ -600,6 +605,9 @@ impl Elements {
         });
         add("scroll", |e, id| e.send(id, "DOM.scrollIntoViewIfNeeded", json!({})));
         add("delete", |e, id| e.send(id, "DOM.removeNode", json!({})));
+        add("subtree-modified", |e, id| e.pause_on(id, "subtree-modified"));
+        add("attribute-modified", |e, id| e.pause_on(id, "attribute-modified"));
+        add("node-removed", |e, id| e.pause_on(id, "node-removed"));
         self.root.insert_action_group("el", Some(&group));
     }
 
@@ -617,6 +625,11 @@ impl Elements {
         menu.append_item(&item("Copy outerHTML", "el.copy-html"));
         menu.append_item(&item("Copy Selector", "el.copy-selector"));
         menu.append_item(&item("Scroll into View", "el.scroll"));
+        let pauses = gio::Menu::new();
+        for (change, label) in super::pauses::CHANGES {
+            pauses.append_item(&item(label, &format!("el.{change}")));
+        }
+        menu.append_submenu(Some("Pause When"), &pauses);
         let danger = gio::Menu::new();
         danger.append_item(&item("Delete Element", "el.delete"));
         menu.append_section(None, &danger);
@@ -626,6 +639,22 @@ impl Elements {
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         crate::ui::arrows_stay_in(&popover);
         popover.popup();
+    }
+
+    fn pause_on(&self, id: i64, change: &str) {
+        let name = self.nodes.borrow().get(&id).map_or(String::new(), |node| {
+            let attrs = node.attrs.borrow();
+            let of = |key: &str| attrs.iter().find(|a| a.0 == key).map(|a| a.1.as_str());
+            match (of("id"), of("class").and_then(|c| c.split_whitespace().next())) {
+                (Some(id), _) => format!("<{}#{id}>", node.local),
+                (_, Some(class)) => format!("<{}.{class}>", node.local),
+                _ => format!("<{}>", node.local),
+            }
+        });
+        let (session, node) = self.on(id);
+        if let Some(f) = &*self.on_break.borrow() {
+            f(&session, node, change, &name);
+        }
     }
 
     /// A dialog with an element's HTML, to change.

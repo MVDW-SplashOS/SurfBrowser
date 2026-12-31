@@ -1301,6 +1301,11 @@ impl Inner {
             "save-page",
             &["<Control>s"],
             with(|s| {
+                // (a file in DevTools, when that is where the keyboard is)
+                let focus = gtk::prelude::GtkWindowExt::focus(&s.window);
+                if focus.is_some_and(|f| f.activate_action("sources.save", None).is_ok()) {
+                    return;
+                }
                 if let Some(v) = s.current() {
                     downloads::save_page(s.window.upcast_ref(), &v)
                 }
