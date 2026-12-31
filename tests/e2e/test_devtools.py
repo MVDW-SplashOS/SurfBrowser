@@ -1286,15 +1286,26 @@ class PausesTest(SurfTest):
         enter(surf, "Find Text, Selector or XPath", "body > p")
         surf.containing("1 of 1")
         time.sleep(1)
-        # (Pause When is the fifth, attributes the second in it)
-        surf.point(surf.containing("<p id="), 3, dy=8)
-        time.sleep(0.5)
-        for _ in range(4):
-            surf.keys("Down")
-        surf.keys("Enter")
-        time.sleep(0.7)
-        press(surf, "Its Attributes Change")
-        surf.point(surf.find("Sources", "page tab"))
+        # (Pause When is the fifth. With the keyboard: not every GTK tells the
+        # accessibility bus what is in there, nor begins at the same entry.
+        # The others there do not mind a new class)
+        # (nor where a row is: see test_an_elements_menu)
+        for dy, steps in ((8, 1), (8, 2), (8, 3), (0, 1), (0, 2), (0, 3)):
+            surf.point(surf.find("Elements", "page tab"))
+            surf.point(surf.containing("<p id="), 3, dy=dy)
+            time.sleep(0.5)
+            for _ in range(4):
+                surf.keys("Down")
+            surf.keys("Enter")
+            time.sleep(1)
+            for _ in range(steps):
+                surf.keys("Down")
+            surf.keys("Enter")
+            time.sleep(0.7)
+            surf.point(surf.find("Sources", "page tab"))
+            time.sleep(0.7)
+            if surf.all(lambda n: "attributes of <p#p>" in n):
+                break
         surf.containing("attributes of <p#p>")
         page.js("setTimeout(change); 0")
         surf.containing("Paused: an element's attribute changes")
