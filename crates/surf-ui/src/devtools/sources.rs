@@ -794,8 +794,14 @@ impl Sources {
         let set = gtk::Button::builder().label("Set Breakpoint").css_classes(["suggested-action"]).build();
         content.append(&set);
         let popover = gtk::Popover::builder().child(&content).build();
-        crate::ui::hang_from(&popover, &self.code.view);
-        popover.set_pointing_to(Some(place));
+        // (not from the text: a GtkTextView that goes waits for its children
+        // to go, for ever)
+        crate::ui::hang_from(&popover, &self.root);
+        let corner = gtk::graphene::Point::new(place.x() as f32, place.y() as f32);
+        if let Some(p) = self.code.view.compute_point(&self.root, &corner) {
+            let place = gdk::Rectangle::new(p.x() as i32, p.y() as i32, place.width(), place.height());
+            popover.set_pointing_to(Some(&place));
+        }
         let (weak, p, e) = (Rc::downgrade(self), popover.downgrade(), entry.clone());
         let done = Rc::new(move || {
             let (Some(s), Some(popover)) = (weak.upgrade(), p.upgrade()) else { return };

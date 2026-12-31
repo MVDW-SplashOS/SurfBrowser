@@ -918,6 +918,35 @@ class SourcesTest(SurfTest):
         until("it to go on", lambda: page.js("window.got") == 8)
 
 
+class EndedMeanwhileTest(SurfTest):
+    """Surf ends while its tools hold the page."""
+
+    pages = {
+        "/": "<!doctype html><title>Held</title><script src=/a.js></script>",
+        "/a.js": ("text/javascript", "function step(n) {\n  debugger;\n  return n;\n}\n"),
+    }
+
+    def setUp(self):
+        if self.surf.process is None:
+            self.surf.start()
+        self.page = self.surf.go(self.web.url("/"))
+        self.surf.keys("F12")
+        self.surf.point(self.surf.find("Sources", "page tab"))
+        until("the script", lambda: "function step" in self.surf.find("Source").text)
+
+    def test_paused(self):
+        self.page.js("setTimeout(() => step(1)); 0")
+        self.surf.containing("Paused")
+        self.surf.end()
+
+    def test_while_a_condition_is_typed(self):
+        self.surf.point(self.surf.find("Source"))
+        self.surf.keys("Ctrl+Home")
+        self.surf.keys("Ctrl+Alt+b")
+        until("the field", lambda: self.surf.fields("Expression"))
+        self.surf.end()
+
+
 class OtherSiteTest(SurfTest):
     """A frame of another site and a worker, which run apart from the page."""
 
