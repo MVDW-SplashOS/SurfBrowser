@@ -150,7 +150,7 @@ fn country(code: Option<&str>) -> String {
 
 /// A step of the route: a dot on a line, a title and a detail.
 fn hop(title: &str, detail: Option<&str>, first: bool, last: bool) -> gtk::Widget {
-    let row = gtk::Box::builder().spacing(10).build();
+    let row = gtk::Box::builder().spacing(12).build();
     let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(12).build();
     let line = |visible: bool| {
         let l = gtk::Box::builder().width_request(2).halign(gtk::Align::Center).vexpand(true).build();
@@ -164,7 +164,7 @@ fn hop(title: &str, detail: Option<&str>, first: bool, last: bool) -> gtk::Widge
     rail.append(&dot);
     rail.append(&line(!last));
     row.append(&rail);
-    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(4).margin_bottom(4).build();
+    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(6).margin_bottom(6).build();
     text.append(&gtk::Label::builder().label(title).xalign(0.0).build());
     if let Some(detail) = detail {
         text.append(&gtk::Label::builder().label(detail).xalign(0.0).css_classes(["dim-label", "caption"]).build());
@@ -195,16 +195,8 @@ pub fn page_host(view: &WebView) -> Option<String> {
 pub fn show_circuit(anchor: &impl IsA<gtk::Widget>, view: &WebView, new_circuit: Rc<dyn Fn()>) {
     style();
     let Some(host) = page_host(view) else { return };
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .width_request(300)
-        .build();
-    content.append(&gtk::Label::builder().label("Tor Circuit").css_classes(["title-4"]).xalign(0.0).build());
+    let content = crate::ui::popover_content(crate::ui::POPOVER);
+    content.append(&gtk::Label::builder().label("Tor Circuit").css_classes(["heading"]).xalign(0.0).build());
     content.append(
         &gtk::Label::builder()
             .label(&host)
@@ -215,7 +207,13 @@ pub fn show_circuit(anchor: &impl IsA<gtk::Widget>, view: &WebView, new_circuit:
     );
     let route = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     route.append(
-        &gtk::Spinner::builder().spinning(true).halign(gtk::Align::Center).margin_top(12).margin_bottom(12).build(),
+        &adw::Spinner::builder()
+            .width_request(24)
+            .height_request(24)
+            .halign(gtk::Align::Center)
+            .margin_top(12)
+            .margin_bottom(12)
+            .build(),
     );
     content.append(&route);
     let button = gtk::Button::builder()

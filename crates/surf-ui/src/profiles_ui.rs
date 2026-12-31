@@ -172,7 +172,7 @@ fn show_manager(parent: &impl IsA<gtk::Widget>) {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&page));
-    let dialog = adw::Dialog::builder().title("Profiles").content_width(480).content_height(420).child(&view).build();
+    let dialog = adw::Dialog::builder().title("Profiles").content_width(crate::ui::FORM_WIDTH).child(&view).build();
     let rows: RefCell<Vec<gtk::Widget>> = RefCell::default();
     let fill_rows = std::rc::Rc::new(RefCell::new(None::<Box<dyn Fn()>>));
     let f = fill_rows.clone();
@@ -191,12 +191,7 @@ fn show_manager(parent: &impl IsA<gtk::Widget>) {
                 }
             });
             if let Some(id) = p.id.clone().filter(|id| Some(id.as_str()) != profiles::current()) {
-                let delete = gtk::Button::builder()
-                    .icon_name("user-trash-symbolic")
-                    .tooltip_text("Delete This Profile…")
-                    .valign(gtk::Align::Center)
-                    .css_classes(["flat"])
-                    .build();
+                let delete = crate::ui::row_button("user-trash-symbolic", "Delete This Profile…");
                 let (f, d) = (f.clone(), d.clone());
                 delete.connect_clicked(move |_| {
                     let Some(dialog) = d.upgrade() else { return };

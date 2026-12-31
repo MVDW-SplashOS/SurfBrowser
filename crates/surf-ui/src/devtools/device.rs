@@ -58,7 +58,7 @@ const VISION: [(&str, &str); 7] = [
     ("No Red (Protanopia)", "protanopia"),
     ("No Green (Deuteranopia)", "deuteranopia"),
     ("No Blue (Tritanopia)", "tritanopia"),
-    ("No Colours (Achromatopsia)", "achromatopsia"),
+    ("No Colors (Achromatopsia)", "achromatopsia"),
 ];
 const PROCESSORS: [(&str, f64); 5] = [
     ("As Fast as It Is", 1.0),
@@ -231,7 +231,7 @@ impl Emulation {
             .css_classes(["dim-label", "caption"])
             .build();
 
-        let colours = choice("Colours", &["As the System's", "Light", "Dark"]);
+        let colours = choice("Colors", &["Follow System", "Light", "Dark"]);
         let motion = adw::SwitchRow::builder().title("Reduced Motion").build();
         let contrast = adw::SwitchRow::builder().title("More Contrast").build();
         let print = adw::SwitchRow::builder().title("As Printed").build();

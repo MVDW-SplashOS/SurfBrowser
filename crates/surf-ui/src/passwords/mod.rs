@@ -445,7 +445,7 @@ pub(crate) fn show_choices(
         .css_classes(["menu", "login-list"])
         .build();
     let row = |icon: &str, title: &str, subtitle: Option<&str>| {
-        let line = gtk::Box::builder().spacing(10).build();
+        let line = gtk::Box::builder().spacing(12).build();
         line.append(&gtk::Image::from_icon_name(icon));
         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
         let label = |t: &str, classes: &[&str]| {

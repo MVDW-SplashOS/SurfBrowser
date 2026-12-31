@@ -375,7 +375,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
     let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
     buttons.append(&remove);
     buttons.append(&done);
-    let content = crate::ui::popover_content(300);
+    let content = crate::ui::popover_content(crate::ui::POPOVER);
     content.append(&heading);
     content.append(&name);
     content.append(&folder.widget);
@@ -508,7 +508,7 @@ pub fn edit_dialog(parent: &impl IsA<gtk::Widget>, url: &str) {
 /// The bookmarks bar: a row of buttons under the address bar, shown when
 /// the user turned it on (Ctrl+Shift+B, as in Chrome).
 pub fn bar(open: Open, private: bool) -> gtk::Widget {
-    let row = gtk::Box::builder().spacing(2).build();
+    let row = gtk::Box::builder().spacing(3).build();
     let scroller = gtk::ScrolledWindow::builder()
         .child(&row)
         .hscrollbar_policy(gtk::PolicyType::External)

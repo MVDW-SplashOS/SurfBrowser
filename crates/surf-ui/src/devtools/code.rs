@@ -476,7 +476,7 @@ impl CodeView {
     /// has the cursor when Ctrl+B is pressed; `edit` of one that was clicked
     /// with the other button (Ctrl+Alt+B), and where that is in the view.
     pub fn new(toggle: impl Fn(u32) + 'static, edit: impl Fn(u32, gdk::Rectangle) + 'static) -> Rc<Self> {
-        let view = gtk::TextView::builder().editable(false).monospace(true).left_margin(6).right_margin(8).build();
+        let view = gtk::TextView::builder().editable(false).monospace(true).left_margin(6).right_margin(6).build();
         view.add_css_class("devtools-code");
         view.update_property(&[gtk::accessible::Property::Label("Source")]);
         let buffer = view.buffer();
@@ -492,7 +492,7 @@ impl CodeView {
             .property("css-classes", ["monospace"].as_slice())
             .property(
                 "tooltip-text",
-                "Click a line's number for a breakpoint (Ctrl+B), right-click for one with a condition",
+                "Click a line’s number for a breakpoint (Ctrl+B), right-click for one with a condition",
             )
             .build();
         gutter.imp().view.set(Some(&view));

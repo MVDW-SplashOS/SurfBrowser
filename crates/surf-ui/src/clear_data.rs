@@ -74,8 +74,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
     view.add_top_bar(&header);
     let dialog = adw::Dialog::builder()
         .title("Clear Browsing Data")
-        .content_width(460)
-        .content_height(520)
+        .content_width(crate::ui::FORM_WIDTH)
         .child(&view)
         .default_widget(&clear)
         .build();

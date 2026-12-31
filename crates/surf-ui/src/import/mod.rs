@@ -43,7 +43,8 @@ pub fn show(window: &gtk::Window, welcome: bool) {
     let home = glib::home_dir();
     let found = sources::find(&home);
     log::info!("import: {} profile(s) of other browsers", found.len());
-    let dialog = adw::Dialog::builder().content_width(460).content_height(660).build();
+    let dialog =
+        adw::Dialog::builder().content_width(crate::ui::FORM_WIDTH).content_height(crate::ui::LIST_DIALOG.1).build();
     let nav = adw::NavigationView::new();
     let state = Rc::new(Flow {
         dialog: dialog.clone(),

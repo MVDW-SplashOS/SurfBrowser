@@ -48,15 +48,15 @@ fn ask(view: &WebView, step: WebAuthnStep) {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
-        .margin_top(6)
-        .margin_bottom(18)
+        .margin_top(12)
+        .margin_bottom(24)
         .margin_start(18)
         .margin_end(18)
         .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&content));
-    let dialog = adw::Dialog::builder().content_width(400).child(&toolbar).build();
+    let dialog = adw::Dialog::builder().content_width(crate::ui::FORM_WIDTH).child(&toolbar).build();
     let prompt = Rc::new(Prompt { view: view.downgrade(), dialog, content, last: RefCell::default() });
     let weak = Rc::downgrade(&prompt);
     // closed by the user (Escape, the close button): the request ends
@@ -80,59 +80,59 @@ fn words(step: &WebAuthnStep) -> (String, String) {
     let site = &step.site;
     let (heading, body) = match step.step.as_str() {
         "MechanismSelection" | "SelectPriorityMechanism" => (
-            if step.create { "Create a passkey" } else { "Sign in with a passkey" },
+            if step.create { "Create a Passkey" } else { "Sign In with a Passkey" },
             format!("Choose where the passkey for {site} is."),
         ),
-        "UsbInsertAndActivate" => ("Use your security key", "Insert your security key and touch it.".into()),
+        "UsbInsertAndActivate" => ("Use Your Security Key", "Insert your security key and touch it.".into()),
         "CableV2QRCode" => (
-            "Use a phone or tablet",
+            "Use a Phone or Tablet",
             "Scan this code with the camera of the phone or tablet that has your passkey. Bluetooth must be on on \
              both."
                 .into(),
         ),
-        "CableV2Connecting" => ("Connecting to your phone…", "Keep Bluetooth on on both devices.".into()),
-        "CableV2Connected" => ("Check your phone", "Go on on your phone or tablet.".into()),
-        "CableV2Error" => ("Your phone could not be reached", "Check that Bluetooth is on, and try again.".into()),
-        "BlePowerOnAutomatic" => ("Turn on Bluetooth", "A phone or tablet is reached over Bluetooth.".into()),
-        "BlePowerOnManual" => ("Turn on Bluetooth", "Turn on Bluetooth in Settings to use a phone or tablet.".into()),
-        "ClientPinEntry" => ("Enter your security key’s PIN", String::new()),
-        "ClientPinSetup" => ("Choose a PIN for your security key", "You will need it to use the key.".into()),
-        "ClientPinChange" => ("Choose a new PIN", "Your security key needs a new PIN.".into()),
-        "ClientPinTapAgain" => ("Touch your security key again", String::new()),
+        "CableV2Connecting" => ("Connecting to Your Phone…", "Keep Bluetooth on on both devices.".into()),
+        "CableV2Connected" => ("Check Your Phone", "Go on on your phone or tablet.".into()),
+        "CableV2Error" => ("Your Phone Could Not Be Reached", "Check that Bluetooth is on, and try again.".into()),
+        "BlePowerOnAutomatic" => ("Turn On Bluetooth", "A phone or tablet is reached over Bluetooth.".into()),
+        "BlePowerOnManual" => ("Turn On Bluetooth", "Turn on Bluetooth in Settings to use a phone or tablet.".into()),
+        "ClientPinEntry" => ("Enter Your Security Key’s PIN", String::new()),
+        "ClientPinSetup" => ("Choose a PIN for Your Security Key", "You will need it to use the key.".into()),
+        "ClientPinChange" => ("Choose a New PIN", "Your security key needs a new PIN.".into()),
+        "ClientPinTapAgain" => ("Touch Your Security Key Again", String::new()),
         "ClientPinErrorSoftBlock" => {
-            ("Too many wrong PINs", "Remove your security key, insert it again, and try again.".into())
+            ("Too Many Wrong PINs", "Remove your security key, insert it again, and try again.".into())
         }
         "ClientPinErrorHardBlock" => (
-            "Your security key is locked",
+            "Your Security Key Is Locked",
             "It took too many wrong PINs. Reset the key to use it again; its passkeys are lost then.".into(),
         ),
-        "ClientPinErrorAuthenticatorRemoved" => ("Your security key was removed", String::new()),
-        "InlineBioEnrollment" => ("Add a fingerprint", "Touch your security key’s fingerprint sensor.".into()),
+        "ClientPinErrorAuthenticatorRemoved" => ("Your Security Key Was Removed", String::new()),
+        "InlineBioEnrollment" => ("Add a Fingerprint", "Touch your security key’s fingerprint sensor.".into()),
         "RetryInternalUserVerification" => {
-            ("Fingerprint not recognized", "Touch your security key’s fingerprint sensor again.".into())
+            ("Fingerprint Not Recognized", "Touch your security key’s fingerprint sensor again.".into())
         }
         "ResidentCredentialConfirmation" => {
-            ("Save a passkey on your security key?", format!("{site} will keep a record of your account on the key."))
+            ("Save a Passkey on Your Security Key?", format!("{site} will keep a record of your account on the key."))
         }
         "OffTheRecordInterstitial" => (
-            "Create a passkey in a private window?",
+            "Create a Passkey in a Private Window?",
             format!("The passkey for {site} stays after you close this window."),
         ),
-        "SelectAccount" | "PreSelectAccount" => ("Choose an account", format!("Sign in to {site} as:")),
-        "TimedOut" => ("The request timed out", "Nothing happened in time.".into()),
-        "KeyNotRegistered" => ("Unknown security key", format!("This security key has no passkey for {site}.")),
+        "SelectAccount" | "PreSelectAccount" => ("Choose an Account", format!("Sign in to {site} as:")),
+        "TimedOut" => ("The Request Timed Out", "Nothing happened in time.".into()),
+        "KeyNotRegistered" => ("Unknown Security Key", format!("This security key has no passkey for {site}.")),
         "KeyAlreadyRegistered" => {
-            ("Security key in use already", format!("This security key has a passkey for {site} already."))
+            ("Security Key in Use Already", format!("This security key has a passkey for {site} already."))
         }
-        "MissingCapability" => ("This key can’t be used", format!("{site} needs a feature this key lacks.")),
-        "StorageFull" => ("Your security key is full", "Remove a passkey from it to save another.".into()),
+        "MissingCapability" => ("This Key Can’t Be Used", format!("{site} needs a feature this key lacks.")),
+        "StorageFull" => ("Your Security Key Is Full", "Remove a passkey from it to save another.".into()),
         "ErrorNoAvailableTransports" => {
-            ("No way to use a passkey", "Insert a security key, or use a phone or tablet with Bluetooth on.".into())
+            ("No Way to Use a Passkey", "Insert a security key, or use a phone or tablet with Bluetooth on.".into())
         }
-        "ErrorNoPasskeys" => ("No passkeys", format!("There are no passkeys for {site} here.")),
-        _ if step.step.starts_with("Error") => ("Something went wrong", "The request could not be completed.".into()),
+        "ErrorNoPasskeys" => ("No Passkeys", format!("There are no passkeys for {site} here.")),
+        _ if step.step.starts_with("Error") => ("Something Went Wrong", "The request could not be completed.".into()),
         _ => (
-            if step.create { "Create a passkey" } else { "Sign in with a passkey" },
+            if step.create { "Create a Passkey" } else { "Sign In with a Passkey" },
             "Go on on your security key or phone.".into(),
         ),
     };
@@ -522,7 +522,7 @@ mod tests {
         assert!(words(&step).1.contains("example.com"));
         assert!(is_error(&step.step));
         step.step = "ErrorSomethingNew".into();
-        assert_eq!(words(&step).0, "Something went wrong");
+        assert_eq!(words(&step).0, "Something Went Wrong");
         step.step = "UsbInsertAndActivate".into();
         assert!(waits(&step.step) && !is_error(&step.step));
         assert!(!shows_dialog("PasskeyAutofill"));

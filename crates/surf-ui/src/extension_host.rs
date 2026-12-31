@@ -445,7 +445,7 @@ fn choose_desktop(m: Value) {
         list.append(&row);
     };
     if bool_of(&m, "screen").unwrap_or(false) {
-        add("A screen or window", None, "video-display-symbolic", json!({"screen": true}));
+        add("A Screen or Window", None, "video-display-symbolic", json!({"screen": true}));
     }
     if bool_of(&m, "tabs").unwrap_or(false) {
         for w in windows().iter().filter(|w| !w.is_private()) {
@@ -458,7 +458,7 @@ fn choose_desktop(m: Value) {
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .propagate_natural_height(true)
-        .max_content_height(320)
+        .max_content_height(300)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     let dialog = adw::AlertDialog::builder()

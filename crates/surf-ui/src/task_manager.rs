@@ -134,6 +134,8 @@ fn size(bytes: u64) -> String {
 struct Manager {
     dialog: adw::Dialog,
     list: gtk::ListBox,
+    /// Keep the figures under their headings.
+    columns: [gtk::SizeGroup; 3],
     end: gtk::Button,
     /// The last reading of each process, and when.
     before: RefCell<HashMap<u32, (Usage, Instant)>>,
@@ -158,38 +160,34 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
         return;
     }
     let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::Single).build();
-    let heading = gtk::Box::builder().margin_start(12).margin_end(12).build();
+    // (as far apart as the figures in the rows)
+    let heading = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).build();
     let task = gtk::Label::builder().label("Task").xalign(0.0).hexpand(true).css_classes(["heading"]).build();
     heading.append(&task);
-    for (text, width) in [("Memory", 10), ("CPU", 6), ("Process ID", 10)] {
-        let l = column(width);
+    let columns = [10, 6, 10].map(|width| (width, gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal)));
+    for (text, (width, group)) in ["Memory", "CPU", "Process ID"].into_iter().zip(&columns) {
+        let l = column(*width);
+        group.add_widget(&l);
         l.set_label(text);
         l.add_css_class("heading");
         heading.append(&l);
     }
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(6)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
     content.append(&heading);
     content.append(&list);
-    let scroller =
-        gtk::ScrolledWindow::builder().child(&content).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
     let end = gtk::Button::builder().label("End Process").sensitive(false).css_classes(["destructive-action"]).build();
     let header = adw::HeaderBar::new();
     header.pack_end(&end);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
-    view.set_content(Some(&scroller));
+    view.set_content(Some(&crate::ui::list_page(&content)));
+    let (width, height) = crate::ui::LIST_DIALOG;
     let dialog =
-        adw::Dialog::builder().title("Task Manager").content_width(720).content_height(520).child(&view).build();
+        adw::Dialog::builder().title("Task Manager").content_width(width).content_height(height).child(&view).build();
     let manager = Rc::new(Manager {
         dialog,
         list,
+        columns: columns.map(|(_, group)| group),
         end,
         before: RefCell::default(),
         rows: RefCell::default(),
@@ -279,9 +277,10 @@ impl Manager {
                 row.add_prefix(&gtk::Image::from_icon_name(t.icon));
                 let (memory, cpu, pid) = (column(10), column(6), column(10));
                 pid.set_label(&t.pid.to_string());
-                row.add_suffix(&memory);
-                row.add_suffix(&cpu);
-                row.add_suffix(&pid);
+                for (figure, group) in [&memory, &cpu, &pid].into_iter().zip(&self.columns) {
+                    group.add_widget(figure);
+                    row.add_suffix(figure);
+                }
                 self.list.append(&row);
                 if *self.selected.borrow() == Some(t.pid) {
                     self.list.select_row(Some(&row));

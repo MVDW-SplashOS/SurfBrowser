@@ -115,7 +115,7 @@ pub(crate) fn reason(p: &Value) -> Option<String> {
         }
         "DOM" => Some(
             match data["type"].as_str().unwrap_or("") {
-                "attribute-modified" => "Paused: an element's attribute changes",
+                "attribute-modified" => "Paused: an element’s attribute changes",
                 "node-removed" => "Paused: an element is removed",
                 _ => "Paused: something in an element changes",
             }
@@ -135,9 +135,9 @@ fn tell_event(session: &DevTools, (script, event): (bool, &str), on: bool) {
 impl Pauses {
     pub fn new(page: Rc<Page>) -> Rc<Self> {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
-        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build();
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
         list.set_visible(false);
-        let entry = gtk::Entry::builder().placeholder_text("Part of a Request's Address").hexpand(true).build();
+        let entry = gtk::Entry::builder().placeholder_text("Part of a Request’s Address").hexpand(true).build();
         entry.set_width_chars(6);
         let add = crate::ui::icon_button("list-add-symbolic", "Pause on These Requests");
         let events_button = gtk::MenuButton::builder().label("Events").build();
@@ -252,7 +252,7 @@ impl Pauses {
         let set = self.set.borrow();
         self.list.set_visible(!set.is_empty());
         for (at, what) in set.iter().enumerate() {
-            let row = gtk::Box::builder().spacing(6).margin_start(8).margin_end(2).build();
+            let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(3).build();
             let label = line_label(&what.text());
             label.set_hexpand(true);
             row.append(&label);

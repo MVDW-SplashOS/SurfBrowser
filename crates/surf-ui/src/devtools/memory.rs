@@ -1,4 +1,4 @@
-//! The Memory panel: how much the page's JavaScript holds now, and
+//! The Memory panel: how much the page’s JavaScript holds now, and
 //! snapshots of what it is: how many objects of each kind, and how many
 //! more than in the snapshot before (what a page leaks grows). Of each
 //! object it tells what keeps it.
@@ -66,7 +66,7 @@ impl Memory {
             buttons.append(b);
         }
         let summary = gtk::Label::builder()
-            .label("A snapshot lists what the page's JavaScript holds. Take another later to see what grew.")
+            .label("A snapshot lists what the page’s JavaScript holds. Take another later to see what grew.")
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label"])
@@ -74,7 +74,7 @@ impl Memory {
         let filter = gtk::SearchEntry::builder().placeholder_text("Filter").visible(false).build();
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
-            .css_classes(["card"])
+            .css_classes(["boxed-list"])
             .visible(false)
             .build();
         let content = gtk::Box::builder()
@@ -279,7 +279,7 @@ impl Memory {
         self.list.remove_all();
         for (kind, held) in rows.into_iter().take(MAX_KINDS) {
             let row =
-                gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(2).margin_bottom(2).build();
+                gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(3).margin_bottom(3).build();
             let label = super::code::line(if kind.is_empty() { "(no name)" } else { kind });
             label.set_hexpand(true);
             row.append(&label);
@@ -328,7 +328,7 @@ impl Memory {
             .margin_bottom(12)
             .build();
         for object in objects {
-            let row = gtk::Box::builder().spacing(8).build();
+            let row = gtk::Box::builder().spacing(6).build();
             let label = super::code::line(&format!("{} @{}", object.name, object.id));
             label.set_hexpand(true);
             row.append(&label);

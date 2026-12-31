@@ -164,7 +164,7 @@ pub(crate) struct Performance {
 
 /// Captions with a figure each, two beside each other.
 fn figures(names: impl Iterator<Item = &'static str>) -> (gtk::Grid, Vec<gtk::Label>) {
-    let grid = gtk::Grid::builder().column_spacing(12).row_spacing(8).column_homogeneous(true).build();
+    let grid = gtk::Grid::builder().column_spacing(12).row_spacing(12).column_homogeneous(true).build();
     let mut values = Vec::new();
     for (i, name) in names.enumerate() {
         let cell = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -180,7 +180,7 @@ fn figures(names: impl Iterator<Item = &'static str>) -> (gtk::Grid, Vec<gtk::La
 impl Performance {
     pub fn new(page: Rc<Page>, reload_page: impl Fn() + 'static) -> Rc<Self> {
         let session = page.session.clone();
-        let heading = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["heading"]).build();
+        let heading = super::heading;
         let (live_grid, live) = figures(LIVE.into_iter());
         let (times_grid, times) = figures(TIMES.into_iter().map(|(_, name)| name));
         let record = gtk::ToggleButton::builder().label("Record").halign(gtk::Align::Start).build();
@@ -190,7 +190,7 @@ impl Performance {
             .wrap(true)
             .css_classes(["dim-label"])
             .build();
-        let list = gtk::ListBox::builder().css_classes(["card"]).visible(false).build();
+        let list = gtk::ListBox::builder().css_classes(["boxed-list"]).visible(false).build();
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
@@ -222,14 +222,14 @@ impl Performance {
         });
         let result = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).visible(false).build();
         result.append(&graph);
-        let chosen = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+        let chosen = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
         result.append(&chosen);
-        let totals = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+        let totals = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).build();
         result.append(&totals);
         result.append(&heading("Long Tasks"));
-        let tasks = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build();
-        let none = gtk::Label::builder().label("None: the page answered at once").css_classes(["dim-label"]);
-        tasks.set_placeholder(Some(&none.margin_top(6).margin_bottom(6).build()));
+        let tasks =
+            gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        tasks.set_placeholder(Some(&super::no_rows("None: the page answered at once")));
         result.append(&tasks);
         result.append(&heading("Functions: Time in Each Alone, and With What It Called"));
         result.append(&list);
@@ -482,7 +482,7 @@ impl Performance {
             self.totals.remove(&c);
         }
         for ((kind, ms), (_, name)) in totals.into_iter().zip(KINDS) {
-            let row = gtk::Box::builder().spacing(8).build();
+            let row = gtk::Box::builder().spacing(6).build();
             let c = colour(kind);
             let hex = |v: f32| (v * 255.0) as u8;
             let markup = format!(
@@ -504,8 +504,8 @@ impl Performance {
             let most = within.max_by(|a, b| a.own.total_cmp(&b.own)).map_or("", |c| c.name.as_str());
             let text = format!("{} at {}  {most}", milliseconds(task.length), milliseconds(task.start));
             let label = super::code::line(&text);
-            label.set_margin_start(8);
-            label.set_margin_end(8);
+            label.set_margin_start(12);
+            label.set_margin_end(12);
             let button = gtk::Button::builder().child(&label).tooltip_text("Show in the Timeline").build();
             button.add_css_class("flat");
             let graph = self.graph.downgrade();
@@ -572,7 +572,7 @@ impl Performance {
         self.list.set_visible(!found.is_empty());
         for f in found.iter().take(MAX_FUNCTIONS) {
             let row =
-                gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(2).margin_bottom(2).build();
+                gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(3).margin_bottom(3).build();
             let name = match f.name.as_str() {
                 "" => "(anonymous)",
                 "(program)" => "Browser (layout, painting, …)",

@@ -465,7 +465,7 @@ impl BrowserWindow {
                 | adw::TabViewShortcuts::CONTROL_SHIFT_HOME
                 | adw::TabViewShortcuts::CONTROL_SHIFT_END,
         );
-        let chips = gtk::Box::builder().spacing(2).margin_start(4).visible(false).build();
+        let chips = gtk::Box::builder().spacing(3).margin_start(6).visible(false).build();
         let tab_bar = adw::TabBar::builder()
             .view(&tab_view)
             .start_action_widget(&chips)
@@ -490,7 +490,7 @@ impl BrowserWindow {
                 PRIVATE_ICON,
                 "Private Window",
                 "Pages you visit here are not kept in your history, and their cookies, site data and cache \
-                 are deleted when you close the last private window.\n\nPrivate doesn't make you invisible: \
+                 are deleted when you close the last private window.\n\nPrivate doesn’t make you invisible: \
                  sites, your network and your internet provider can still see what you do.",
             ));
         }
@@ -905,14 +905,7 @@ fn strip_icon(layout: &str) -> String {
 pub(crate) fn window_badge(icon: &str, title: &str, text: &str) -> gtk::MenuButton {
     let label = gtk::Label::builder().label(text).wrap(true).max_width_chars(36).xalign(0.0).build();
     let heading = gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
+    let content = ui::popover_content(ui::POPOVER);
     content.append(&heading);
     content.append(&label);
     gtk::MenuButton::builder()
@@ -920,7 +913,7 @@ pub(crate) fn window_badge(icon: &str, title: &str, text: &str) -> gtk::MenuButt
         .tooltip_text(title)
         .valign(gtk::Align::Center)
         .margin_start(6)
-        .margin_end(2)
+        .margin_end(3)
         .css_classes(["window-badge"])
         .popover(&gtk::Popover::builder().child(&content).build())
         .build()
@@ -982,13 +975,13 @@ pub fn style_private_windows() {
          .strip-button:active { background: alpha(currentColor, 0.18); } \
          .strip-button:hover image { opacity: 1; } \
          .window-badge > button { min-width: 34px; min-height: 34px; padding: 0; }
-         .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
+         .tab-drag-icon { padding: 6px 12px; border-radius: 9px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 6px; }
          entry.not-secure > image:first-child { color: @error_color; }
          tabbar tab { min-width: 200px; }
          tabbar .pinned tab { min-width: 0; }
          popover.tab-hover-card > contents { padding: 0; }
          .tab-hover-picture { border-top: 1px solid alpha(currentColor, 0.1); }
-         .find-bar { margin: 6px 14px; padding: 4px; border-radius: 10px; background: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 5px alpha(black, 0.3); }
+         .find-bar { margin: 6px 12px; padding: 6px; border-radius: 12px; background: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 1px 5px alpha(black, 0.3); }
          .bookmarks-bar button, button.bookmark, popover.pages button { font-weight: normal; }",
     );
     tab_groups::style();
@@ -1095,11 +1088,11 @@ impl HoverCard {
             .build();
         let text = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_top(8)
-            .margin_bottom(8)
+            .spacing(3)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
             .build();
         text.append(&title);
         text.append(&site);
@@ -4468,8 +4461,8 @@ impl Inner {
                 .build();
             for b in [back.upcast_ref::<gtk::Widget>(), reload.upcast_ref(), menu.upcast_ref()] {
                 b.set_valign(gtk::Align::Center);
-                b.set_margin_top(5);
-                b.set_margin_bottom(5);
+                b.set_margin_top(6);
+                b.set_margin_bottom(6);
                 b.set_margin_start(6);
                 b.add_css_class("flat");
             }

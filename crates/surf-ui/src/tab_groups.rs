@@ -94,10 +94,10 @@ pub struct Group {
 /// The colors' CSS (chips and swatches). Call once.
 pub fn style() {
     let mut css = String::from(
-        ".tab-group-chip { border-radius: 8px; padding: 2px 10px; min-height: 0; min-width: 12px; \
-            font-weight: bold; color: white; margin: 6px 2px; }
+        ".tab-group-chip { border-radius: 8px; padding: 3px 12px; min-height: 0; min-width: 12px; \
+            font-weight: bold; color: white; margin: 6px 3px; }
          .tab-group-chip.collapsed { opacity: 0.75; }
-         .tab-group-swatch { border-radius: 99px; min-width: 22px; min-height: 22px; padding: 0; }
+         .tab-group-swatch { border-radius: 99px; min-width: 24px; min-height: 24px; padding: 0; }
          .tab-group-swatch:checked { box-shadow: inset 0 0 0 2px @window_bg_color, 0 0 0 2px @accent_color; }\n",
     );
     for c in Color::ALL {
@@ -198,13 +198,10 @@ pub fn editor(chip: &gtk::Widget, group: &Group, on: Rc<dyn Fn(Edit)>) {
         swatches.append(&swatch);
     }
     content.append(&swatches);
-    let actions = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["menu"]).build();
+    let actions = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     let popover = gtk::Popover::builder().child(&content).build();
     for (label, edit) in [("New Tab in Group", 0), ("Ungroup", 1), ("Close Group", 2)] {
-        let button = gtk::Button::builder().label(label).css_classes(["flat"]).build();
-        if let Some(l) = button.child().and_downcast::<gtk::Label>() {
-            l.set_xalign(0.0);
-        }
+        let button = crate::ui::popover_button(label);
         let (on, p) = (on.clone(), popover.downgrade());
         button.connect_clicked(move |_| {
             if let Some(p) = p.upgrade() {

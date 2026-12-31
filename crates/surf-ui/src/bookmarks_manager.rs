@@ -36,11 +36,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Open, private: bool) {
     header.pack_end(&more);
 
     let folders = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    let side = gtk::ScrolledWindow::builder()
-        .child(&folders)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .width_request(210)
-        .build();
+    let side = gtk::ScrolledWindow::builder().child(&folders).hscrollbar_policy(gtk::PolicyType::Never).build();
 
     let model = gio::ListStore::new::<glib::BoxedAnyObject>();
     let factory = gtk::SignalListItemFactory::new();
@@ -69,27 +65,50 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Open, private: bool) {
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
-    let empty = adw::StatusPage::builder().icon_name("user-bookmarks-symbolic").title("No Bookmarks").build();
-    empty.set_hexpand(true);
-    empty.add_css_class("compact");
+    let empty = ui::empty_page(
+        "user-bookmarks-symbolic",
+        "No Bookmarks",
+        "The star in the address bar adds the page you are on",
+    );
     let stack = gtk::Stack::new();
     stack.add_named(&scroller, Some("list"));
     stack.add_named(&empty, Some("empty"));
+    stack.add_named(&ui::nothing_found(), Some("none"));
 
-    let panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    panes.append(&side);
-    panes.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    panes.append(&stack);
-    let view = adw::ToolbarView::builder().content(&panes).build();
+    let view = adw::ToolbarView::builder().content(&stack).build();
     view.add_top_bar(&header);
-    let dialog = adw::Dialog::builder().title("Bookmarks").content_width(860).content_height(640).child(&view).build();
+    let side_view = adw::ToolbarView::builder().content(&side).build();
+    side_view.add_top_bar(&adw::HeaderBar::new());
+    let panes = adw::NavigationSplitView::builder()
+        .sidebar(&adw::NavigationPage::new(&side_view, "Bookmarks"))
+        .content(&adw::NavigationPage::new(&view, BAR))
+        .min_sidebar_width(180.0)
+        .max_sidebar_width(240.0)
+        .show_content(true)
+        .build();
+    let (width, height) = ui::FOLDERS_DIALOG;
+    let dialog = adw::Dialog::builder()
+        .title("Bookmarks")
+        .content_width(width)
+        .content_height(height)
+        // (the least it is asked to fit in: a narrow window's)
+        .width_request(300)
+        .height_request(200)
+        .child(&panes)
+        .build();
+    // one of the two at a time where there is no room for both
+    let narrow =
+        adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 560.0, adw::LengthUnit::Sp);
+    let narrow = adw::Breakpoint::new(narrow);
+    narrow.add_setter(&panes, "collapsed", Some(&true.to_value()));
+    dialog.add_breakpoint(narrow);
+    folders.connect_row_activated(move |_, _| panes.set_show_content(true));
 
     // the folder shown ("" is the bar), and the folder of each row
     let current = Rc::new(RefCell::new(String::new()));
     let names: Rc<RefCell<Vec<String>>> = Rc::default();
     let fill_list = {
-        let (current, search, model, stack, empty) =
-            (current.clone(), search.clone(), model.clone(), stack.clone(), empty.clone());
+        let (current, search, model, stack) = (current.clone(), search.clone(), model.clone(), stack.clone());
         let side = side.clone();
         Rc::new(move || {
             let query = search.text();
@@ -101,8 +120,11 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Open, private: bool) {
                 store().items_in(&current.borrow())
             };
             let rows: Vec<_> = items.into_iter().map(|b| glib::BoxedAnyObject::new((b, searching))).collect();
-            empty.set_title(if searching { "No Bookmarks Found" } else { "No Bookmarks" });
-            stack.set_visible_child_name(if rows.is_empty() { "empty" } else { "list" });
+            stack.set_visible_child_name(match (rows.is_empty(), searching) {
+                (false, _) => "list",
+                (true, false) => "empty",
+                (true, true) => "none",
+            });
             model.splice(0, model.n_items(), &rows);
         })
     };
@@ -181,7 +203,7 @@ fn new_folder(dialog: &adw::Dialog) {
 
 fn folder_row(name: &str) -> gtk::ListBoxRow {
     let label = if name.is_empty() { BAR } else { name };
-    let line = gtk::Box::builder().spacing(10).margin_start(4).margin_end(4).build();
+    let line = gtk::Box::builder().spacing(12).margin_start(6).margin_end(6).build();
     line.append(&gtk::Image::from_icon_name(if name.is_empty() { "starred-symbolic" } else { "folder-symbolic" }));
     line.append(&gtk::Label::builder().label(label).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
     let row = gtk::ListBoxRow::builder().child(&line).build();
@@ -202,14 +224,14 @@ fn folder_row(name: &str) -> gtk::ListBoxRow {
 }
 
 fn row(b: &Bookmark, with_folder: bool, open: &Open, private: bool) -> gtk::Box {
-    let line = gtk::Box::builder().spacing(10).margin_start(4).build();
+    let line = gtk::Box::builder().spacing(12).margin_start(6).build();
     line.append(&favicons::image(&b.url));
     let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
         .valign(gtk::Align::Center)
-        .margin_top(4)
-        .margin_bottom(4)
+        .margin_top(6)
+        .margin_bottom(6)
         .build();
     let label = |t: &str, classes: &[&str]| {
         gtk::Label::builder()

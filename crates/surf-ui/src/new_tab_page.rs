@@ -17,6 +17,8 @@ use crate::window::Session;
 
 use crate::{favicons, history, ui};
 
+/// Tiles beside each other.
+const PER_LINE: usize = 4;
 const TILES: usize = 8;
 
 /// The sites to show: at most `n`, by site (host), most visited first. A
@@ -107,7 +109,7 @@ fn style() {
     }
     ui::style(
         ".new-tab-page { background-color: @view_bg_color; }
-         .new-tab-tile { padding: 14px 8px 10px 8px; border-radius: 12px; }
+         .new-tab-tile { padding: 12px 6px; border-radius: 12px; }
          .new-tab-icon { min-width: 48px; min-height: 48px; border-radius: 24px;
                          background-color: alpha(@view_fg_color, 0.08); }
          .new-tab-letter { font-size: 20px; font-weight: bold; }",
@@ -124,8 +126,7 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView, session: Session, open_new
         Session::Normal => {}
     }
     let grid = gtk::FlowBox::builder()
-        .max_children_per_line(4)
-        .min_children_per_line(4)
+        .max_children_per_line(PER_LINE as u32)
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
         .column_spacing(12)
@@ -151,7 +152,10 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView, session: Session, open_new
                 grid.remove(&child);
             }
             let Some(view) = view.upgrade() else { return };
-            for site in top_sites(&history::store().entries(), &hidden(), TILES) {
+            let sites = top_sites(&history::store().entries(), &hidden(), TILES);
+            // (a few of them are in the middle too)
+            grid.set_min_children_per_line(sites.len().clamp(1, PER_LINE) as u32);
+            for site in sites {
                 grid.append(&tile(&site, &view, open_new_tab.clone()));
             }
         }
@@ -234,7 +238,7 @@ fn tile(site: &history::Entry, view: &WebView, open_new_tab: Rc<dyn Fn(&str)>) -
         .width_chars(12)
         .css_classes(["caption"])
         .build();
-    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
     content.append(&circle);
     content.append(&label);
     let button = gtk::Button::builder()

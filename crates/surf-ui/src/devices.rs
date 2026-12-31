@@ -56,7 +56,7 @@ fn answer(prompt: &Rc<Prompt>, action: &str, indices: &[usize]) {
 }
 
 fn ask(view: &WebView, chooser: DeviceChooser) {
-    let heading = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).css_classes(["title-4"]).build();
+    let heading = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).css_classes(["title-2"]).build();
     let list = gtk::ListBox::builder().css_classes(["boxed-list"]).build();
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -81,8 +81,8 @@ fn ask(view: &WebView, chooser: DeviceChooser) {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
-        .margin_top(6)
-        .margin_bottom(18)
+        .margin_top(12)
+        .margin_bottom(24)
         .margin_start(18)
         .margin_end(18)
         .build();
@@ -92,7 +92,7 @@ fn ask(view: &WebView, chooser: DeviceChooser) {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     toolbar.set_content(Some(&content));
-    let dialog = adw::Dialog::builder().content_width(440).child(&toolbar).build();
+    let dialog = adw::Dialog::builder().content_width(crate::ui::FORM_WIDTH).child(&toolbar).build();
     let prompt = Rc::new(Prompt {
         id: chooser.id,
         dialog,

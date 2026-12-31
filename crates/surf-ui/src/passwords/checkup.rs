@@ -159,8 +159,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&stack));
-    let dialog =
-        adw::Dialog::builder().title("Password Checkup").content_width(560).content_height(600).child(&view).build();
+    let (width, height) = crate::ui::LIST_DIALOG;
+    let dialog = adw::Dialog::builder()
+        .title("Password Checkup")
+        .content_width(width)
+        .content_height(height)
+        .child(&view)
+        .build();
 
     let (d, st, sp) = (dialog.downgrade(), stack.downgrade(), spinner.downgrade());
     start.connect_clicked(move |_| {

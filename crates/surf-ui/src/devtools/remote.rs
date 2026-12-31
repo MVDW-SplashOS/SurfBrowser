@@ -225,7 +225,7 @@ pub fn widget(session: &DevTools, name: Option<&str>, o: &Value, quote: bool) ->
             },
         );
     }
-    let children = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(16).build();
+    let children = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(18).build();
     expander.set_child(Some(&children));
     let object_id = str_of(o, "objectId").to_string();
     let session = session.clone();

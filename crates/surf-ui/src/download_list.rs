@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::ui;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use rusqlite::{Connection, params};
@@ -564,16 +565,16 @@ fn download_rows(parent: Option<gtk::Window>, limit: Option<usize>) -> (gtk::Lis
                         }
                         row.add_suffix(&bar);
                         let toggle = if i.state == State::Running {
-                            let b = ui_button("media-playback-pause-symbolic", "Pause");
+                            let b = ui::row_button("media-playback-pause-symbolic", "Pause");
                             b.connect_clicked(move |_| store().pause(index));
                             b
                         } else {
-                            let b = ui_button("media-playback-start-symbolic", "Resume");
+                            let b = ui::row_button("media-playback-start-symbolic", "Resume");
                             b.connect_clicked(move |_| store().resume(index));
                             b
                         };
                         row.add_suffix(&toggle);
-                        let cancel = ui_button("process-stop-symbolic", "Cancel");
+                        let cancel = ui::row_button("process-stop-symbolic", "Cancel");
                         cancel.connect_clicked(move |_| store().cancel(index));
                         row.add_suffix(&cancel);
                         if let Some(id) = i.id.filter(|_| i.state == State::Running) {
@@ -582,13 +583,13 @@ fn download_rows(parent: Option<gtk::Window>, limit: Option<usize>) -> (gtk::Lis
                     }
                     State::Failed => {
                         row.add_css_class("dim-label");
-                        let again = ui_button("view-refresh-symbolic", "Try Again");
+                        let again = ui::row_button("view-refresh-symbolic", "Try Again");
                         again.set_tooltip_text(Some(if i.received > 0 { "Go On" } else { "Try Again" }));
                         again.connect_clicked(move |_| store().resume(index));
                         row.add_suffix(&again);
                     }
                     State::Done if i.path.exists() => {
-                        let show = ui_button("folder-open-symbolic", "Show in Folder");
+                        let show = ui::row_button("folder-open-symbolic", "Show in Folder");
                         let (path, w) = (i.path.clone(), parent.clone());
                         show.connect_clicked(move |_| launch(&path, true, w.clone()));
                         row.add_suffix(&show);
@@ -600,7 +601,7 @@ fn download_rows(parent: Option<gtk::Window>, limit: Option<usize>) -> (gtk::Lis
                     _ => row.add_css_class("dim-label"),
                 }
                 if !i.unfinished() && limit.is_none() {
-                    let remove = ui_button("window-close-symbolic", "Remove from List");
+                    let remove = ui::row_button("window-close-symbolic", "Remove from List");
                     remove.connect_clicked(move |_| store().remove(index));
                     row.add_suffix(&remove);
                 }
@@ -632,40 +633,23 @@ fn download_rows(parent: Option<gtk::Window>, limit: Option<usize>) -> (gtk::Lis
 pub fn show(parent: &impl IsA<gtk::Widget>) {
     let parent_window = parent.as_ref().root().and_downcast::<gtk::Window>();
     let (list, fill) = download_rows(parent_window.clone(), None);
-    let empty = adw::StatusPage::builder()
-        .icon_name("folder-download-symbolic")
-        .title("No Downloads")
-        .description("Files you download are listed here")
-        .vexpand(true)
-        .build();
-    let scroller = gtk::ScrolledWindow::builder()
-        .child(
-            &adw::Clamp::builder()
-                .child(&list)
-                .maximum_size(720)
-                .margin_top(12)
-                .margin_bottom(12)
-                .margin_start(12)
-                .margin_end(12)
-                .build(),
-        )
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
+    let empty = ui::empty_page("folder-download-symbolic", "No Downloads", "Files you download are listed here");
     let stack = gtk::Stack::new();
-    stack.add_named(&scroller, Some("list"));
+    stack.add_named(&ui::list_page(&list), Some("list"));
     stack.add_named(&empty, Some("empty"));
 
     let clear =
         gtk::Button::builder().label("Clear List").tooltip_text("Remove finished downloads from the list").build();
-    let folder = ui_button("folder-open-symbolic", "Open Downloads Folder");
+    let folder = ui::row_button("folder-open-symbolic", "Open Downloads Folder");
     let header = adw::HeaderBar::new();
     header.pack_start(&folder);
     header.pack_end(&clear);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(&stack));
-    let dialog = adw::Dialog::builder().title("Downloads").content_width(640).content_height(560).child(&view).build();
+    let (width, height) = ui::LIST_DIALOG;
+    let dialog =
+        adw::Dialog::builder().title("Downloads").content_width(width).content_height(height).child(&view).build();
 
     let sync = {
         let (stack, clear) = (stack.clone(), clear.clone());
@@ -703,10 +687,6 @@ fn open_folder(window: Option<&gtk::Window>) {
     });
 }
 
-fn ui_button(icon: &str, tip: &str) -> gtk::Button {
-    gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["flat"]).build()
-}
-
 /// Downloads shown in the toolbar's dropdown.
 const RECENT: usize = 5;
 
@@ -742,28 +722,16 @@ pub fn toolbar_button() -> gtk::MenuButton {
     let overlay = gtk::Overlay::builder().child(&image).build();
     overlay.add_overlay(&ring);
     button.set_child(Some(&overlay));
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .width_request(380)
-        .build();
-    let heading = gtk::Label::builder().label("Recent Downloads").xalign(0.0).css_classes(["heading"]).build();
+    let content = ui::popover_content(ui::LIST_POPOVER);
+    let heading =
+        gtk::Label::builder().label("Recent Downloads").xalign(0.0).margin_start(6).css_classes(["heading"]).build();
     content.append(&heading);
     let (list, fill) = download_rows(None, Some(RECENT));
     content.append(&list);
     let footer = gtk::Box::builder().spacing(6).build();
-    let all = gtk::Button::builder()
-        .label("Show All Downloads")
-        .action_name("win.downloads")
-        .hexpand(true)
-        .halign(gtk::Align::Start)
-        .css_classes(["flat"])
-        .build();
-    let folder = ui_button("folder-open-symbolic", "Open Downloads Folder");
+    let all = ui::popover_button("Show All Downloads");
+    all.set_action_name(Some("win.downloads"));
+    let folder = ui::row_button("folder-open-symbolic", "Open Downloads Folder");
     footer.append(&all);
     footer.append(&folder);
     content.append(&footer);

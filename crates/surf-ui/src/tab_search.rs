@@ -31,8 +31,8 @@ fn heading(text: &str) -> gtk::ListBoxRow {
         .label(text)
         .xalign(0.0)
         .css_classes(["heading"])
-        .margin_top(10)
-        .margin_bottom(4)
+        .margin_top(12)
+        .margin_bottom(6)
         .margin_start(6)
         .build();
     gtk::ListBoxRow::builder().child(&label).activatable(false).selectable(false).can_focus(false).build()
@@ -49,16 +49,15 @@ pub fn show(parent: &impl IsA<gtk::Widget>, items: impl Fn() -> (Vec<Item>, Vec<
         gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["navigation-sidebar"]).build();
     let scroller =
         gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
-    let empty = adw::StatusPage::builder().icon_name("edit-find-symbolic").title("No Tabs Found").vexpand(true).build();
-    empty.add_css_class("compact");
     let stack = gtk::Stack::new();
     stack.add_named(&scroller, Some("list"));
-    stack.add_named(&empty, Some("empty"));
+    stack.add_named(&crate::ui::nothing_found(), Some("empty"));
     let header = adw::HeaderBar::builder().title_widget(&search).build();
     let view = adw::ToolbarView::builder().content(&stack).build();
     view.add_top_bar(&header);
+    let (width, height) = crate::ui::LIST_DIALOG;
     let dialog =
-        adw::Dialog::builder().title("Search Tabs").content_width(560).content_height(520).child(&view).build();
+        adw::Dialog::builder().title("Search Tabs").content_width(width).content_height(height).child(&view).build();
 
     // what each row opens
     let shown: Rc<RefCell<Rows>> = Rc::default();
@@ -169,7 +168,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, items: impl Fn() -> (Vec<Item>, Vec<
 }
 
 fn row(item: &Item) -> gtk::ListBoxRow {
-    let line = gtk::Box::builder().spacing(10).margin_start(4).build();
+    let line = gtk::Box::builder().spacing(12).margin_start(6).build();
     let icon = match &item.icon {
         Some(p) => gtk::Image::from_paintable(Some(p)),
         None => crate::favicons::image(&item.url),
@@ -180,8 +179,8 @@ fn row(item: &Item) -> gtk::ListBoxRow {
         .orientation(gtk::Orientation::Vertical)
         .valign(gtk::Align::Center)
         .hexpand(true)
-        .margin_top(4)
-        .margin_bottom(4)
+        .margin_top(6)
+        .margin_bottom(6)
         .build();
     let label = |t: &str, classes: &[&str]| {
         gtk::Label::builder()

@@ -21,8 +21,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
     view.add_top_bar(&ui::closable(&banner, move || {
         c.replace(b.upgrade().map(|b| b.title()));
     }));
-    let dialog =
-        adw::Dialog::builder().title("Addresses and Cards").content_width(600).content_height(620).child(&view).build();
+    let (width, height) = ui::LIST_DIALOG;
+    let dialog = adw::Dialog::builder()
+        .title("Addresses and Cards")
+        .content_width(width)
+        .content_height(height)
+        .child(&view)
+        .build();
 
     let group = |title: &str, tip: &str| {
         let group = adw::PreferencesGroup::builder().title(title).build();
@@ -65,9 +70,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
                 group.add(&row);
                 shown.borrow_mut().push((group.clone(), row));
             };
-            let none = |text: &str| -> gtk::Widget {
-                adw::ActionRow::builder().title(text).css_classes(["dim-label"]).build().upcast()
-            };
+            let none = |text: &str| -> gtk::Widget { ui::none_row(text).upcast() };
             let addresses = store::addresses();
             for a in &addresses {
                 let (title, subtitle) = a.lines();
@@ -175,7 +178,7 @@ fn editor(
     let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&header);
     view.add_top_bar(&ui::closable(&wrong, || {}));
-    let dialog = adw::Dialog::builder().title(title).content_width(460).child(&view).build();
+    let dialog = adw::Dialog::builder().title(title).content_width(ui::FORM_WIDTH).child(&view).build();
     if let Some(delete) = delete {
         let button = adw::ButtonRow::builder().title("Delete").build();
         button.add_css_class("destructive-action");

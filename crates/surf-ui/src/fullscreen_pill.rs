@@ -19,10 +19,10 @@ const EDGE: f64 = 3.0;
 // It fades by its colors: GTK's own crossfade builds a shader when first
 // used, which held up the video for 200 ms.
 const CSS: &str = "
-.fullscreen-pill { margin-top: 24px; padding: 8px 8px 8px 20px; border-radius: 999px;
+.fullscreen-pill { margin-top: 24px; padding: 6px 6px 6px 18px; border-radius: 999px;
     background: transparent; color: transparent; box-shadow: 0 2px 12px transparent; transition: all 200ms ease-out; }
 .fullscreen-pill.shown { background: rgba(30, 30, 34, 0.94); color: white; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4); }
-.fullscreen-pill button { border-radius: 999px; padding: 4px 14px; background: transparent; color: transparent;
+.fullscreen-pill button { border-radius: 999px; padding: 6px 12px; background: transparent; color: transparent;
     transition: all 200ms ease-out; }
 .fullscreen-pill.shown button { background: rgba(255, 255, 255, 0.14); color: white; }
 .fullscreen-pill.shown button:hover { background: rgba(255, 255, 255, 0.24); }
@@ -45,7 +45,7 @@ impl FullscreenPill {
         let label = gtk::Label::builder().ellipsize(pango::EllipsizeMode::Start).max_width_chars(48).build();
         // (never the focus: the keys are the page's)
         let button = gtk::Button::builder().can_focus(false).focus_on_click(false).build();
-        let row = gtk::Box::builder().spacing(16).css_classes(["fullscreen-pill"]).build();
+        let row = gtk::Box::builder().spacing(18).css_classes(["fullscreen-pill"]).build();
         row.append(&label);
         row.append(&button);
         row.set_halign(gtk::Align::Center);

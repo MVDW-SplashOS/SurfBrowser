@@ -198,7 +198,7 @@ impl Console {
             let adj = self.scroller.vadjustment();
             adj.value() + adj.page_size() >= adj.upper() - 8.0
         };
-        let row = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(3).margin_bottom(3).build();
+        let row = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(3).margin_bottom(3).build();
         let icon = match level {
             Level::Error => Some("dialog-error-symbolic"),
             Level::Warning => Some("dialog-warning-symbolic"),
@@ -206,7 +206,7 @@ impl Console {
             Level::Result => Some("go-previous-symbolic"),
             _ => None,
         };
-        let image = gtk::Image::builder().pixel_size(14).valign(gtk::Align::Start).margin_top(2).build();
+        let image = gtk::Image::builder().pixel_size(16).valign(gtk::Align::Start).build();
         if let Some(icon) = icon {
             image.set_icon_name(Some(icon));
         }

@@ -89,15 +89,15 @@ impl Details {
                 .selectable(true)
                 .build()
         };
-        let list = || gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+        let list = || gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).build();
         let (size, accessibility, listeners, properties) = (text(), text(), list(), list());
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .margin_bottom(8)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
             .build();
         let parts: [(&str, &gtk::Widget); 4] = [
             ("Size", size.upcast_ref()),
@@ -106,7 +106,7 @@ impl Details {
             ("Properties", properties.upcast_ref()),
         ];
         for (title, part) in parts {
-            content.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading"]).build());
+            content.append(&super::heading(title));
             content.append(part);
         }
         let root = gtk::ScrolledWindow::builder()

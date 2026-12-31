@@ -40,8 +40,8 @@ pub fn show(entry: &gtk::Entry, rect: gdk::Rectangle, view: &WebView) {
         ),
         Security::None => return,
     };
-    let content = crate::ui::popover_content(300);
-    let heading = gtk::Box::builder().spacing(8).build();
+    let content = crate::ui::popover_content(crate::ui::POPOVER);
+    let heading = gtk::Box::builder().spacing(6).build();
     if let Some((icon, _, warn)) = icon(view.security()) {
         let image = gtk::Image::from_icon_name(icon);
         if warn {
@@ -49,16 +49,16 @@ pub fn show(entry: &gtk::Entry, rect: gdk::Rectangle, view: &WebView) {
         }
         heading.append(&image);
     }
-    heading.append(
+    heading.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
+    content.append(&heading);
+    content.append(
         &gtk::Label::builder()
             .label(&host)
-            .css_classes(["heading"])
+            .css_classes(["dim-label"])
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build(),
     );
-    content.append(&heading);
-    content.append(&gtk::Label::builder().label(title).css_classes(["title-4"]).xalign(0.0).build());
     content.append(&gtk::Label::builder().label(&body).wrap(true).max_width_chars(40).xalign(0.0).build());
 
     let popover =
@@ -169,8 +169,7 @@ pub fn show_certificate(parent: &impl IsA<gtk::Widget>, cert: &Certificate) {
     view.set_content(Some(&page));
     let dialog = adw::Dialog::builder()
         .title(if cert.subject.is_empty() { "Certificate" } else { &cert.subject })
-        .content_width(460)
-        .content_height(560)
+        .content_width(crate::ui::FORM_WIDTH)
         .child(&view)
         .build();
     dialog.present(Some(parent));

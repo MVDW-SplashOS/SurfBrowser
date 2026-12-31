@@ -40,10 +40,11 @@ impl FindBar {
         let previous = ui::icon_button("go-up-symbolic", "Previous Match (Shift+Enter)");
         let next = ui::icon_button("go-down-symbolic", "Next Match (Enter)");
         let close = ui::icon_button("window-close-symbolic", "Close (Esc)");
-        let row = gtk::Box::builder().spacing(4).css_classes(["find-bar", "toolbar"]).build();
+        let row = gtk::Box::builder().spacing(6).css_classes(["find-bar"]).build();
         row.append(&entry);
         row.append(&count);
         for b in [&previous, &next, &close] {
+            b.add_css_class("flat");
             row.append(b);
         }
         let root = gtk::Revealer::builder()

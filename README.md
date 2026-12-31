@@ -695,8 +695,23 @@ menu at the end), GNOME's parts and manners
 - Things to manage open as a dialog over the window; Escape closes it, also
   from its search field (`ui::search_entry`). What does not fit in the header
   bar is in one More Options menu.
-- Popovers of the toolbar are built on `ui::popover_content`, buttons in rows
-  are `ui::row_button` (flat).
+- Gaps are 6, 12, 18 or 24 px, and 3 between things that belong together
+  (a unit test in `ui.rs` finds others): 6 between controls, 12 between the
+  parts of a group and around a panel, 24 between groups.
+- Dialogs have one of three sizes: `ui::LIST_DIALOG` for a list to look
+  through, `ui::FORM_WIDTH` for a few rows (as high as they are), and
+  `ui::FOLDERS_DIALOG` for a list beside its folders, which shows one of the
+  two at a time in a narrow window.
+- Lists are boxed lists, in an `AdwPreferencesPage` or `ui::list_page` (the
+  same edges). An empty one shows `ui::empty_page`, a search without results
+  `ui::nothing_found`, an empty group `ui::none_row`; in DevTools, where there
+  is less room, `nothing` and `no_rows`.
+- Popovers of the toolbar are built on `ui::popover_content`, `ui::POPOVER` or
+  `ui::LIST_POPOVER` wide; what can be done in them is a `ui::popover_button`,
+  which looks like a menu's entry. Buttons in rows are `ui::row_button`
+  (flat).
+- DevTools has more panels than a view switcher has room for: its tabs are
+  icons with tooltips, the open one with its name (`devtools/tabs.rs`).
 - Questions are an `AdwAlertDialog`: the button names what it does; one that
   only tells something has Close. Red is only for the button that deletes, not
   for one that asks first. A question a page can bring up while the user types

@@ -99,7 +99,12 @@ pub fn show(window: &adw::ApplicationWindow) {
     }
     let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&adw::HeaderBar::new());
-    let dialog =
-        adw::Dialog::builder().title("Keyboard Shortcuts").content_width(560).content_height(640).child(&view).build();
+    let (width, height) = crate::ui::LIST_DIALOG;
+    let dialog = adw::Dialog::builder()
+        .title("Keyboard Shortcuts")
+        .content_width(width)
+        .content_height(height)
+        .child(&view)
+        .build();
     dialog.present(Some(window));
 }

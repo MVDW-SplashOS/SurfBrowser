@@ -337,7 +337,7 @@ fn columns(
     size: &gtk::Label,
     time: &gtk::Label,
 ) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(2).margin_bottom(2).build();
+    let row = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(3).margin_bottom(3).build();
     name.set_hexpand(true);
     for l in [name, status, kind, size, time] {
         row.append(l);
@@ -403,12 +403,12 @@ fn fill_row(item: &gtk::ListItem) {
 }
 
 fn section(title: &str) -> gtk::Label {
-    gtk::Label::builder().label(title).xalign(0.0).margin_top(8).css_classes(["heading"]).build()
+    gtk::Label::builder().label(title).xalign(0.0).margin_top(6).css_classes(["heading"]).build()
 }
 
 /// A name and its value, beside each other.
 fn line(name: &str, value: &str) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(8).build();
+    let row = gtk::Box::builder().spacing(6).build();
     row.append(
         &gtk::Label::builder()
             .label(name)
@@ -518,13 +518,9 @@ impl Network {
             .valign(gtk::Align::Center)
             .vexpand(true)
             .build();
-        empty.append(
-            &gtk::Label::builder()
-                .label("Requests show here as the page makes them.\nReload the page to see all of them.")
-                .justify(gtk::Justification::Center)
-                .css_classes(["dim-label"])
-                .build(),
-        );
+        let words = super::nothing("Requests show here as the page makes them.\nReload the page to see all of them.");
+        words.set_margin_bottom(0);
+        empty.append(&words);
         empty.append(&reload);
         let overlay = gtk::Overlay::new();
         let scroller =
@@ -533,9 +529,9 @@ impl Network {
         overlay.add_overlay(&empty);
         let summary = gtk::Label::builder()
             .xalign(0.0)
-            .margin_start(8)
-            .margin_top(4)
-            .margin_bottom(4)
+            .margin_start(6)
+            .margin_top(6)
+            .margin_bottom(6)
             .css_classes(["caption", "dim-label"])
             .build();
         let top = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -548,11 +544,11 @@ impl Network {
         let stack = gtk::Stack::new();
         let headers_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_top(8)
-            .margin_bottom(8)
+            .spacing(6)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
             .build();
         stack.add_titled(
             &gtk::ScrolledWindow::builder().child(&headers_box).hscrollbar_policy(gtk::PolicyType::Never).build(),
@@ -561,11 +557,11 @@ impl Network {
         );
         let payload = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_top(8)
-            .margin_bottom(8)
+            .spacing(6)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
             .build();
         stack.add_titled(
             &gtk::ScrolledWindow::builder().child(&payload).hscrollbar_policy(gtk::PolicyType::Never).build(),
@@ -583,8 +579,8 @@ impl Network {
         let switcher = gtk::StackSwitcher::builder()
             .stack(&stack)
             .halign(gtk::Align::Center)
-            .margin_top(4)
-            .margin_bottom(4)
+            .margin_top(6)
+            .margin_bottom(6)
             .build();
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
@@ -592,7 +588,7 @@ impl Network {
             .css_classes(["flat"])
             .build();
         let details_bar =
-            gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(4).margin_bottom(4).build();
+            gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
         let switcher = super::row(&switcher);
         switcher.set_hexpand(true);
         let copy = crate::ui::icon_button("edit-copy-symbolic", "Copy as cURL");
@@ -1013,7 +1009,7 @@ impl Network {
     }
 
     fn add_message(&self, sent: bool, text: &str) {
-        let row = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(3).margin_bottom(3).build();
+        let row = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(3).margin_bottom(3).build();
         let icon = gtk::Image::from_icon_name(if sent { "go-up-symbolic" } else { "go-down-symbolic" });
         icon.set_tooltip_text(Some(if sent { "Sent" } else { "Received" }));
         icon.set_valign(gtk::Align::Start);

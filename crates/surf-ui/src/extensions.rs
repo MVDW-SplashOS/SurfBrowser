@@ -445,10 +445,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
             banner.set_revealed(restart_needed());
             let list = registry().list();
             if list.is_empty() {
-                let row = adw::ActionRow::builder()
-                    .title("No Extensions")
-                    .subtitle("Add them from the Chrome Web Store")
-                    .build();
+                let row = crate::ui::none_row("No Extensions");
                 installed.add(&row);
                 rows.borrow_mut().push(row.upcast());
             }
@@ -477,22 +474,12 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
                 let running = loaded().iter().any(|l| l.id == e.id);
                 let can = if running { options(&e.id) } else { Options::default() };
                 if can.private.is_some() || can.user_scripts.is_some() || (running && !commands(&e.id).is_empty()) {
-                    let button = gtk::Button::builder()
-                        .icon_name("view-more-symbolic")
-                        .tooltip_text("Permissions and Shortcuts")
-                        .valign(gtk::Align::Center)
-                        .css_classes(["flat"])
-                        .build();
+                    let button = crate::ui::row_button("view-more-symbolic", "Permissions and Shortcuts");
                     let (p, e) = (parent.clone(), e.clone());
                     button.connect_clicked(move |_| details(&p, &e));
                     row.add_suffix(&button);
                 }
-                let remove = gtk::Button::builder()
-                    .icon_name("user-trash-symbolic")
-                    .tooltip_text("Remove")
-                    .valign(gtk::Align::Center)
-                    .css_classes(["flat"])
-                    .build();
+                let remove = crate::ui::row_button("user-trash-symbolic", "Remove");
                 let (p, id, name) = (parent.clone(), e.id.clone(), e.manifest.name.clone());
                 remove.connect_clicked(move |_| confirm_remove(&p, &id, &name, |_| {}));
                 row.add_suffix(&remove);
@@ -541,6 +528,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
         .subtitle("An unpacked extension, for developers")
         .activatable(true)
         .build();
+    folder.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
     let p = parent.clone();
     folder.connect_activated(move |_| {
         let chooser = gtk::FileDialog::builder().title("Extension Folder").modal(true).build();
@@ -559,7 +547,9 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
     view.add_top_bar(&adw::HeaderBar::new());
     view.add_top_bar(&crate::ui::closable(&banner, restart_later));
     view.set_content(Some(&page));
-    let dialog = adw::Dialog::builder().title("Extensions").content_width(560).content_height(620).child(&view).build();
+    let (width, height) = crate::ui::LIST_DIALOG;
+    let dialog =
+        adw::Dialog::builder().title("Extensions").content_width(width).content_height(height).child(&view).build();
     // the rows follow the changes as long as the dialog is there
     dialog.connect_closed(move |_| {
         let _ = &fill;
@@ -634,12 +624,8 @@ fn details(parent: &gtk::Widget, e: &Extension) {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&page));
-    let dialog = adw::Dialog::builder()
-        .title(&e.manifest.name)
-        .content_width(460)
-        .content_height(if shortcuts.is_empty() { 260 } else { 480 })
-        .child(&view)
-        .build();
+    let dialog =
+        adw::Dialog::builder().title(&e.manifest.name).content_width(crate::ui::FORM_WIDTH).child(&view).build();
     dialog.present(Some(parent));
 }
 
@@ -975,7 +961,7 @@ fn set_pinned(id: &str, pinned: bool) {
 /// takes effect at once, in every window.
 /// (`private`: for a private window, with the extensions allowed there).
 pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>, private: bool) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(2).build();
+    let row = gtk::Box::builder().spacing(3).build();
     let fill: Rc<dyn Fn()> = {
         let row = row.downgrade();
         Rc::new(move || {
@@ -1087,7 +1073,7 @@ fn menu_popover(
     open_tab: Rc<dyn Fn(&str)>,
     manage: Rc<dyn Fn()>,
 ) -> gtk::Popover {
-    let content = crate::ui::popover_content(320);
+    let content = crate::ui::popover_content(crate::ui::LIST_POPOVER);
     let popover = gtk::Popover::builder().child(&content).build();
     let view = current_tab(button.upcast_ref());
     let url = view.as_ref().map(|v| v.uri()).unwrap_or_default();
@@ -1117,15 +1103,14 @@ fn menu_popover(
             .build();
         let heading = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_bottom(4)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_bottom(6)
             .build();
         heading.append(&title);
         heading.append(&words);
         let section = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
             .accessible_role(gtk::AccessibleRole::Group)
             .build();
         section.update_relation(&[
@@ -1150,10 +1135,7 @@ fn menu_popover(
         .build();
     content.append(&scrolled);
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let manage_button = gtk::Button::builder().label("Manage Extensions").css_classes(["flat"]).build();
-    if let Some(l) = manage_button.child().and_downcast::<gtk::Label>() {
-        l.set_xalign(0.0);
-    }
+    let manage_button = crate::ui::popover_button("Manage Extensions");
     let p = popover.downgrade();
     manage_button.connect_clicked(move |_| {
         if let Some(p) = p.upgrade() {
@@ -1175,8 +1157,8 @@ fn menu_row(
     pinned: bool,
     open_tab: Rc<dyn Fn(&str)>,
 ) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(4).build();
-    let content = gtk::Box::builder().spacing(8).build();
+    let row = gtk::Box::builder().spacing(6).build();
+    let content = gtk::Box::builder().spacing(12).build();
     let image = action_icon(e, 16);
     if let Some(texture) = &icon {
         image.set_paintable(Some(texture));
@@ -1195,10 +1177,9 @@ fn menu_row(
     if e.manifest.action.is_none() {
         // nothing to click or pin, but it may see the page all the same
         // (as far in as the others' buttons have it)
-        content.set_margin_start(10);
-        content.set_margin_end(10);
-        content.set_margin_top(9);
-        content.set_margin_bottom(9);
+        content.set_margin_start(6);
+        content.set_margin_end(6);
+        content.set_height_request(32);
         content.set_tooltip_text(Some("Works without a button"));
         row.append(&content);
         return row;
@@ -1206,7 +1187,7 @@ fn menu_row(
     let open = gtk::Button::builder()
         .child(&content)
         .tooltip_text(action_title(e))
-        .css_classes(["flat"])
+        .css_classes(["flat", "popover-button"])
         .hexpand(true)
         .build();
     let run = action_handler(e, open_tab);
