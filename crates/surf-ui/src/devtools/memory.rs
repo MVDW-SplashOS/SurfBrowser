@@ -1,92 +1,25 @@
 //! The Memory panel: how much the page's JavaScript holds now, and
 //! snapshots of what it is: how many objects of each kind, and how many
-//! more than in the snapshot before (what a page leaks grows).
+//! more than in the snapshot before (what a page leaks grows). Of each
+//! object it tells what keeps it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
-use super::network;
+use super::heap::{Heap, Held, Kinds};
+use super::page::{Frame, Page};
+use super::{network, remote};
 
 /// Kinds of objects listed, those that hold the most.
 const MAX_KINDS: usize = 300;
-
-/// V8's heap snapshot, as far as it is read here.
-#[derive(Deserialize)]
-struct Snapshot {
-    snapshot: Head,
-    /// A row of numbers for each object, one after the other.
-    nodes: Vec<u64>,
-    strings: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Head {
-    meta: Meta,
-}
-
-#[derive(Deserialize)]
-struct Meta {
-    node_fields: Vec<String>,
-    /// For the first field the names of its values, for others a word.
-    node_types: Vec<Value>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Held {
-    count: i64,
-    bytes: i64,
-}
-
-type Kinds = HashMap<String, Held>;
-
-/// How many objects of each kind a snapshot has, and how large they are.
-fn kinds(text: &str) -> Result<Kinds, String> {
-    let s: Snapshot = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let field = |name: &str| s.snapshot.meta.node_fields.iter().position(|f| f == name);
-    let (Some(kind), Some(name), Some(size)) = (field("type"), field("name"), field("self_size")) else {
-        return Err("an unknown kind of snapshot".into());
-    };
-    let types: Vec<&str> = s
-        .snapshot
-        .meta
-        .node_types
-        .get(kind)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|t| t.as_str().unwrap_or(""))
-        .collect();
-    let mut found = Kinds::new();
-    for node in s.nodes.chunks_exact(s.snapshot.meta.node_fields.len().max(1)) {
-        let label = match types.get(node[kind] as usize).copied().unwrap_or("") {
-            "object" | "native" => s.strings.get(node[name] as usize).map_or("", String::as_str),
-            "string" | "concatenated string" | "sliced string" => "(text)",
-            "closure" => "(functions)",
-            "array" => "(arrays)",
-            "code" => "(compiled code)",
-            "number" | "heap number" => "(numbers)",
-            "regexp" => "(regular expressions)",
-            _ => "(internal)",
-        };
-        // (`<div class="…">`: by their tag)
-        let label = match label.split_once(' ') {
-            Some((tag, _)) if tag.starts_with('<') => format!("{tag}>"),
-            _ => label.to_string(),
-        };
-        let held = found.entry(label).or_default();
-        held.count += 1;
-        held.bytes += node[size] as i64;
-    }
-    Ok(found)
-}
+/// Objects listed of a kind, those that keep the most.
+const MAX_OBJECTS: usize = 100;
 
 /// "+12", "−3", or nothing.
 fn change(now: i64, before: i64) -> String {
@@ -99,7 +32,12 @@ fn change(now: i64, before: i64) -> String {
 
 pub(crate) struct Memory {
     pub root: gtk::Box,
-    session: Rc<DevTools>,
+    page: Rc<Page>,
+    /// Whose memory it is: the page's, a frame's, a worker's.
+    whose: gtk::DropDown,
+    whose_names: gtk::StringList,
+    heap: RefCell<Option<Arc<Heap>>>,
+    details: gtk::Box,
     usage: gtk::Label,
     take: gtk::Button,
     save: gtk::Button,
@@ -117,7 +55,7 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    pub fn new(session: Rc<DevTools>) -> Rc<Self> {
+    pub fn new(page: Rc<Page>) -> Rc<Self> {
         let usage = gtk::Label::builder().label("–").xalign(0.0).css_classes(["title-2", "numeric"]).build();
         let take = gtk::Button::builder().label("Take Snapshot").css_classes(["suggested-action"]).build();
         let collect = gtk::Button::builder().label("Collect Garbage").build();
@@ -135,7 +73,7 @@ impl Memory {
             .build();
         let filter = gtk::SearchEntry::builder().placeholder_text("Filter").visible(false).build();
         let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
+            .selection_mode(gtk::SelectionMode::Single)
             .css_classes(["card"])
             .visible(false)
             .build();
@@ -147,6 +85,14 @@ impl Memory {
             .margin_top(12)
             .margin_bottom(12)
             .build();
+        let whose_names = gtk::StringList::new(&["Page"]);
+        let whose = gtk::DropDown::builder()
+            .model(&whose_names)
+            .factory(&super::sources::file_factory())
+            .visible(false)
+            .build();
+        super::name(&whose, "Whose Memory");
+        content.append(&whose);
         content.append(&usage);
         content.append(&super::row(&buttons));
         content.append(&summary);
@@ -154,11 +100,17 @@ impl Memory {
         content.append(&list);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let scroller = gtk::ScrolledWindow::builder().child(&content).vexpand(true);
-        root.append(&scroller.hscrollbar_policy(gtk::PolicyType::Never).build());
+        // the objects of the kind chosen, and what keeps the one chosen
+        let details = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
+        root.append(&super::split(&scroller.hscrollbar_policy(gtk::PolicyType::Never).build(), &details, 50));
 
         let memory = Rc::new(Self {
             root,
-            session,
+            page,
+            whose,
+            whose_names,
+            heap: RefCell::default(),
+            details,
             usage,
             take,
             save,
@@ -203,7 +155,7 @@ impl Memory {
         collect.connect_clicked(move |_| {
             let Some(m) = weak.upgrade() else { return };
             let weak = weak.clone();
-            m.session.call("HeapProfiler.collectGarbage", json!({}), move |_| {
+            m.session().call("HeapProfiler.collectGarbage", json!({}), move |_| {
                 if let Some(m) = weak.upgrade() {
                     m.measure();
                 }
@@ -221,12 +173,45 @@ impl Memory {
                 m.show();
             }
         });
+        let weak = Rc::downgrade(&memory);
+        memory.whose.connect_selected_notify(move |_| {
+            if let Some(m) = weak.upgrade() {
+                // (another's objects are nothing to compare with)
+                m.now.borrow_mut().clear();
+                m.before.take();
+                m.measure();
+            }
+        });
+        let weak = Rc::downgrade(&memory);
+        memory.list.connect_row_selected(move |_, row| {
+            if let (Some(m), Some(row)) = (weak.upgrade(), row) {
+                m.show_objects(&row.widget_name());
+            }
+        });
         memory
+    }
+
+    fn session(&self) -> Rc<DevTools> {
+        let frames = self.page.frames();
+        let frame = (self.whose.selected() as usize).checked_sub(1).and_then(|at| frames.get(at));
+        frame.map_or_else(|| self.page.session.clone(), |f| f.session.clone())
+    }
+
+    pub fn attached(&self, frame: &Frame) {
+        let kind = if frame.worker { "Worker" } else { "Frame" };
+        self.whose_names.append(&format!("{kind}: {}", network::name_of(&frame.url.borrow())));
+        self.whose.set_visible(true);
+    }
+
+    /// (`at`: which one it was)
+    pub fn detached(&self, at: usize) {
+        self.whose_names.remove(at as u32 + 1);
+        self.whose.set_visible(self.whose_names.n_items() > 1);
     }
 
     fn measure(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.session.call("Runtime.getHeapUsage", json!({}), move |r| {
+        self.session().call("Runtime.getHeapUsage", json!({}), move |r| {
             let (Some(m), Ok(r)) = (weak.upgrade(), r) else { return };
             let of = |key: &str| network::size_text(r.get(key).and_then(Value::as_f64).unwrap_or(0.0));
             m.usage.set_label(&format!("{} of {}", of("usedSize"), of("totalSize")));
@@ -239,7 +224,7 @@ impl Memory {
         *self.parts.borrow_mut() = Some(String::new());
         let weak = Rc::downgrade(self);
         let params = json!({ "reportProgress": false });
-        self.session.call("HeapProfiler.takeHeapSnapshot", params, move |r| {
+        self.session().call("HeapProfiler.takeHeapSnapshot", params, move |r| {
             let Some(m) = weak.upgrade() else { return };
             let text = m.parts.take().unwrap_or_default();
             if let Err(e) = r {
@@ -250,7 +235,8 @@ impl Memory {
             // (tens of megabytes: not on the thread the windows are on)
             let weak = Rc::downgrade(&m);
             glib::spawn_future_local(async move {
-                let found = gio::spawn_blocking(move || kinds(&text)).await.unwrap_or_else(|_| Err("failed".into()));
+                let found =
+                    gio::spawn_blocking(move || Heap::read(&text)).await.unwrap_or_else(|_| Err("failed".into()));
                 if let Some(m) = weak.upgrade() {
                     m.done(found);
                 }
@@ -258,12 +244,13 @@ impl Memory {
         });
     }
 
-    fn done(&self, found: Result<Kinds, String>) {
+    fn done(self: &Rc<Self>, found: Result<Heap, String>) {
         self.take.set_sensitive(true);
         self.save.set_sensitive(!self.last.borrow().is_empty());
         match found {
             Ok(found) => {
-                let old = self.now.replace(found);
+                let old = self.now.replace(found.kinds());
+                *self.heap.borrow_mut() = Some(Arc::new(found));
                 *self.before.borrow_mut() = Some(old).filter(|o| !o.is_empty());
                 self.show();
             }
@@ -302,25 +289,92 @@ impl Memory {
                 let label = gtk::Label::builder().label(text).xalign(1.0).width_chars(width);
                 row.append(&label.css_classes(["caption", "numeric"]).build());
             }
-            self.list.append(&gtk::ListBoxRow::builder().child(&row).activatable(false).build());
+            let list_row = gtk::ListBoxRow::builder().child(&row).tooltip_text("Show What Keeps Them").build();
+            list_row.set_widget_name(kind);
+            self.list.append(&list_row);
         }
+        self.details.set_visible(false);
+    }
+
+    /// The objects of a kind, below; and of the one chosen what keeps it.
+    fn show_objects(self: &Rc<Self>, kind: &str) {
+        let Some(heap) = self.heap.borrow().clone() else { return };
+        while let Some(c) = self.details.first_child() {
+            self.details.remove(&c);
+        }
+        let objects = heap.objects(kind, MAX_OBJECTS);
+        let bar = gtk::Box::builder().spacing(6).margin_start(12).margin_end(6).margin_top(6).build();
+        let title = super::code::line(kind);
+        title.set_hexpand(true);
+        title.add_css_class("heading");
+        bar.append(&title);
+        let close = crate::ui::icon_button("window-close-symbolic", "Close");
+        close.add_css_class("flat");
+        let weak = Rc::downgrade(self);
+        close.connect_clicked(move |_| {
+            if let Some(m) = weak.upgrade() {
+                m.details.set_visible(false);
+                m.list.unselect_all();
+            }
+        });
+        bar.append(&close);
+        self.details.append(&bar);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(12)
+            .build();
+        for object in objects {
+            let row = gtk::Box::builder().spacing(8).build();
+            let label = super::code::line(&format!("{} @{}", object.name, object.id));
+            label.set_hexpand(true);
+            row.append(&label);
+            let keeps = network::size_text(object.retained as f64);
+            let size =
+                gtk::Label::builder().label(format!("keeps {keeps}")).css_classes(["caption", "numeric"]).build();
+            size.set_tooltip_text(Some(&format!("{} itself", network::size_text(object.size as f64))));
+            row.append(&size);
+            let ways = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(18).build();
+            let expander = gtk::Expander::builder().label_widget(&row).child(&ways).build();
+            row.set_hexpand(true);
+            let (weak, heap) = (Rc::downgrade(self), heap.clone());
+            expander.connect_expanded_notify(move |_| {
+                if let Some(m) = weak.upgrade().filter(|_| ways.first_child().is_none()) {
+                    m.show_ways(&ways, &heap, object.at, object.id);
+                }
+            });
+            content.append(&expander);
+        }
+        let scroller = gtk::ScrolledWindow::builder().child(&content).vexpand(true);
+        self.details.append(&scroller.hscrollbar_policy(gtk::PolicyType::Never).build());
+        self.details.set_visible(true);
+    }
+
+    fn show_ways(&self, ways: &gtk::Box, heap: &Heap, at: usize, id: u64) {
+        let way = heap.kept_by(at);
+        if way.is_empty() {
+            ways.append(&super::code::line("Nothing: it goes with the next collection"));
+        }
+        for (how, who) in way {
+            let line = super::code::line(&format!("{how} of {who}"));
+            line.set_tooltip_text(Some(&format!("{how} of {who}")));
+            ways.append(&line);
+        }
+        // itself, as it is now
+        let (session, ways) = (self.session(), ways.downgrade());
+        let params = json!({ "objectId": id.to_string(), "objectGroup": "heap" });
+        session.clone().call("HeapProfiler.getObjectByHeapObjectId", params, move |r| {
+            if let (Some(ways), Ok(r)) = (ways.upgrade(), r) {
+                ways.prepend(&remote::widget(&session, None, &r["result"], true));
+            }
+        });
     }
 
     fn save(&self) {
-        let dialog =
-            gtk::FileDialog::builder().title("Save Snapshot").modal(true).initial_name("page.heapsnapshot").build();
-        let text = self.last.borrow().clone();
-        let window = self.root.root().and_downcast::<gtk::Window>();
-        let summary = self.summary.downgrade();
-        dialog.save(window.as_ref(), gio::Cancellable::NONE, move |file| {
-            let Some(path) = file.ok().and_then(|f| f.path()) else { return };
-            glib::spawn_future_local(async move {
-                let saved = gio::spawn_blocking(move || std::fs::write(path, text.as_bytes())).await;
-                if let (Ok(Err(e)), Some(summary)) = (saved, summary.upgrade()) {
-                    summary.set_label(&format!("Not saved: {e}"));
-                }
-            });
-        });
+        super::save_file(&self.root, "page.heapsnapshot", self.last.borrow().as_bytes().to_vec());
     }
 
     pub fn on_event(&self, method: &str, p: &Value) {
@@ -344,41 +398,29 @@ impl Drop for Memory {
 mod tests {
     use super::*;
 
-    fn snapshot(things: usize) -> String {
-        let mut nodes = vec![0, 1, 1, 100, 0, 1, 2, 2, 30, 0, 2, 3, 3, 8, 0];
-        for i in 0..things {
-            nodes.extend([1, 0, 10 + i, 16, 0]);
-        }
-        json!({"snapshot": {"meta": {"node_fields": ["type", "name", "id", "self_size", "edge_count"],
-                                     "node_types": [["hidden", "object", "string"], "string", "number", "number", "number"]}},
-               "nodes": nodes, "edges": [1, 2, 3], "strings": ["Thing", "x", "<div class=\"a\">", "text"]})
-        .to_string()
-    }
-
     #[test]
-    fn what_a_snapshot_holds() {
-        let found = kinds(&snapshot(3)).unwrap();
-        assert_eq!(found["Thing"], Held { count: 3, bytes: 48 });
-        assert_eq!(found["<div>"], Held { count: 1, bytes: 30 });
-        assert_eq!((found["(text)"].bytes, found["(internal)"].bytes), (8, 100));
-        assert!(kinds("{}").is_err());
-        assert!(
-            kinds(r#"{"snapshot": {"meta": {"node_fields": [], "node_types": []}}, "nodes": [], "strings": []}"#)
-                .is_err()
-        );
+    fn changes() {
         assert_eq!((change(3, 1), change(1, 3), change(1, 1)), ("+2".into(), "−2".into(), String::new()));
     }
 
     #[gtk::test]
     fn two_snapshots() {
         adw::init().unwrap();
-        let memory = Memory::new(Rc::new(DevTools::without_page()));
+        let memory = Memory::new(Page::new(DevTools::without_page()));
         memory.on_event("HeapProfiler.addHeapSnapshotChunk", &json!({"chunk": "nobody asked"}));
-        memory.done(kinds(&snapshot(3)));
-        assert!(memory.summary.label().starts_with("6 objects") && !memory.summary.label().contains("before"));
-        memory.done(kinds(&snapshot(5)));
+        let page = super::super::heap::tests::page();
+        memory.done(Heap::read(&page));
+        assert!(memory.summary.label().starts_with("8 objects") && !memory.summary.label().contains("before"));
+        memory.now.borrow_mut().get_mut("Leaked").unwrap().count = 0;
+        memory.done(Heap::read(&page));
         assert!(memory.summary.label().contains("(before: 6 objects"));
         assert!(crate::test_widgets::has(&memory.list, "+2"));
+        memory.show_objects("Leaked");
+        assert!(crate::test_widgets::has(&memory.details, "Leaked @9") && memory.details.is_visible());
+        let ways = gtk::Box::builder().build();
+        let heap = memory.heap.borrow().clone().unwrap();
+        memory.show_ways(&ways, &heap, heap.objects("Leaked", 1)[0].at, 9);
+        assert!(crate::test_widgets::has(&ways, ".cache of Window"));
         memory.filter.set_text("nothing like it");
         memory.show();
         assert!(!memory.list.is_visible());

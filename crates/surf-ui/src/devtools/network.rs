@@ -13,6 +13,8 @@ use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
+use super::page::{Frame, Page};
+
 /// Requests kept; older ones go.
 const MAX_REQUESTS: usize = 2000;
 /// Messages kept of a web socket.
@@ -92,6 +94,10 @@ struct Request {
     data: Option<String>,
     /// The protocol's timing of its parts (ms after its start).
     timing: Value,
+    /// Whose it is: the page's, or a frame's of another site.
+    session: Option<Rc<DevTools>>,
+    /// When it was made, by the clock.
+    wall: f64,
     /// A web socket's: sent or received, and the text.
     messages: Vec<(bool, String)>,
 }
@@ -121,6 +127,55 @@ impl Request {
         .collect()
     }
 
+    /// The request as HTTP archives (HAR) have it; None while it goes on.
+    fn har(&self) -> Option<Value> {
+        let end = self.end?;
+        let pairs = |list: &[(String, String)]| -> Vec<Value> {
+            list.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect()
+        };
+        let header = |list: &[(String, String)], name: &str| {
+            list.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map_or(String::new(), |(_, v)| v.clone())
+        };
+        let parts: HashMap<&str, f64> = self.parts().into_iter().collect();
+        let part = |name: &str| parts.get(name).copied().unwrap_or(-1.0);
+        let whole = (end - self.start) * 1000.0;
+        let (secure, connect) = (part("Securing (TLS)"), part("Connecting"));
+        let start = glib::DateTime::from_unix_utc(self.wall as i64);
+        let mut request = json!({
+            "method": self.method, "url": self.url, "httpVersion": self.protocol, "cookies": [],
+            "headers": pairs(&self.request_headers), "queryString": pairs(&query(&self.url)),
+            "headersSize": -1, "bodySize": self.data.as_ref().map_or(0, String::len),
+        });
+        if let Some(data) = &self.data {
+            let mime = header(&self.request_headers, "content-type");
+            request["postData"] = json!({ "mimeType": mime, "text": data });
+        }
+        Some(json!({
+            "startedDateTime": start.and_then(|d| d.format("%Y-%m-%dT%H:%M:%S")).map_or(String::new(), |d| {
+                format!("{d}.{:03}Z", (self.wall.fract() * 1000.0) as u32)
+            }),
+            "time": whole,
+            "request": request,
+            "response": {
+                "status": self.status.unwrap_or(0), "statusText": self.status_text, "httpVersion": self.protocol,
+                "cookies": [], "headers": pairs(&self.response_headers),
+                "content": { "size": self.size.unwrap_or(0.0), "mimeType": self.mime },
+                "redirectURL": header(&self.response_headers, "location"),
+                "headersSize": -1, "bodySize": self.size.unwrap_or(-1.0), "_error": self.failed,
+            },
+            "cache": {},
+            "timings": {
+                "blocked": part("Waiting to Start"), "dns": part("Finding the Server (DNS)"),
+                "connect": if connect < 0.0 { -1.0 } else { connect + secure.max(0.0) }, "ssl": secure,
+                "send": part("Sending").max(0.0),
+                // (without its parts: all of it)
+                "wait": parts.get("Waiting for the Answer").copied().unwrap_or(whole),
+                "receive": part("Downloading").max(0.0),
+            },
+            "_resourceType": short_type(&self.kind),
+        }))
+    }
+
     /// The request as a command for a terminal.
     fn curl(&self) -> String {
         let quoted = |t: &str| format!("'{}'", t.replace('\'', "'\\''"));
@@ -143,6 +198,19 @@ impl Request {
     }
 }
 
+fn set_cache(session: &DevTools, on: bool) {
+    session.send("Network.setCacheDisabled", json!({ "cacheDisabled": !on }));
+}
+
+/// Makes the network as slow as one of the `SPEEDS`.
+fn set_speed(session: &DevTools, at: u32) {
+    let (name, latency, down, up) = SPEEDS[(at as usize).min(SPEEDS.len() - 1)];
+    session.send(
+        "Network.emulateNetworkConditions",
+        json!({ "offline": name == "Offline", "latency": latency, "downloadThroughput": down, "uploadThroughput": up }),
+    );
+}
+
 /// The names and values after the `?` of a URL.
 fn query(url: &str) -> Vec<(String, String)> {
     let query = url.split('#').next().and_then(|u| u.split_once('?')).map_or("", |(_, q)| q);
@@ -159,6 +227,9 @@ fn request_in(item: &glib::Object) -> Ref<'_, Request> {
     item.downcast_ref::<glib::BoxedAnyObject>().expect("a request").borrow()
 }
 
+/// (the request's id)
+type OnFinished = Box<dyn Fn(&str)>;
+
 pub(crate) struct Network {
     pub root: gtk::Box,
     /// The requests, oldest first, and those the filters let through.
@@ -167,7 +238,11 @@ pub(crate) struct Network {
     filtered: gtk::FilterListModel,
     selection: gtk::SingleSelection,
     rows: Rows,
-    session: Rc<DevTools>,
+    page: Rc<Page>,
+    no_cache: gtk::CheckButton,
+    speed: gtk::DropDown,
+    /// Hears of each request that is done.
+    pub on_finished: RefCell<Vec<OnFinished>>,
     /// requestId → number of its latest request (redirects add rows), and the
     /// number of the first one still in `store`.
     numbers: RefCell<HashMap<String, usize>>,
@@ -365,7 +440,7 @@ fn line(name: &str, value: &str) -> gtk::Box {
 }
 
 impl Network {
-    pub fn new(session: Rc<DevTools>, reload_page: impl Fn() + 'static) -> Rc<Self> {
+    pub fn new(page: Rc<Page>, reload_page: impl Fn() + 'static) -> Rc<Self> {
         let search = gtk::SearchEntry::builder().placeholder_text("Filter").hexpand(true).build();
         let names: Vec<&str> = TYPES.iter().map(|(l, _)| *l).collect();
         let types = gtk::DropDown::from_strings(&names);
@@ -390,23 +465,20 @@ impl Network {
             .popover(&gtk::Popover::builder().child(&options_box).build())
             .build();
         super::name(&options, "Network Options");
-        let s = session.clone();
+        let pages = page.clone();
         no_cache.connect_toggled(move |b| {
-            s.send("Network.setCacheDisabled", json!({ "cacheDisabled": b.is_active() }));
+            pages.all().iter().for_each(|s| set_cache(s, !b.is_active()));
         });
-        let (s, o) = (session.clone(), options.downgrade());
+        let (pages, o) = (page.clone(), options.downgrade());
         speed.connect_selected_notify(move |d| {
-            let at = (d.selected() as usize).min(SPEEDS.len() - 1);
-            let (name, latency, down, up) = SPEEDS[at];
-            s.send(
-                "Network.emulateNetworkConditions",
-                json!({ "offline": name == "Offline", "latency": latency, "downloadThroughput": down, "uploadThroughput": up }),
-            );
+            pages.all().iter().for_each(|s| set_speed(s, d.selected()));
             // (seen without opening it: a slow page is easily forgotten)
             if let Some(o) = o.upgrade() {
-                if at == 0 { o.remove_css_class("warning") } else { o.add_css_class("warning") }
+                if d.selected() == 0 { o.remove_css_class("warning") } else { o.add_css_class("warning") }
             }
         });
+        let save = gtk::Button::builder().label("Save as HAR…").build();
+        options_box.append(&save);
         bar.append(&search);
         bar.append(&types);
         bar.append(&clear);
@@ -556,7 +628,10 @@ impl Network {
             filtered,
             selection,
             rows,
-            session,
+            page,
+            no_cache,
+            speed,
+            on_finished: RefCell::default(),
             numbers: RefCell::default(),
             first: Cell::new(0),
             summary_due: Cell::new(false),
@@ -586,6 +661,15 @@ impl Network {
             let b = b.clone();
             let copy = move || b.clipboard().set_text(&request_in(&item).curl());
             if has_data { n.load_data(&id, copy) } else { copy() }
+        });
+        let weak = Rc::downgrade(&network);
+        save.connect_clicked(move |b| {
+            if let Some(n) = weak.upgrade() {
+                if let Some(popover) = b.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
+                    popover.popdown();
+                }
+                n.save_har();
+            }
         });
         network.reload.connect_clicked(move |_| reload_page());
         let weak = Rc::downgrade(&network);
@@ -641,6 +725,48 @@ impl Network {
             }
         });
         network
+    }
+
+    /// A frame or worker that came: as slow as the page.
+    pub fn attached(&self, frame: &Frame) {
+        if self.no_cache.is_active() {
+            set_cache(&frame.session, false);
+        }
+        if self.speed.selected() != 0 {
+            set_speed(&frame.session, self.speed.selected());
+        }
+    }
+
+    /// The requests, in the format other tools read.
+    pub fn har(&self) -> Value {
+        let entries: Vec<Value> =
+            self.store.iter::<glib::Object>().flatten().filter_map(|i| request_in(&i).har()).collect();
+        json!({ "log": {
+            "version": "1.2",
+            "creator": { "name": "Surf", "version": env!("CARGO_PKG_VERSION") },
+            "pages": [],
+            "entries": entries,
+        } })
+    }
+
+    /// One of the requests in that format.
+    pub fn har_entry(&self, id: &str) -> Option<Value> {
+        request_in(&self.request(self.index_of(id)?)?).har()
+    }
+
+    /// Asks for what a request was answered: its text, or data in base64.
+    pub fn content(&self, id: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
+        self.session_of(id).call("Network.getResponseBody", json!({ "requestId": id }), done);
+    }
+
+    fn session_of(&self, id: &str) -> Rc<DevTools> {
+        let item = self.index_of(id).and_then(|i| self.request(i));
+        item.and_then(|i| request_in(&i).session.clone()).unwrap_or_else(|| self.page.session.clone())
+    }
+
+    fn save_har(&self) {
+        let text = serde_json::to_vec_pretty(&self.har()).unwrap_or_default();
+        super::save_file(&self.root, "requests.har", text);
     }
 
     /// Whether a request passes the search and type filters.
@@ -750,7 +876,7 @@ impl Network {
         }
     }
 
-    pub fn on_event(self: &Rc<Self>, method: &str, p: &Value) {
+    pub fn on_event(self: &Rc<Self>, from: &Rc<DevTools>, method: &str, p: &Value) {
         let id = str_of(p, "requestId").to_string();
         match method {
             "Network.requestWillBeSent" => {
@@ -772,6 +898,8 @@ impl Network {
                     kind: str_of(p, "type").to_string(),
                     request_headers: headers(request.and_then(|r| r.get("headers"))),
                     start: p.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0),
+                    session: Some(from.clone()),
+                    wall: p.get("wallTime").and_then(Value::as_f64).unwrap_or(0.0),
                     has_data: request.and_then(|r| r.get("hasPostData")).and_then(Value::as_bool).unwrap_or(false),
                     data: request.and_then(|r| r.get("postData")?.as_str()).map(str::to_string),
                     ..Default::default()
@@ -801,10 +929,13 @@ impl Network {
                     }
                 });
             }
-            "Network.loadingFinished" => self.with_request(&id, |r| {
-                r.end = p.get("timestamp").and_then(Value::as_f64);
-                r.size = p.get("encodedDataLength").and_then(Value::as_f64);
-            }),
+            "Network.loadingFinished" => {
+                self.with_request(&id, |r| {
+                    r.end = p.get("timestamp").and_then(Value::as_f64);
+                    r.size = p.get("encodedDataLength").and_then(Value::as_f64);
+                });
+                self.on_finished.borrow().iter().for_each(|f| f(&id));
+            }
             "Network.loadingFailed" => self.with_request(&id, |r| {
                 r.end = p.get("timestamp").and_then(Value::as_f64);
                 let mut error = str_of(p, "errorText").to_string();
@@ -903,7 +1034,7 @@ impl Network {
     /// Asks for what a request sent, too much to come along with it.
     fn load_data(self: &Rc<Self>, id: &str, done: impl FnOnce() + 'static) {
         let (weak, wanted) = (Rc::downgrade(self), id.to_string());
-        self.session.call("Network.getRequestPostData", json!({ "requestId": id }), move |r| {
+        self.session_of(id).call("Network.getRequestPostData", json!({ "requestId": id }), move |r| {
             let Some(n) = weak.upgrade() else { return };
             let data = r.map_or_else(|e| format!("({e})"), |r| str_of(&r, "postData").to_string());
             let item = n.index_of(&wanted).and_then(|i| n.request(i));
@@ -1008,7 +1139,7 @@ impl Network {
         let body = self.body.clone();
         let wanted = id.clone();
         let selected = Rc::downgrade(&self.body_for);
-        self.session.call("Network.getResponseBody", json!({ "requestId": id }), move |r| {
+        self.content(&id, move |r| {
             if selected.upgrade().and_then(|s| s.borrow().clone()).as_deref() != Some(wanted.as_str()) {
                 return;
             }
@@ -1069,6 +1200,26 @@ mod tests {
         let line = "é".repeat(MAX_LINE);
         assert_eq!(broken_up(&line), line);
         assert_eq!(broken_up(&format!("a\n{line}{line}bc\nd")), format!("a\n{line}\n{line}\nbc\nd"));
+    }
+
+    #[test]
+    fn as_an_archive() {
+        use super::*;
+        let mut r =
+            Request { url: "https://a.example/?q=1".into(), method: "POST".into(), start: 2.0, ..Default::default() };
+        assert!(r.har().is_none());
+        r.end = Some(2.5);
+        r.data = Some("x".into());
+        r.wall = 0.25;
+        r.response_headers = vec![("Location".into(), "/b".into())];
+        let h = r.har().unwrap();
+        assert_eq!(h["startedDateTime"], "1970-01-01T00:00:00.250Z");
+        assert_eq!(
+            (&h["time"], &h["timings"]["wait"], &h["timings"]["dns"]),
+            (&json!(500.0), &json!(500.0), &json!(-1.0))
+        );
+        assert_eq!(h["request"]["queryString"], json!([{"name": "q", "value": "1"}]));
+        assert_eq!((&h["request"]["postData"]["text"], &h["response"]["redirectURL"]), (&json!("x"), &json!("/b")));
     }
 
     #[test]
@@ -1136,22 +1287,26 @@ mod tests {
     fn every_kind_of_request() {
         use super::*;
         adw::init().unwrap();
-        let network = Network::new(Rc::new(DevTools::without_page()), || {});
+        let network = Network::new(Page::new(DevTools::without_page()), || {});
         let send = |id: &str, kind: &str| {
             let request = json!({"url": format!("https://a.example/{id}"), "method": "GET"});
             let p = json!({"requestId": id, "type": kind, "timestamp": 1.0, "request": request});
-            network.on_event("Network.requestWillBeSent", &p);
+            network.on_event(&network.page.session, "Network.requestWillBeSent", &p);
         };
         send("cached", "Script");
         send("blocked", "Image");
-        network.on_event("Network.requestServedFromCache", &json!({"requestId": "cached"}));
+        network.on_event(&network.page.session, "Network.requestServedFromCache", &json!({"requestId": "cached"}));
         let failed = json!({"requestId": "blocked", "timestamp": 2.0, "errorText": "net::ERR", "blockedReason": "csp"});
-        network.on_event("Network.loadingFailed", &failed);
-        network.on_event("Network.webSocketCreated", &json!({"requestId": "ws", "url": "wss://a.example/ws"}));
+        network.on_event(&network.page.session, "Network.loadingFailed", &failed);
+        network.on_event(
+            &network.page.session,
+            "Network.webSocketCreated",
+            &json!({"requestId": "ws", "url": "wss://a.example/ws"}),
+        );
         let answer = json!({"requestId": "ws", "response": {"status": 101, "headers": {"Upgrade": "websocket"}}});
-        network.on_event("Network.webSocketHandshakeResponseReceived", &answer);
-        network.on_event("Network.loadingFinished", &json!({"requestId": "nobody"}));
-        network.on_event("Network.other", &json!({}));
+        network.on_event(&network.page.session, "Network.webSocketHandshakeResponseReceived", &answer);
+        network.on_event(&network.page.session, "Network.loadingFinished", &json!({"requestId": "nobody"}));
+        network.on_event(&network.page.session, "Network.other", &json!({}));
         let get = |i: usize, f: &dyn Fn(&Request)| f(&request_in(&network.request(i).unwrap()));
         get(0, &|r| assert!(r.from_cache));
         get(1, &|r| assert_eq!(r.failed.as_deref(), Some("net::ERR (blocked: csp)")));
@@ -1164,19 +1319,26 @@ mod tests {
         assert!(crate::test_widgets::has(&network.body, "No response body"));
         network.selection.set_selected(0);
         assert!(has("pending"));
-        network.on_event("Network.responseReceived", &json!({"requestId": "cached", "response": {"status": 304}}));
+        network.on_event(
+            &network.page.session,
+            "Network.responseReceived",
+            &json!({"requestId": "cached", "response": {"status": 304}}),
+        );
         assert!(has("304"));
         // a web socket's messages, and what a request sent
         let frame =
             |text: &str, opcode: i64| json!({"requestId": "ws", "response": {"opcode": opcode, "payloadData": text}});
-        network.on_event("Network.webSocketFrameSent", &frame("hello", 1));
+        network.on_event(&network.page.session, "Network.webSocketFrameSent", &frame("hello", 1));
         network.selection.set_selected(2);
-        network.on_event("Network.webSocketFrameReceived", &frame("AAAA", 2));
+        network.on_event(&network.page.session, "Network.webSocketFrameReceived", &frame("AAAA", 2));
         assert_eq!(crate::test_widgets::texts(&network.messages), ["hello", "(3 B of data)"]);
         let request =
             json!({"url": "https://a.example/?q=1", "method": "POST", "hasPostData": true, "postData": "{\"a\":1}"});
-        network
-            .on_event("Network.requestWillBeSent", &json!({"requestId": "sent", "type": "Fetch", "request": request}));
+        network.on_event(
+            &network.page.session,
+            "Network.requestWillBeSent",
+            &json!({"requestId": "sent", "type": "Fetch", "request": request}),
+        );
         network.selection.set_selected(3);
         assert_eq!(crate::test_widgets::texts(&network.payload), ["Query Parameters", "q", "1", "Request Body"]);
         network.keep.set_active(true);

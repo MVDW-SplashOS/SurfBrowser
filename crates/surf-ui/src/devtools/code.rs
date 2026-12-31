@@ -2,7 +2,7 @@
 //! colours: what the Sources panel shows a script in.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -95,6 +95,110 @@ const KEYWORDS: [&str; 47] = [
     "enum",
 ];
 
+/// A script with a statement on each line, indented by its brackets (what
+/// is sent to browsers has it all on one), and where each line begins in the
+/// script: its line and column (in UTF-16 units, as Chromium counts).
+pub(super) fn laid_out(text: &str) -> (String, Vec<(u32, u32)>) {
+    let chars: Vec<char> = text.chars().collect();
+    // each character's place in the script
+    let mut places = Vec::with_capacity(chars.len());
+    let (mut line, mut column) = (0u32, 0u32);
+    for c in &chars {
+        places.push((line, column));
+        if *c == '\n' { (line, column) = (line + 1, 0) } else { column += c.len_utf16() as u32 }
+    }
+    let mut out = String::with_capacity(text.len() * 5 / 4);
+    let mut lines = Vec::new();
+    // the brackets open, and whether a line is to begin
+    let (mut open, mut fresh) = (Vec::<char>::new(), true);
+    let begin = |out: &mut String, lines: &mut Vec<(u32, u32)>, depth: usize, at: usize| {
+        if !lines.is_empty() {
+            out.push('\n');
+        }
+        lines.push(places[at]);
+        out.push_str(&"  ".repeat(depth.min(60)));
+    };
+    let blocks = |open: &[char]| open.iter().filter(|c| **c == '{').count();
+    let mut parts = coloured(text).into_iter().peekable();
+    let mut i = 0;
+    while i < chars.len() {
+        while parts.next_if(|p| (p.0 as usize) < i).is_some() {}
+        // texts, comments and names as they are
+        if let Some((from, to, kind)) = parts.peek().copied().filter(|p| p.0 as usize == i) {
+            if fresh {
+                begin(&mut out, &mut lines, blocks(&open), i);
+            }
+            for (n, c) in chars.iter().enumerate().take(to as usize).skip(from as usize) {
+                if *c == '\n' {
+                    lines.push(places.get(n + 1).copied().unwrap_or(places[n]));
+                }
+                out.push(*c);
+            }
+            fresh = kind == Kind::Comment && chars[from as usize..to as usize].starts_with(&['/', '/']);
+            i = to as usize;
+            continue;
+        }
+        let c = chars[i];
+        let next = chars[i + 1..].iter().find(|c| !c.is_whitespace()).copied().unwrap_or('\0');
+        match c {
+            '\n' => fresh = true,
+            c if c.is_whitespace() => {
+                if !fresh && !out.ends_with([' ', '\n']) {
+                    out.push(' ');
+                }
+            }
+            '}' => {
+                while open.pop().is_some_and(|o| o != '{') {}
+                if !out.trim_end_matches(' ').ends_with('{') || fresh {
+                    begin(&mut out, &mut lines, blocks(&open), i);
+                }
+                out.push('}');
+                // (`})`, `},` and `}.then` go on)
+                fresh = !matches!(next, ')' | ',' | ';' | '.' | ']' | '(' | '\0');
+            }
+            _ => {
+                if fresh {
+                    begin(&mut out, &mut lines, blocks(&open), i);
+                    fresh = false;
+                }
+                match c {
+                    '{' => {
+                        if !out.ends_with([' ', '(', '[', '{', '$', '!']) {
+                            out.push(' ');
+                        }
+                        out.push(c);
+                        open.push(c);
+                        fresh = next != '}';
+                    }
+                    '(' | '[' => {
+                        out.push(c);
+                        open.push(c);
+                    }
+                    ')' | ']' => {
+                        open.pop_if(|o| *o != '{');
+                        out.push(c);
+                    }
+                    ';' => {
+                        out.push(c);
+                        // (not in the head of a `for`)
+                        fresh = open.last().is_none_or(|o| *o == '{');
+                    }
+                    ',' => {
+                        out.push(c);
+                        fresh = open.last().is_none_or(|o| *o == '{');
+                        if !fresh {
+                            out.push(' ');
+                        }
+                    }
+                    c => out.push(c),
+                }
+            }
+        }
+        i += 1;
+    }
+    (out, lines)
+}
+
 /// The parts of a script that have a colour: from, to (in characters).
 fn coloured(text: &str) -> Vec<(i32, i32, Kind)> {
     let chars: Vec<char> = text.chars().collect();
@@ -180,6 +284,16 @@ fn coloured(text: &str) -> Vec<(i32, i32, Kind)> {
     found
 }
 
+/// What a line has a mark for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mark {
+    Pause,
+    /// Only when something is so.
+    Condition,
+    /// It writes something, and goes on.
+    Log,
+}
+
 mod imp {
     use super::*;
 
@@ -189,7 +303,7 @@ mod imp {
         pub view: glib::WeakRef<gtk::TextView>,
         /// The source's line of each line shown.
         pub lines: RefCell<Vec<u32>>,
-        pub marks: RefCell<HashSet<u32>>,
+        pub(in super::super) marks: RefCell<HashMap<u32, Mark>>,
     }
 
     #[glib::object_subclass]
@@ -218,7 +332,11 @@ mod imp {
             let (lines, marks) = (self.lines.borrow(), self.marks.borrow());
             let text = widget.color();
             let dim = gdk::RGBA::new(text.red(), text.green(), text.blue(), text.alpha() * 0.55);
-            let mark = gdk::RGBA::new(0.21, 0.52, 0.89, 1.0);
+            let colour = |mark: &Mark| match mark {
+                Mark::Pause => gdk::RGBA::new(0.21, 0.52, 0.89, 1.0),
+                Mark::Condition => gdk::RGBA::new(0.78, 0.45, 0.0, 1.0),
+                Mark::Log => gdk::RGBA::new(0.75, 0.2, 0.55, 1.0),
+            };
             let (_, top) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, 0);
             let (mut iter, _) = view.line_at_y(top);
             loop {
@@ -231,16 +349,16 @@ mod imp {
                 let Some(&line) = lines.get(at) else { break };
                 // (a broken-up line has its number once)
                 if at == 0 || lines[at - 1] != line {
-                    let marked = marks.contains(&line);
-                    if marked {
+                    let mark = marks.get(&line);
+                    if let Some(mark) = mark {
                         let area = graphene::Rect::new(0.0, y as f32, width as f32 - 3.0, line_height as f32);
-                        snapshot.append_color(&mark, &area);
+                        snapshot.append_color(&colour(mark), &area);
                     }
                     let layout = widget.create_pango_layout(Some(&(line + 1).to_string()));
                     snapshot.save();
                     let x = width - layout.pixel_size().0 - 8;
                     snapshot.translate(&graphene::Point::new(x as f32, y as f32));
-                    snapshot.append_layout(&layout, if marked { &gdk::RGBA::WHITE } else { &dim });
+                    snapshot.append_layout(&layout, if mark.is_some() { &gdk::RGBA::WHITE } else { &dim });
                     snapshot.restore();
                 }
                 if !iter.forward_line() {
@@ -272,9 +390,18 @@ fn colours() -> [(&'static str, &'static str); 4] {
 }
 
 impl CodeView {
+    /// All of the text.
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        let buffer = self.view.buffer();
+        let (start, end) = buffer.bounds();
+        buffer.text(&start, &end, true).into()
+    }
+
     /// `toggle` hears of a line (from 0) whose number was clicked, or that
-    /// has the cursor when Ctrl+B is pressed.
-    pub fn new(toggle: impl Fn(u32) + 'static) -> Rc<Self> {
+    /// has the cursor when Ctrl+B is pressed; `edit` of one that was clicked
+    /// with the other button (Ctrl+Alt+B), and where that is in the view.
+    pub fn new(toggle: impl Fn(u32) + 'static, edit: impl Fn(u32, gdk::Rectangle) + 'static) -> Rc<Self> {
         let view = gtk::TextView::builder().editable(false).monospace(true).left_margin(6).right_margin(8).build();
         view.add_css_class("devtools-code");
         view.update_property(&[gtk::accessible::Property::Label("Source")]);
@@ -286,7 +413,10 @@ impl CodeView {
         buffer.create_tag(Some("here"), &[("paragraph-background-rgba", &here)]);
         let gutter: Gutter = glib::Object::builder()
             .property("css-classes", ["monospace"].as_slice())
-            .property("tooltip-text", "Click a line's number for a breakpoint (Ctrl+B)")
+            .property(
+                "tooltip-text",
+                "Click a line's number for a breakpoint (Ctrl+B), right-click for one with a condition",
+            )
             .build();
         gutter.imp().view.set(Some(&view));
         view.set_gutter(gtk::TextWindowType::Left, Some(&gutter));
@@ -297,17 +427,18 @@ impl CodeView {
                 g.queue_draw();
             }
         });
-        let toggle = Rc::new(toggle);
-        let click = gtk::GestureClick::new();
-        let (v, g, t) = (view.downgrade(), gutter.downgrade(), toggle.clone());
-        click.connect_pressed(move |gesture, _, _, y| {
+        let (toggle, edit) = (Rc::new(toggle), Rc::new(edit));
+        let line_at = |g: &Gutter, at: i32| g.imp().lines.borrow().get(at as usize).copied();
+        let click = gtk::GestureClick::builder().button(0).build();
+        let (v, g, t, e) = (view.downgrade(), gutter.downgrade(), toggle.clone(), edit.clone());
+        click.connect_pressed(move |gesture, _, x, y| {
             let (Some(v), Some(g)) = (v.upgrade(), g.upgrade()) else { return };
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            let (_, y) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
-            let at = v.line_at_y(y).0.line() as usize;
-            let line = g.imp().lines.borrow().get(at).copied();
-            if let Some(line) = line {
-                t(line);
+            let (_, top) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, 0, y as i32);
+            match (line_at(&g, v.line_at_y(top).0.line()), gesture.current_button()) {
+                (Some(line), 1) => t(line),
+                (Some(line), 3) => e(line, gdk::Rectangle::new(x as i32, y as i32, 1, 1)),
+                _ => {}
             }
         });
         gutter.add_controller(click);
@@ -318,10 +449,15 @@ impl CodeView {
                 return glib::Propagation::Proceed;
             }
             if let (Some(v), Some(g)) = (keys.widget().and_downcast::<gtk::TextView>(), g.upgrade()) {
-                let at = v.buffer().iter_at_mark(&v.buffer().get_insert()).line() as usize;
-                let line = g.imp().lines.borrow().get(at).copied();
-                if let Some(line) = line {
-                    toggle(line);
+                let iter = v.buffer().iter_at_mark(&v.buffer().get_insert());
+                if let Some(line) = line_at(&g, iter.line()) {
+                    if state.contains(gdk::ModifierType::ALT_MASK) {
+                        let place = v.iter_location(&iter);
+                        let (x, y) = v.buffer_to_window_coords(gtk::TextWindowType::Widget, place.x(), place.y());
+                        edit(line, gdk::Rectangle::new(x, y, 1, place.height()));
+                    } else {
+                        toggle(line);
+                    }
                 }
             }
             glib::Propagation::Stop
@@ -351,7 +487,7 @@ impl CodeView {
     }
 
     /// The lines (from 0) with a breakpoint.
-    pub fn set_marks(&self, marks: HashSet<u32>) {
+    pub fn set_marks(&self, marks: HashMap<u32, Mark>) {
         *self.gutter.imp().marks.borrow_mut() = marks;
         self.gutter.queue_draw();
     }
@@ -451,10 +587,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_script_laid_out() {
+        let of = |text: &str| laid_out(text);
+        let (text, lines) = of("function f(a,b){for(let i=0;i<a;i++){b({x:1,y:';{'})}return{}}f(1);// end\ng()");
+        assert_eq!(
+            text,
+            "function f(a, b) {\n  for(let i=0;i<a;i++) {\n    b({\n      x:1,\n      y:';{'\n    })\n  }\n  \
+             return {}\n}\nf(1);\n// end\ng()"
+        );
+        assert_eq!(text.lines().count(), lines.len());
+        assert_eq!((lines[0], lines[1], lines[9], lines[11]), ((0, 0), (0, 16), (0, 62), (1, 0)));
+        // a text of two lines, and what is not closed
+        let (text, lines) = of("a=`x\ny`;}b");
+        assert_eq!(text, "a=`x\ny`;\n}\nb");
+        assert_eq!(lines, [(0, 0), (1, 0), (1, 3), (1, 4)]);
+        assert_eq!(of(""), (String::new(), vec![]));
+        for text in ["{", "/*", "'", "é😀;a", "({[", ")]}"] {
+            let (text, lines) = of(text);
+            assert_eq!(text.split('\n').count(), lines.len(), "{text}");
+        }
+        assert_eq!(of("'😀';a").1, [(0, 0), (0, 5)]);
+    }
+
     #[gtk::test]
     fn a_text_with_marks() {
         adw::init().unwrap();
-        let code = CodeView::new(|_| {});
+        let code = CodeView::new(|_| {}, |_, _| {});
         code.set_text("one\ntwo\nThree two");
         assert!(code.find("two"));
         assert!(code.find("TWO"));
@@ -463,7 +622,8 @@ mod tests {
         assert!(code.find("two"));
         assert_eq!(at(&code), 1);
         assert!(!code.find("four"));
-        code.set_marks([1].into());
+        code.set_marks([(1, Mark::Log)].into());
+        assert_eq!(code.text(), "one\ntwo\nThree two");
         code.set_here(Some(1));
         code.set_here(None);
         code.go_to(2);

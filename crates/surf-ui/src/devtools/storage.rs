@@ -10,6 +10,7 @@ use gtk::{gio, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
+use super::page::Page;
 use super::{network, remote};
 
 /// Entries read of a database's store or a cache.
@@ -42,6 +43,8 @@ const KINDS: [(Kind, &str); 6] = [
 struct Place {
     label: String,
     data: Value,
+    /// The session of the frame it is of; None: the page's.
+    session: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -59,7 +62,7 @@ struct Entry {
 
 pub(crate) struct Storage {
     pub root: gtk::Box,
-    session: Rc<DevTools>,
+    page_sessions: Rc<Page>,
     kinds: gtk::DropDown,
     places: gtk::DropDown,
     place_names: gtk::StringList,
@@ -75,6 +78,8 @@ pub(crate) struct Storage {
     edit: gtk::Button,
     /// The page: its frame, URL and origin.
     page: RefCell<(String, String, String)>,
+    /// Its frames, one for each origin.
+    frames: RefCell<Vec<Place>>,
     /// Counts what is asked for: older replies are dropped.
     request: Cell<u64>,
     refresh_due: Cell<bool>,
@@ -165,15 +170,18 @@ fn keeps(origin: &str) -> bool {
     origin.find("://").is_some_and(|at| at > 0)
 }
 
-/// The page's frames, one for each origin (those of other sites are not in
-/// its tree).
-fn origins(tree: &Value, found: &mut Vec<Place>) {
+/// The frames in a session's tree, one for each origin.
+fn origins(tree: &Value, session: Option<&str>, found: &mut Vec<Place>) {
     let frame = &tree["frame"];
     let origin = str_of(frame, "securityOrigin");
     if keeps(origin) && !found.iter().any(|p| p.label == origin) {
-        found.push(Place { label: origin.into(), data: json!({ "frame": str_of(frame, "id") }) });
+        found.push(Place {
+            label: origin.into(),
+            data: json!({ "frame": str_of(frame, "id"), "url": str_of(frame, "url") }),
+            session: session.map(str::to_string),
+        });
     }
-    list(tree, "childFrames").for_each(|f| origins(f, found));
+    list(tree, "childFrames").for_each(|f| origins(f, session, found));
 }
 
 fn factory() -> gtk::SignalListItemFactory {
@@ -202,7 +210,7 @@ fn factory() -> gtk::SignalListItemFactory {
 }
 
 impl Storage {
-    pub fn new(session: Rc<DevTools>) -> Rc<Self> {
+    pub fn new(page: Rc<Page>) -> Rc<Self> {
         let labels: Vec<&str> = KINDS.iter().map(|(_, l)| *l).collect();
         let kinds = gtk::DropDown::from_strings(&labels);
         super::name(&kinds, "Storage");
@@ -282,7 +290,7 @@ impl Storage {
 
         let storage = Rc::new(Self {
             root,
-            session,
+            page_sessions: page,
             kinds,
             places,
             place_names,
@@ -297,6 +305,7 @@ impl Storage {
             detail,
             edit,
             page: RefCell::default(),
+            frames: RefCell::default(),
             request: Cell::new(0),
             refresh_due: Cell::new(false),
             workers: RefCell::default(),
@@ -311,8 +320,8 @@ impl Storage {
         };
         let f = on(|s| {
             // (told of by events, from when they are turned on)
-            s.session.send("DOMStorage.enable", json!({}));
-            s.session.send("ServiceWorker.enable", json!({}));
+            s.page_sessions.send_documents("DOMStorage.enable", json!({}));
+            s.page_sessions.session.send("ServiceWorker.enable", json!({}));
             s.refresh();
         });
         storage.root.connect_map(move |_| f());
@@ -347,12 +356,30 @@ impl Storage {
         storage
     }
 
+    /// The session of that id; the page's when its frame is gone.
+    fn session(&self, id: Option<&str>) -> Rc<DevTools> {
+        self.page_sessions.of(id).unwrap_or_else(|| self.page_sessions.session.clone())
+    }
+
+    /// A frame of another site came or went.
+    pub fn frames_changed(self: &Rc<Self>) {
+        if self.root.is_mapped() {
+            self.page_sessions.send_documents("DOMStorage.enable", json!({}));
+        }
+        self.refresh_soon();
+    }
+
     fn kind(&self) -> Kind {
         KINDS[(self.kinds.selected() as usize).min(KINDS.len() - 1)].0
     }
 
     fn selected(&self) -> Option<Entry> {
         self.selection.selected_item().map(|i| entry_of(&i))
+    }
+
+    /// The session of the place chosen.
+    fn place_session(&self) -> Rc<DevTools> {
+        self.session(self.place().and_then(|p| p.session).as_deref())
     }
 
     fn place(&self) -> Option<Place> {
@@ -362,8 +389,19 @@ impl Storage {
     /// Asks for something; its answer comes unless something newer was
     /// asked for meanwhile.
     fn ask(self: &Rc<Self>, method: &str, params: Value, f: impl FnOnce(&Rc<Self>, Value) + 'static) {
+        self.ask_in(None, method, params, f);
+    }
+
+    /// [`Storage::ask`] of a frame's session.
+    fn ask_in(
+        self: &Rc<Self>,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        f: impl FnOnce(&Rc<Self>, Value) + 'static,
+    ) {
         let (weak, request) = (Rc::downgrade(self), self.request.get());
-        self.session.call(method, params, move |r| {
+        self.session(session).call(method, params, move |r| {
             let Some(s) = weak.upgrade().filter(|s| s.request.get() == request) else { return };
             match r {
                 Ok(r) => f(&s, r),
@@ -378,69 +416,100 @@ impl Storage {
         self.add.set_sensitive(matches!(self.kind(), Kind::Local | Kind::Session | Kind::Cookies));
         self.ask("Page.getFrameTree", json!({}), |s, r| {
             let mut frames = Vec::new();
-            origins(&r["frameTree"], &mut frames);
+            origins(&r["frameTree"], None, &mut frames);
             let frame = &r["frameTree"]["frame"];
             let of = |key: &str| str_of(frame, key).to_string();
             *s.page.borrow_mut() = (of("id"), of("url"), of("securityOrigin"));
             s.show_usage();
-            match s.kind() {
-                _ if !keeps(&of("securityOrigin")) => {
-                    s.set_places(Vec::new());
-                    s.show(Vec::new(), "This page cannot keep anything");
-                }
-                Kind::Local | Kind::Session => {
-                    s.set_places(frames);
-                    s.load();
-                }
-                Kind::Cookies | Kind::Workers => {
-                    s.set_places(Vec::new());
-                    s.load();
-                }
-                Kind::Databases => s.ask_with_key(of("id"), "IndexedDB.requestDatabaseNames", |s, key, r| {
-                    let names: Vec<String> =
-                        list(&r, "databaseNames").filter_map(|n| Some(n.as_str()?.into())).collect();
-                    s.find_stores(key, names, Vec::new());
-                }),
-                Kind::Caches => s.ask_with_key(of("id"), "CacheStorage.requestCacheNames", |s, _, r| {
-                    let place = |c: &Value| Place { label: str_of(c, "cacheName").into(), data: c.clone() };
-                    s.set_places(list(&r, "caches").map(place).collect());
-                    s.load();
-                }),
+            // the frames of other sites tell of themselves
+            let others = s.page_sessions.documents().iter().filter_map(|d| d.id().map(str::to_string)).collect();
+            s.find_frames(others, frames);
+        });
+    }
+
+    fn find_frames(self: &Rc<Self>, mut sessions: Vec<String>, mut found: Vec<Place>) {
+        let Some(session) = sessions.pop() else { return self.frames_there(found) };
+        let (weak, request) = (Rc::downgrade(self), self.request.get());
+        // (one may go meanwhile: the others are listed all the same)
+        self.session(Some(&session)).call("Page.getFrameTree", json!({}), move |r| {
+            let Some(s) = weak.upgrade().filter(|s| s.request.get() == request) else { return };
+            if let Ok(r) = r {
+                origins(&r["frameTree"], Some(&session), &mut found);
             }
+            s.find_frames(sessions, found);
         });
     }
 
-    /// Asks `method` about the storage of a frame.
-    fn ask_with_key(
-        self: &Rc<Self>,
-        frame: String,
-        method: &'static str,
-        f: impl FnOnce(&Rc<Self>, Value, Value) + 'static,
-    ) {
-        self.ask("Storage.getStorageKeyForFrame", json!({ "frameId": frame }), move |s, r| {
-            let key = r["storageKey"].clone();
-            s.ask(method, json!({ "storageKey": key }), move |s, r| f(s, key, r));
-        });
+    fn frames_there(self: &Rc<Self>, frames: Vec<Place>) {
+        if frames.is_empty() {
+            self.set_places(Vec::new());
+            return self.show(Vec::new(), "This page cannot keep anything");
+        }
+        *self.frames.borrow_mut() = frames.clone();
+        match self.kind() {
+            Kind::Local | Kind::Session => {
+                self.set_places(frames);
+                self.load();
+            }
+            Kind::Cookies | Kind::Workers => {
+                self.set_places(Vec::new());
+                self.load();
+            }
+            Kind::Databases | Kind::Caches => self.find_places(frames, Vec::new()),
+        }
     }
 
-    /// The stores of each database, one database after the other.
-    fn find_stores(self: &Rc<Self>, key: Value, mut names: Vec<String>, mut found: Vec<Place>) {
-        if names.is_empty() {
+    /// The databases or caches of each frame, one frame after the other.
+    fn find_places(self: &Rc<Self>, mut frames: Vec<Place>, mut found: Vec<Place>) {
+        if frames.is_empty() {
             // (Chromium tells them in no order)
             found.sort_by(|a, b| a.label.cmp(&b.label));
             self.set_places(found);
             return self.load();
         }
+        let frame = frames.remove(0);
+        // (whose it is: when that is not the page itself)
+        let of = if frame.label == self.page.borrow().2 { String::new() } else { format!("{}: ", frame.label) };
+        let databases = self.kind() == Kind::Databases;
+        let method = if databases { "IndexedDB.requestDatabaseNames" } else { "CacheStorage.requestCacheNames" };
+        let session = frame.session.clone();
+        let params = json!({ "frameId": frame.data["frame"] });
+        self.ask_in(session.clone().as_deref(), "Storage.getStorageKeyForFrame", params, move |s, r| {
+            let key = r["storageKey"].clone();
+            let params = json!({ "storageKey": key });
+            s.ask_in(session.clone().as_deref(), method, params, move |s, r| {
+                if databases {
+                    let names = list(&r, "databaseNames").filter_map(|n| Some(n.as_str()?.into())).collect();
+                    let of = Place { label: of, data: key, session };
+                    return s.find_stores(of, names, found, frames);
+                }
+                found.extend(list(&r, "caches").map(|c| Place {
+                    label: format!("{of}{}", str_of(c, "cacheName")),
+                    data: c.clone(),
+                    session: session.clone(),
+                }));
+                s.find_places(frames, found);
+            });
+        });
+    }
+
+    /// The stores of each database, one database after the other.
+    fn find_stores(self: &Rc<Self>, of: Place, mut names: Vec<String>, mut found: Vec<Place>, frames: Vec<Place>) {
+        if names.is_empty() {
+            return self.find_places(frames, found);
+        }
         let name = names.remove(0);
-        self.ask("IndexedDB.requestDatabase", json!({ "storageKey": key, "databaseName": name }), move |s, r| {
+        let params = json!({ "storageKey": of.data, "databaseName": name });
+        self.ask_in(of.session.clone().as_deref(), "IndexedDB.requestDatabase", params, move |s, r| {
             for store in list(&r["databaseWithObjectStores"], "objectStores") {
                 let store = str_of(store, "name");
                 found.push(Place {
-                    label: format!("{name} › {store}"),
-                    data: json!({ "storageKey": key, "databaseName": name, "objectStoreName": store }),
+                    label: format!("{}{name} › {store}", of.label),
+                    data: json!({ "storageKey": of.data, "databaseName": name, "objectStoreName": store }),
+                    session: of.session.clone(),
                 });
             }
-            s.find_stores(key, names, found);
+            s.find_stores(of, names, found, frames);
         });
     }
 
@@ -465,33 +534,40 @@ impl Storage {
         match self.kind() {
             kind @ (Kind::Local | Kind::Session) => {
                 let Some(place) = place else { return self.show(Vec::new(), "") };
-                self.with_storage(kind, &place, |s, id| {
-                    s.ask("DOMStorage.getDOMStorageItems", json!({ "storageId": id }), |s, r| {
-                        let entries = list(&r, "entries").map(|e| {
-                            let of = |i: usize| e.get(i).and_then(Value::as_str).unwrap_or("").to_string();
-                            Entry {
-                                key: of(0),
-                                value: one_line(&of(1)),
-                                details: pretty(&of(1)),
-                                data: of(1).into(),
-                                object: None,
-                            }
-                        });
-                        s.show(entries.collect(), "");
-                    });
+                let session = place.session.clone();
+                self.with_storage(kind, &place, move |s, id| {
+                    s.ask_in(
+                        session.as_deref(),
+                        "DOMStorage.getDOMStorageItems",
+                        json!({ "storageId": id }),
+                        |s, r| {
+                            let entries = list(&r, "entries").map(|e| {
+                                let of = |i: usize| e.get(i).and_then(Value::as_str).unwrap_or("").to_string();
+                                Entry {
+                                    key: of(0),
+                                    value: one_line(&of(1)),
+                                    details: pretty(&of(1)),
+                                    data: of(1).into(),
+                                    object: None,
+                                }
+                            });
+                            s.show(entries.collect(), "");
+                        },
+                    );
                 });
             }
             Kind::Cookies => {
-                self.ask("Network.getCookies", json!({}), |s, r| {
+                let urls: Vec<Value> = self.frames.borrow().iter().map(|f| f.data["url"].clone()).collect();
+                self.ask("Network.getCookies", json!({ "urls": urls }), |s, r| {
                     s.show(list(&r, "cookies").map(cookie_entry).collect(), "");
                 });
             }
             Kind::Databases => {
                 let Some(place) = place else { return self.show(Vec::new(), "") };
-                let mut params = place.data;
+                let (mut params, session) = (place.data, place.session);
                 params["skipCount"] = 0.into();
                 params["pageSize"] = PAGE.into();
-                self.ask("IndexedDB.requestData", params, |s, r| {
+                self.ask_in(session.as_deref(), "IndexedDB.requestData", params, |s, r| {
                     let entries = list(&r, "objectStoreDataEntries").map(|e| Entry {
                         key: remote::short(&e["primaryKey"], false),
                         value: one_line(&remote::short(&e["value"], true)),
@@ -505,7 +581,7 @@ impl Storage {
             Kind::Caches => {
                 let Some(place) = place else { return self.show(Vec::new(), "") };
                 let params = json!({ "cacheId": place.data["cacheId"], "skipCount": 0, "pageSize": PAGE });
-                self.ask("CacheStorage.requestEntries", params, |s, r| {
+                self.ask_in(place.session.as_deref(), "CacheStorage.requestEntries", params, |s, r| {
                     let entries = list(&r, "cacheDataEntries").map(|e| {
                         let status = e["responseStatus"].as_i64().unwrap_or(0);
                         let mut details =
@@ -530,7 +606,8 @@ impl Storage {
 
     /// The protocol's name for the storage of a place.
     fn with_storage(self: &Rc<Self>, kind: Kind, place: &Place, f: impl FnOnce(&Rc<Self>, Value) + 'static) {
-        self.ask("Storage.getStorageKeyForFrame", json!({ "frameId": place.data["frame"] }), move |s, r| {
+        let params = json!({ "frameId": place.data["frame"] });
+        self.ask_in(place.session.as_deref(), "Storage.getStorageKeyForFrame", params, move |s, r| {
             f(s, json!({ "storageKey": r["storageKey"], "isLocalStorage": kind == Kind::Local }));
         });
     }
@@ -562,7 +639,7 @@ impl Storage {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.session.call("Storage.getUsageAndQuota", json!({ "origin": origin }), move |r| {
+        self.session(None).call("Storage.getUsageAndQuota", json!({ "origin": origin }), move |r| {
             if let (Some(s), Ok(r)) = (weak.upgrade(), r) {
                 let usage = r["usage"].as_f64().unwrap_or(0.0);
                 s.usage.set_label(&format!("{} used by this site", network::size_text(usage)));
@@ -579,7 +656,7 @@ impl Storage {
         let Some(entry) = entry else { return };
         self.edit.set_visible(self.add.is_sensitive());
         if let Some(object) = &entry.object {
-            let value = remote::widget(&self.session, None, object, true);
+            let value = remote::widget(&self.place_session(), None, object, true);
             value.set_margin_start(8);
             value.set_margin_end(8);
             self.detail.append(&gtk::ScrolledWindow::builder().child(&value).vexpand(true).build());
@@ -595,7 +672,7 @@ impl Storage {
         let Some(place) = self.place() else { return };
         let headers: Vec<Value> = list(&entry.data, "requestHeaders").cloned().collect();
         let params = json!({ "cacheId": place.data["cacheId"], "requestURL": entry.key, "requestHeaders": headers });
-        self.session.call("CacheStorage.requestCachedResponse", params, move |r| {
+        self.place_session().call("CacheStorage.requestCachedResponse", params, move |r| {
             let Ok(r) = r else { return };
             let body = glib::base64_decode(str_of(&r["response"], "body"));
             let text = match String::from_utf8(body) {
@@ -612,7 +689,7 @@ impl Storage {
         match self.kind() {
             kind @ (Kind::Local | Kind::Session) => {
                 let Some(place) = self.place() else { return };
-                let session = self.session.clone();
+                let session = self.place_session();
                 self.with_storage(kind, &place, move |s, id| {
                     session.send("DOMStorage.removeDOMStorageItem", json!({ "storageId": id, "key": key }));
                     s.refresh();
@@ -625,20 +702,20 @@ impl Storage {
                 if let Some(partition) = entry.data.get("partitionKey") {
                     params["partitionKey"] = partition.clone();
                 }
-                self.session.send("Network.deleteCookies", params);
+                self.session(None).send("Network.deleteCookies", params);
             }
             Kind::Databases => {
                 let (Some(place), Some(range)) = (self.place(), key_range(&entry.data)) else { return };
                 let mut params = place.data;
                 params["keyRange"] = range;
-                self.session.send("IndexedDB.deleteObjectStoreEntries", params);
+                self.place_session().send("IndexedDB.deleteObjectStoreEntries", params);
             }
             Kind::Caches => {
                 let Some(place) = self.place() else { return };
                 let params = json!({ "cacheId": place.data["cacheId"], "request": key });
-                self.session.send("CacheStorage.deleteEntry", params);
+                self.place_session().send("CacheStorage.deleteEntry", params);
             }
-            Kind::Workers => self.session.send("ServiceWorker.unregister", json!({ "scopeURL": key })),
+            Kind::Workers => self.session(None).send("ServiceWorker.unregister", json!({ "scopeURL": key })),
         }
         self.refresh();
     }
@@ -647,15 +724,16 @@ impl Storage {
     fn clear(self: &Rc<Self>) {
         match (self.kind(), self.place()) {
             (kind @ (Kind::Local | Kind::Session), Some(place)) => {
-                self.with_storage(kind, &place, |s, id| {
-                    s.session.send("DOMStorage.clear", json!({ "storageId": id }));
+                let session = self.place_session();
+                self.with_storage(kind, &place, move |s, id| {
+                    session.send("DOMStorage.clear", json!({ "storageId": id }));
                     s.refresh();
                 });
                 return;
             }
-            (Kind::Databases, Some(place)) => self.session.send("IndexedDB.clearObjectStore", place.data),
+            (Kind::Databases, Some(place)) => self.place_session().send("IndexedDB.clearObjectStore", place.data),
             (Kind::Caches, Some(place)) => {
-                self.session.send("CacheStorage.deleteCache", json!({ "cacheId": place.data["cacheId"] }));
+                self.place_session().send("CacheStorage.deleteCache", json!({ "cacheId": place.data["cacheId"] }));
             }
             (Kind::Cookies | Kind::Workers, _) => {
                 let all: Vec<Entry> = self.store.iter::<glib::Object>().flatten().map(|i| entry_of(&i)).collect();
@@ -686,7 +764,7 @@ impl Storage {
             let Some(s) = weak.upgrade() else { return };
             let weak = weak.clone();
             let params = json!({ "origin": origin, "storageTypes": "all" });
-            s.session.call("Storage.clearDataForOrigin", params, move |_| {
+            s.session(None).call("Storage.clearDataForOrigin", params, move |_| {
                 if let Some(s) = weak.upgrade() {
                     s.refresh();
                 }
@@ -752,12 +830,13 @@ impl Storage {
                 return s.save_cookie(entry.clone(), &cookie);
             }
             let (Some(place), old_key) = (&place, entry.as_ref().map(|e| e.key.clone())) else { return };
+            let session = s.session(place.session.as_deref());
             s.with_storage(kind, place, move |s, id| {
                 if let Some(old) = old_key.filter(|old| *old != key) {
-                    s.session.send("DOMStorage.removeDOMStorageItem", json!({ "storageId": id, "key": old }));
+                    session.send("DOMStorage.removeDOMStorageItem", json!({ "storageId": id, "key": old }));
                 }
                 let params = json!({ "storageId": id, "key": key, "value": value });
-                s.session.send("DOMStorage.setDOMStorageItem", params);
+                session.send("DOMStorage.setDOMStorageItem", params);
                 s.refresh();
             });
         });
@@ -768,7 +847,7 @@ impl Storage {
         let weak = Rc::downgrade(self);
         let place = |v: &Value| [str_of(v, "name"), str_of(v, "domain"), str_of(v, "path")].map(str::to_string);
         let moved = old.filter(|old| place(&old.data) != place(cookie));
-        self.session.call("Network.setCookie", cookie_params(cookie), move |r| {
+        self.session(None).call("Network.setCookie", cookie_params(cookie), move |r| {
             let Some(s) = weak.upgrade() else { return };
             // (Chromium refuses some: SameSite=None that is not Secure)
             if r.is_ok_and(|r| r.get("success") != Some(&json!(false))) {
@@ -896,14 +975,16 @@ mod tests {
         let tree = json!({"frame": frame("1", "https://a.example"), "childFrames": [
             {"frame": frame("2", "https://a.example")}, {"frame": frame("3", "://")}, {"frame": frame("4", "https://b.a.example")}]});
         let mut found = Vec::new();
-        origins(&tree, &mut found);
+        origins(&tree, None, &mut found);
+        origins(&json!({"frame": frame("5", "https://c.example")}), Some("s"), &mut found);
+        assert_eq!(found.pop().unwrap().session.as_deref(), Some("s"));
         assert_eq!(found.iter().map(|p| p.data["frame"].as_str().unwrap()).collect::<Vec<_>>(), ["1", "4"]);
     }
 
     #[gtk::test]
     fn service_workers() {
         adw::init().unwrap();
-        let storage = Storage::new(Rc::new(DevTools::without_page()));
+        let storage = Storage::new(Page::new(DevTools::without_page()));
         storage.kinds.set_selected(5);
         *storage.page.borrow_mut() = ("1".into(), "https://a.example/".into(), "https://a.example".into());
         let registration = |deleted: bool| json!({"registrations": [{"registrationId": "7", "scopeURL": "https://a.example/", "isDeleted": deleted}]});

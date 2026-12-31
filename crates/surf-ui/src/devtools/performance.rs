@@ -1,19 +1,27 @@
 //! The Performance panel: how busy the page is now, how long it took to
-//! load, and a recording of which of its functions took the time.
+//! load, and a recording of what it did: a timeline, and which of its
+//! functions took the time.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gio, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
 use super::network;
+use super::page::Page;
+use super::timeline::{Graph, colour};
+use super::trace::{self, KINDS, Timeline};
 
 /// Functions listed of a recording, those that took the most.
 const MAX_FUNCTIONS: usize = 300;
+/// Long tasks listed.
+const MAX_TASKS: usize = 50;
+/// Seconds recorded after a page has loaded.
+const AFTER_LOAD: u64 = 3;
 
 /// When the page had loaded, in milliseconds since it was asked for, and how
 /// much it moved about. (What is not known: null.)
@@ -45,6 +53,7 @@ struct Function {
     name: String,
     url: String,
     line: i64,
+    column: i64,
     /// Microseconds in it alone, and with what it called.
     own: f64,
     total: f64,
@@ -81,7 +90,7 @@ fn functions(profile: &Value) -> (Vec<Function>, f64) {
             let number = |key: &str| frame.get(key).and_then(Value::as_i64).unwrap_or(-1);
             let key = (text("functionName"), text("url"), number("lineNumber"), number("columnNumber"));
             *known.entry(key.clone()).or_insert_with(|| {
-                found.push(Function { name: key.0, url: key.1, line: key.2, ..Default::default() });
+                found.push(Function { name: key.0, url: key.1, line: key.2, column: key.3, ..Default::default() });
                 found.len() - 1
             })
         })
@@ -121,12 +130,27 @@ fn functions(profile: &Value) -> (Vec<Function>, f64) {
 }
 
 fn milliseconds(ms: f64) -> String {
+    // (sums of parts end a little below nothing)
+    let ms = if ms < 0.05 { 0.0 } else { ms };
     if ms >= 1000.0 { format!("{:.2} s", ms / 1000.0) } else { format!("{ms:.1} ms") }
 }
 
 pub(crate) struct Performance {
     pub root: gtk::Box,
     session: Rc<DevTools>,
+    /// The events of the recording, as they come.
+    events: RefCell<Vec<Value>>,
+    recording: Cell<bool>,
+    /// It ends by itself, once the page has loaded.
+    until_loaded: Cell<bool>,
+    line: RefCell<Rc<Timeline>>,
+    graph: Graph,
+    result: gtk::Box,
+    chosen: gtk::Box,
+    totals: gtk::Box,
+    tasks: gtk::ListBox,
+    reload: gtk::Button,
+    save: gtk::Button,
     live: Vec<gtk::Label>,
     times: Vec<gtk::Label>,
     record: gtk::ToggleButton,
@@ -154,13 +178,14 @@ fn figures(names: impl Iterator<Item = &'static str>) -> (gtk::Grid, Vec<gtk::La
 }
 
 impl Performance {
-    pub fn new(session: Rc<DevTools>) -> Rc<Self> {
+    pub fn new(page: Rc<Page>, reload_page: impl Fn() + 'static) -> Rc<Self> {
+        let session = page.session.clone();
         let heading = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["heading"]).build();
         let (live_grid, live) = figures(LIVE.into_iter());
         let (times_grid, times) = figures(TIMES.into_iter().map(|(_, name)| name));
         let record = gtk::ToggleButton::builder().label("Record").halign(gtk::Align::Start).build();
         let summary = gtk::Label::builder()
-            .label("Record while the page does something slow, to see which functions take the time.")
+            .label("Record while the page does something slow, to see what takes the time.")
             .xalign(0.0)
             .wrap(true)
             .css_classes(["dim-label"])
@@ -178,10 +203,37 @@ impl Performance {
         content.append(&live_grid);
         content.append(&heading("Loading the Page"));
         content.append(&times_grid);
-        content.append(&heading("JavaScript"));
-        content.append(&record);
+        content.append(&heading("Recording"));
+        let reload = gtk::Button::with_label("Record Loading");
+        let save = crate::ui::icon_button("document-save-symbolic", "Save Recording…");
+        save.set_sensitive(false);
+        let buttons = gtk::Box::builder().spacing(6).build();
+        buttons.append(&record);
+        buttons.append(&reload);
+        buttons.append(&save);
+        content.append(&super::row(&buttons));
         content.append(&summary);
-        content.append(&list);
+        let me: Rc<RefCell<std::rc::Weak<Performance>>> = Rc::default();
+        let m = me.clone();
+        let graph = Graph::new(move |call| {
+            if let Some(p) = m.borrow().upgrade() {
+                p.show_call(call);
+            }
+        });
+        let result = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).visible(false).build();
+        result.append(&graph);
+        let chosen = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+        result.append(&chosen);
+        let totals = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+        result.append(&totals);
+        result.append(&heading("Long Tasks"));
+        let tasks = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build();
+        let none = gtk::Label::builder().label("None: the page answered at once").css_classes(["dim-label"]);
+        tasks.set_placeholder(Some(&none.margin_top(6).margin_bottom(6).build()));
+        result.append(&tasks);
+        result.append(&heading("Functions: Time in Each Alone, and With What It Called"));
+        result.append(&list);
+        content.append(&result);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let scroller = gtk::ScrolledWindow::builder().child(&content).vexpand(true);
         root.append(&scroller.hscrollbar_policy(gtk::PolicyType::Never).build());
@@ -189,6 +241,17 @@ impl Performance {
         let panel = Rc::new(Self {
             root,
             session,
+            events: RefCell::default(),
+            recording: Cell::new(false),
+            until_loaded: Cell::new(false),
+            line: RefCell::default(),
+            graph,
+            result,
+            chosen,
+            totals,
+            tasks,
+            reload,
+            save,
             live,
             times,
             record,
@@ -198,6 +261,7 @@ impl Performance {
             timer: Cell::new(None),
             open_source: RefCell::default(),
         });
+        *me.borrow_mut() = Rc::downgrade(&panel);
         // it measures while it is looked at
         let weak = Rc::downgrade(&panel);
         panel.root.connect_map(move |_| {
@@ -230,7 +294,25 @@ impl Performance {
         let weak = Rc::downgrade(&panel);
         panel.record.connect_toggled(move |b| {
             if let Some(p) = weak.upgrade() {
-                if b.is_active() { p.start() } else { p.stop() }
+                if b.is_active() { p.start(|_| {}) } else { p.stop() }
+            }
+        });
+        let weak = Rc::downgrade(&panel);
+        let reload_page = Rc::new(reload_page);
+        panel.reload.connect_clicked(move |_| {
+            let Some(p) = weak.upgrade().filter(|p| !p.recording.get()) else { return };
+            let reload_page = reload_page.clone();
+            p.start(move |p| {
+                p.until_loaded.set(true);
+                reload_page();
+            });
+            p.record.set_active(p.recording.get());
+        });
+        let weak = Rc::downgrade(&panel);
+        panel.save.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                let text = serde_json::to_vec(&json!({ "traceEvents": &*p.events.borrow() })).unwrap_or_default();
+                super::save_file(&p.root, "recording.json", text);
             }
         });
         panel
@@ -266,6 +348,19 @@ impl Performance {
         }
     }
 
+    /// The page has loaded.
+    pub fn loaded(self: &Rc<Self>) {
+        self.load_times();
+        if self.until_loaded.replace(false) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_secs(AFTER_LOAD), move || {
+                if let Some(p) = weak.upgrade() {
+                    p.record.set_active(false);
+                }
+            });
+        }
+    }
+
     /// (Also when a page has loaded.)
     pub fn load_times(self: &Rc<Self>) {
         if !self.root.is_mapped() {
@@ -292,32 +387,180 @@ impl Performance {
         }
     }
 
-    fn start(self: &Rc<Self>) {
+    /// Records what the page does; `begun` once it does.
+    fn start(self: &Rc<Self>, begun: impl FnOnce(&Rc<Self>) + 'static) {
+        if self.recording.replace(true) {
+            return;
+        }
         self.record.set_label("Stop");
+        self.reload.set_sensitive(false);
+        self.save.set_sensitive(false);
         self.summary.set_label("Recording…");
-        self.list.set_visible(false);
-        self.session.send("Profiler.enable", json!({}));
-        self.session.send("Profiler.setSamplingInterval", json!({ "interval": 500 }));
+        self.result.set_visible(false);
+        self.events.borrow_mut().clear();
         let weak = Rc::downgrade(self);
-        self.session.call("Profiler.start", json!({}), move |r| {
-            if let (Some(p), Err(e)) = (weak.upgrade(), r) {
-                p.record.set_active(false);
-                p.summary.set_label(&format!("Cannot record: {e}"));
+        let config = json!({
+            "recordMode": "recordUntilFull", "excludedCategories": ["*"], "includedCategories": trace::CATEGORIES,
+        });
+        let params = json!({ "transferMode": "ReportEvents", "traceConfig": config });
+        self.session.call("Tracing.start", params, move |r| {
+            let Some(p) = weak.upgrade() else { return };
+            match r {
+                Ok(_) => begun(&p),
+                Err(e) => {
+                    p.recording.set(false);
+                    p.record.set_active(false);
+                    p.ready(&format!("Cannot record: {e}"));
+                }
             }
         });
     }
 
-    fn stop(self: &Rc<Self>) {
+    fn ready(&self, text: &str) {
         self.record.set_label("Record");
+        self.record.set_sensitive(true);
+        self.reload.set_sensitive(true);
+        self.summary.set_label(text);
+    }
+
+    fn stop(self: &Rc<Self>) {
+        if !self.recording.replace(false) {
+            return;
+        }
+        self.until_loaded.set(false);
+        self.record.set_sensitive(false);
+        self.summary.set_label("Reading the recording…");
         let weak = Rc::downgrade(self);
-        self.session.call("Profiler.stop", json!({}), move |r| {
-            let Some(p) = weak.upgrade() else { return };
-            match r {
-                Ok(r) => p.show_profile(&r["profile"]),
-                Err(e) => p.summary.set_label(&format!("Nothing recorded: {e}")),
+        self.session.call("Tracing.end", json!({}), move |r| {
+            if let (Some(p), Err(e)) = (weak.upgrade(), r) {
+                p.ready(&format!("Nothing recorded: {e}"));
             }
-            p.session.send("Profiler.disable", json!({}));
         });
+    }
+
+    /// A recording that goes on when the panel closes.
+    pub fn forget(&self) {
+        if self.recording.replace(false) {
+            self.session.send("Tracing.end", json!({}));
+        }
+    }
+
+    pub fn on_event(self: &Rc<Self>, method: &str, p: &Value) {
+        match method {
+            "Tracing.dataCollected" => {
+                self.events.borrow_mut().extend(p["value"].as_array().into_iter().flatten().cloned());
+            }
+            "Tracing.tracingComplete" => {
+                let events = self.events.take();
+                let weak = Rc::downgrade(self);
+                // (easily a hundred thousand of them)
+                glib::spawn_future_local(async move {
+                    let read = gio::spawn_blocking(move || (trace::read(&events), events)).await;
+                    if let (Some(p), Ok((line, events))) = (weak.upgrade(), read) {
+                        *p.events.borrow_mut() = events;
+                        p.show_line(line);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn show_line(self: &Rc<Self>, line: Timeline) {
+        self.save.set_sensitive(true);
+        if line.tracks.is_empty() {
+            return self.ready("The page did nothing meanwhile.");
+        }
+        let line = Rc::new(line);
+        *self.line.borrow_mut() = line.clone();
+        self.graph.set_line(line.clone());
+        self.show_call(None);
+        let totals = line.totals();
+        let busy: f64 = totals.iter().map(|(_, ms)| ms).sum();
+        self.ready(&format!("Busy for {} of {}", milliseconds(busy), milliseconds(line.length)));
+        while let Some(c) = self.totals.first_child() {
+            self.totals.remove(&c);
+        }
+        for ((kind, ms), (_, name)) in totals.into_iter().zip(KINDS) {
+            let row = gtk::Box::builder().spacing(8).build();
+            let c = colour(kind);
+            let hex = |v: f32| (v * 255.0) as u8;
+            let markup = format!(
+                "<span foreground=\"#{:02x}{:02x}{:02x}\">■</span> {name}",
+                hex(c.red()),
+                hex(c.green()),
+                hex(c.blue())
+            );
+            row.append(&gtk::Label::builder().label(markup).use_markup(true).xalign(0.0).hexpand(true).build());
+            row.append(&gtk::Label::builder().label(milliseconds(ms)).css_classes(["numeric"]).build());
+            self.totals.append(&row);
+        }
+        super::empty(&self.tasks);
+        let calls = &line.tracks[0].calls;
+        for task in line.long_tasks().into_iter().take(MAX_TASKS) {
+            let at = calls.iter().position(|c| std::ptr::eq(c, task)).unwrap_or(0);
+            // what took most of it
+            let within = calls[at + 1..].iter().take_while(|c| c.depth > 0);
+            let most = within.max_by(|a, b| a.own.total_cmp(&b.own)).map_or("", |c| c.name.as_str());
+            let text = format!("{} at {}  {most}", milliseconds(task.length), milliseconds(task.start));
+            let label = super::code::line(&text);
+            label.set_margin_start(8);
+            label.set_margin_end(8);
+            let button = gtk::Button::builder().child(&label).tooltip_text("Show in the Timeline").build();
+            button.add_css_class("flat");
+            let graph = self.graph.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(g) = graph.upgrade() {
+                    g.show_call(0, at);
+                }
+            });
+            self.tasks.append(&gtk::ListBoxRow::builder().child(&button).activatable(false).build());
+        }
+        self.show_profile(&line.profile);
+        self.result.set_visible(true);
+    }
+
+    /// What is known of a call in the timeline.
+    fn show_call(&self, call: Option<(usize, usize)>) {
+        while let Some(c) = self.chosen.first_child() {
+            self.chosen.remove(&c);
+        }
+        let line = self.line.borrow().clone();
+        let Some(call) = call.and_then(|(t, c)| line.tracks.get(t)?.calls.get(c)) else { return };
+        let name = super::code::line(&call.name);
+        name.add_css_class("heading");
+        self.chosen.append(&name);
+        let text = format!(
+            "{}, {} of it itself, at {}",
+            milliseconds(call.length),
+            milliseconds(call.own),
+            milliseconds(call.start)
+        );
+        self.chosen.append(&gtk::Label::builder().label(text).xalign(0.0).wrap(true).build());
+        if let Some((url, line, column)) = &call.place {
+            self.chosen.append(&self.place_button(url, *line, *column));
+        }
+    }
+
+    /// A script's place, which shows it in Sources.
+    fn place_button(&self, url: &str, line: u32, column: u32) -> gtk::Button {
+        let label = gtk::Label::builder()
+            .label(format!("{}:{}", network::name_of(url), line + 1))
+            .ellipsize(gtk::pango::EllipsizeMode::Start)
+            .max_width_chars(20)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let button = gtk::Button::builder()
+            .child(&label)
+            .halign(gtk::Align::Start)
+            .tooltip_text("Show in Sources")
+            .css_classes(["flat", "devtools-declaration"])
+            .build();
+        if let Some(open) = self.open_source.borrow().clone() {
+            let url = url.to_string();
+            button.connect_clicked(move |_| open(&url, line, column));
+        }
+        button
     }
 
     fn show_profile(&self, profile: &Value) {
@@ -325,11 +568,6 @@ impl Performance {
         let idle: f64 = found.iter().filter(|f| f.name == "(idle)").map(|f| f.own).sum();
         found.retain(|f| f.name != "(idle)");
         let busy = all - idle;
-        self.summary.set_label(&format!(
-            "Busy for {} of {}. Time in each function alone, and with what it called:",
-            milliseconds(busy / 1000.0),
-            milliseconds(all / 1000.0)
-        ));
         self.list.remove_all();
         self.list.set_visible(!found.is_empty());
         for f in found.iter().take(MAX_FUNCTIONS) {
@@ -345,26 +583,7 @@ impl Performance {
             label.set_hexpand(true);
             row.append(&label);
             if !f.url.is_empty() {
-                let place = format!("{}:{}", network::name_of(&f.url), f.line + 1);
-                let label = gtk::Label::builder()
-                    .label(&place)
-                    .ellipsize(gtk::pango::EllipsizeMode::Start)
-                    .max_width_chars(20)
-                    .css_classes(["caption", "dim-label"])
-                    .build();
-                match &*self.open_source.borrow() {
-                    Some(open) => {
-                        let button = gtk::Button::builder()
-                            .child(&label)
-                            .tooltip_text("Show in Sources")
-                            .css_classes(["flat", "devtools-declaration"])
-                            .build();
-                        let (open, url, line) = (open.clone(), f.url.clone(), f.line.max(0) as u32);
-                        button.connect_clicked(move |_| open(&url, line));
-                        row.append(&button);
-                    }
-                    None => row.append(&label),
-                }
+                row.append(&self.place_button(&f.url, f.line.max(0) as u32, f.column.max(0) as u32));
             }
             for time in [f.own, f.total] {
                 let percent = if busy > 0.0 { time / busy * 100.0 } else { 0.0 };
@@ -415,7 +634,7 @@ mod tests {
     #[gtk::test]
     fn figures_of_a_page() {
         adw::init().unwrap();
-        let panel = Performance::new(Rc::new(DevTools::without_page()));
+        let panel = Performance::new(Page::new(DevTools::without_page()), || {});
         let metrics = |time: f64, busy: f64| {
             HashMap::from([("Timestamp".into(), time), ("TaskDuration".into(), busy), ("Nodes".into(), 12.0)])
         };
@@ -427,8 +646,15 @@ mod tests {
         let times: Vec<_> = panel.times.iter().map(|l| l.label().to_string()).collect();
         assert_eq!(times, ["12.3 ms", "–", "–", "–", "1.50 s", "0.100"]);
         panel.show_profile(&profile());
-        assert!(panel.summary.label().starts_with("Busy for 6.0 ms of 10.0 ms"));
         assert!(crate::test_widgets::has(&panel.list, "a.js:5"));
+        panel.show_line(trace::read(&trace::tests::recording()));
+        assert_eq!(panel.summary.label(), "Busy for 80.0 ms of 120.0 ms");
+        assert!(crate::test_widgets::has(&panel.tasks, "80.0 ms at 10.0 ms  (anonymous)"));
+        panel.show_call(Some((0, 1)));
+        assert!(crate::test_widgets::has(&panel.chosen, "Function Call: go"));
+        assert!(crate::test_widgets::has(&panel.chosen, "a.js:3"));
+        panel.show_line(Timeline::default());
+        assert_eq!(panel.summary.label(), "The page did nothing meanwhile.");
         // no page to record
         panel.record.set_active(true);
         assert!(!panel.record.is_active());

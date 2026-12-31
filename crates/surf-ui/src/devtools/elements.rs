@@ -12,6 +12,7 @@ use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
+use super::page::{Frame, Page};
 use super::styles;
 
 /// What an element can be made to look like without the pointer or the focus.
@@ -33,6 +34,10 @@ const SELECTOR: &str = "function() {
     }
     return parts.join(' > ');
 }";
+
+/// Each session counts its nodes from 1: in the tree a node's number has its
+/// session's above this.
+const OF_SESSION: i64 = 1 << 40;
 
 /// Longest attribute value or text shown in the tree.
 const MAX_TEXT: usize = 120;
@@ -57,6 +62,8 @@ struct Node {
     shadow_free: Cell<bool>,
     /// What shows it now, while its row is in view.
     label: glib::WeakRef<gtk::Label>,
+    /// The frame an `<iframe>` shows.
+    frame: String,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -177,9 +184,23 @@ impl Node {
     }
 }
 
+struct Found {
+    words: String,
+    /// What each session found: its number, its search's id, how many.
+    results: Vec<(i64, String, i64)>,
+    /// The next one to show.
+    next: i64,
+}
+
 pub(crate) struct Elements {
     pub root: gtk::Box,
-    session: Rc<DevTools>,
+    page: Rc<Page>,
+    /// The sessions of frames of other sites, by their number (from 1), and
+    /// the frame's id.
+    others: RefCell<Vec<(Rc<DevTools>, String)>>,
+    me: Weak<Self>,
+    /// Told of the element chosen: its session, and its number there.
+    pub on_select: RefCell<Vec<OnSelect>>,
     nodes: RefCell<HashMap<i64, Rc<Node>>>,
     /// The document's children: the tree's top level.
     top: gio::ListStore,
@@ -190,13 +211,13 @@ pub(crate) struct Elements {
     rules: gtk::Box,
     computed: gtk::ListBox,
     computed_filter: gtk::SearchEntry,
-    /// Stylesheet id → its URL (CSS.styleSheetAdded).
-    sheets: RefCell<HashMap<String, String>>,
+    /// Session's number and stylesheet id → its URL (CSS.styleSheetAdded).
+    sheets: RefCell<HashMap<(i64, String), String>>,
     selected: Cell<i64>,
     /// Counts style requests: an older reply is dropped.
     style_request: Cell<u64>,
     /// A node to reveal once the document has loaded.
-    pending_reveal: Cell<Option<i64>>,
+    pending_reveal: RefCell<Option<(Rc<DevTools>, i64)>>,
     loading: Cell<bool>,
     /// A declaration is being typed: the rules stay as they are until then,
     /// and are asked for again when they changed meanwhile.
@@ -205,12 +226,16 @@ pub(crate) struct Elements {
     reload_due: Cell<bool>,
     search: gtk::SearchEntry,
     search_count: gtk::Label,
-    /// The search shown: its words, id, number of results, and the next one.
-    found: RefCell<Option<(String, String, i64, i64)>>,
+    /// The search shown.
+    found: RefCell<Option<Found>>,
     states: Vec<gtk::CheckButton>,
+    /// The pages about the element: its styles, and what extensions add.
+    pub side: gtk::Stack,
     /// The states elements are held in.
     forced: RefCell<HashMap<i64, Vec<&'static str>>>,
 }
+
+type OnSelect = Box<dyn Fn(&Rc<DevTools>, i64)>;
 
 /// One rule as the Styles page shows it.
 struct Rule<'a> {
@@ -267,7 +292,7 @@ fn highlight_config() -> Value {
 }
 
 impl Elements {
-    pub fn new(session: Rc<DevTools>) -> Rc<Self> {
+    pub fn new(page: Rc<Page>) -> Rc<Self> {
         let top = gio::ListStore::new::<glib::BoxedAnyObject>();
         // set once the panel exists: rows ask for their children as they show
         let me: Rc<RefCell<Weak<Elements>>> = Rc::new(RefCell::new(Weak::new()));
@@ -331,6 +356,7 @@ impl Elements {
             .halign(gtk::Align::Center)
             .margin_top(4)
             .margin_bottom(4)
+            .css_classes(["devtools-side"])
             .build();
         let styles = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         styles.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -373,9 +399,12 @@ impl Elements {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&paned);
 
-        let elements = Rc::new(Self {
+        let elements = Rc::new_cyclic(|me| Self {
             root,
-            session,
+            page,
+            others: RefCell::default(),
+            me: me.clone(),
+            on_select: RefCell::default(),
             nodes: RefCell::default(),
             top,
             tree,
@@ -388,7 +417,7 @@ impl Elements {
             sheets: RefCell::default(),
             selected: Cell::new(0),
             style_request: Cell::new(0),
-            pending_reveal: Cell::new(None),
+            pending_reveal: RefCell::default(),
             loading: Cell::new(false),
             editing: Cell::new(false),
             stale: Cell::new(false),
@@ -397,6 +426,7 @@ impl Elements {
             search_count,
             found: RefCell::default(),
             states,
+            side: stack,
             forced: RefCell::default(),
         });
         *me.borrow_mut() = Rc::downgrade(&elements);
@@ -415,8 +445,8 @@ impl Elements {
         elements.picker.connect_toggled(move |b| {
             if let Some(e) = weak.upgrade() {
                 let mode = if b.is_active() { "searchForNode" } else { "none" };
-                e.session
-                    .send("Overlay.setInspectMode", json!({ "mode": mode, "highlightConfig": highlight_config() }));
+                let params = json!({ "mode": mode, "highlightConfig": highlight_config() });
+                e.page.send_documents("Overlay.setInspectMode", params);
             }
         });
         let weak = Rc::downgrade(&elements);
@@ -455,7 +485,7 @@ impl Elements {
         let s = Rc::downgrade(&elements);
         motion.connect_leave(move |_| {
             if let Some(e) = s.upgrade() {
-                e.session.send("Overlay.hideHighlight", json!({}));
+                e.page.send_documents("Overlay.hideHighlight", json!({}));
             }
         });
         elements.list.add_controller(motion);
@@ -539,7 +569,8 @@ impl Elements {
         };
         add("copy-html", |e, id| {
             let root = e.root.clone();
-            e.session.call("DOM.getOuterHTML", json!({ "nodeId": id }), move |r| {
+            let (session, id) = e.on(id);
+            session.call("DOM.getOuterHTML", json!({ "nodeId": id }), move |r| {
                 if let Ok(r) = r {
                     root.clipboard().set_text(str_of(&r, "outerHTML"));
                 }
@@ -547,15 +578,16 @@ impl Elements {
         });
         add("edit-html", |e, id| {
             let weak = Rc::downgrade(e);
-            e.session.call("DOM.getOuterHTML", json!({ "nodeId": id }), move |r| {
+            let (session, node) = e.on(id);
+            session.call("DOM.getOuterHTML", json!({ "nodeId": node }), move |r| {
                 if let (Some(e), Ok(r)) = (weak.upgrade(), r) {
                     e.edit_html(id, str_of(&r, "outerHTML"));
                 }
             });
         });
         add("copy-selector", |e, id| {
-            let (session, root) = (e.session.clone(), e.root.clone());
-            e.session.call("DOM.resolveNode", json!({ "nodeId": id }), move |r| {
+            let ((session, id), root) = (e.on(id), e.root.clone());
+            session.clone().call("DOM.resolveNode", json!({ "nodeId": id }), move |r| {
                 let Ok(r) = r else { return };
                 let Some(object) = r.pointer("/object/objectId") else { return };
                 let params = json!({ "objectId": object, "functionDeclaration": SELECTOR, "returnByValue": true });
@@ -566,8 +598,8 @@ impl Elements {
                 });
             });
         });
-        add("scroll", |e, id| e.session.send("DOM.scrollIntoViewIfNeeded", json!({ "nodeId": id })));
-        add("delete", |e, id| e.session.send("DOM.removeNode", json!({ "nodeId": id })));
+        add("scroll", |e, id| e.send(id, "DOM.scrollIntoViewIfNeeded", json!({})));
+        add("delete", |e, id| e.send(id, "DOM.removeNode", json!({})));
         self.root.insert_action_group("el", Some(&group));
     }
 
@@ -620,7 +652,7 @@ impl Elements {
             let (start, end) = text.buffer().bounds();
             let html = text.buffer().text(&start, &end, true);
             if let Some(e) = weak.upgrade().filter(|_| html != before) {
-                e.session.send("DOM.setOuterHTML", json!({ "nodeId": id, "outerHTML": html.as_str() }));
+                e.send(id, "DOM.setOuterHTML", json!({ "outerHTML": html.as_str() }));
             }
         });
         dialog.present(Some(&self.root));
@@ -632,38 +664,151 @@ impl Elements {
         if words.is_empty() {
             return;
         }
-        if self.found.borrow().as_ref().is_some_and(|f| f.0 == words) {
+        if self.found.borrow().as_ref().is_some_and(|f| f.words == words) {
             return self.next_found();
         }
-        if let Some((_, id, ..)) = self.found.take() {
-            self.session.send("DOM.discardSearchResults", json!({ "searchId": id }));
+        for (number, id, _) in self.found.take().into_iter().flat_map(|f| f.results) {
+            self.session(number).send("DOM.discardSearchResults", json!({ "searchId": id }));
+        }
+        *self.found.borrow_mut() = Some(Found { words: words.clone(), results: Vec::new(), next: 0 });
+        // (the page first, then the frames in it)
+        self.search_in(0, words);
+    }
+
+    fn search_in(self: &Rc<Self>, number: i64, words: String) {
+        if number > self.others.borrow().len() as i64 {
+            return self.next_found();
         }
         let weak = Rc::downgrade(self);
-        self.session.call("DOM.performSearch", json!({ "query": words }), move |r| {
-            let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
-            let count = r.get("resultCount").and_then(Value::as_i64).unwrap_or(0);
-            *e.found.borrow_mut() = Some((words, str_of(&r, "searchId").to_string(), count, 0));
-            e.next_found();
+        self.session(number).call("DOM.performSearch", json!({ "query": words }), move |r| {
+            let Some(e) = weak.upgrade() else { return };
+            let count = r.as_ref().ok().and_then(|r| r.get("resultCount")?.as_i64()).unwrap_or(0);
+            match &mut *e.found.borrow_mut() {
+                Some(f) if f.words == words => {
+                    if let Ok(r) = r {
+                        f.results.push((number, str_of(&r, "searchId").to_string(), count));
+                    }
+                }
+                _ => return,
+            }
+            e.search_in(number + 1, words);
         });
     }
 
     fn next_found(self: &Rc<Self>) {
-        let (id, count, at) = match &mut *self.found.borrow_mut() {
-            Some((_, _, 0, _)) | None => return self.search_count.set_label("0 of 0"),
-            Some((_, id, count, next)) => {
-                let at = *next;
-                *next = (at + 1) % *count;
-                (id.clone(), *count, at)
+        let (number, id, at) = {
+            let mut found = self.found.borrow_mut();
+            let Some(f) = &mut *found else { return };
+            let count: i64 = f.results.iter().map(|r| r.2).sum();
+            if count == 0 {
+                return self.search_count.set_label("0 of 0");
             }
+            let mut at = f.next;
+            f.next = (at + 1) % count;
+            self.search_count.set_label(&format!("{} of {count}", at + 1));
+            let there = f.results.iter().find(|r| {
+                let here = at < r.2;
+                at -= if here { 0 } else { r.2 };
+                here
+            });
+            let Some((number, id, _)) = there else { return };
+            (*number, id.clone(), at)
         };
-        self.search_count.set_label(&format!("{} of {count}", at + 1));
         let weak = Rc::downgrade(self);
         let params = json!({ "searchId": id, "fromIndex": at, "toIndex": at + 1 });
-        self.session.call("DOM.getSearchResults", params, move |r| {
+        self.session(number).call("DOM.getSearchResults", params, move |r| {
             let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
             if let Some(id) = r.pointer("/nodeIds/0").and_then(Value::as_i64) {
-                e.reveal(id);
+                e.reveal(number * OF_SESSION + id);
             }
+        });
+    }
+
+    /// The session of that number; the page's when its frame is gone.
+    fn session(&self, number: i64) -> Rc<DevTools> {
+        let others = self.others.borrow();
+        let other = number.checked_sub(1).and_then(|n| others.get(n as usize));
+        other.map_or_else(|| self.page.session.clone(), |(s, _)| s.clone())
+    }
+
+    /// Whose node that is, and what it is called there.
+    fn on(&self, id: i64) -> (Rc<DevTools>, i64) {
+        (self.session(id / OF_SESSION), id % OF_SESSION)
+    }
+
+    /// The number of a session.
+    fn number(&self, session: &DevTools) -> i64 {
+        let at = self.others.borrow().iter().position(|(s, _)| s.id() == session.id());
+        at.map_or(0, |at| at as i64 + 1)
+    }
+
+    /// Tells the session of a node to do something with it.
+    fn send(&self, id: i64, method: &str, mut params: Value) {
+        let (session, id) = self.on(id);
+        params["nodeId"] = id.into();
+        session.send(method, params);
+    }
+
+    /// A frame of another site came: its document goes below its element.
+    pub fn attached(self: &Rc<Self>, frame: &Frame) {
+        if frame.worker {
+            return;
+        }
+        // (a number is not used again: its nodes may be asked for still)
+        self.others.borrow_mut().push((frame.session.clone(), frame.id.clone()));
+        if self.picker.is_active() {
+            let params = json!({ "mode": "searchForNode", "highlightConfig": highlight_config() });
+            frame.session.send("Overlay.setInspectMode", params);
+        }
+        self.graft(&frame.id);
+    }
+
+    pub fn detached(self: &Rc<Self>, frame: &Frame) {
+        let number = self.number(&frame.session);
+        if number == 0 {
+            return;
+        }
+        self.others.borrow_mut()[number as usize - 1].1.clear();
+        if self.selected.get() / OF_SESSION == number {
+            self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        }
+        self.nodes.borrow_mut().retain(|id, _| id / OF_SESSION != number);
+        if let Some(owner) = self.owner(&frame.id) {
+            owner.children.remove_all();
+            owner.child_count.set(0);
+            owner.shadow_free.set(true);
+            self.renew(&owner);
+        }
+    }
+
+    /// The `<iframe>` that shows a frame.
+    fn owner(&self, frame: &str) -> Option<Rc<Node>> {
+        self.nodes
+            .borrow()
+            .values()
+            .find(|n| n.kind == 1 && n.name != "HTML" && !frame.is_empty() && n.frame == frame)
+            .cloned()
+    }
+
+    /// Puts the document of another site's frame below its element.
+    fn graft(self: &Rc<Self>, frame: &str) {
+        if self.owner(frame).is_none() {
+            return;
+        }
+        let at = self.others.borrow().iter().position(|(_, id)| id == frame);
+        let Some(number) = at.map(|at| at as i64 + 1) else { return };
+        let (weak, frame) = (Rc::downgrade(self), frame.to_string());
+        self.session(number).call("DOM.getDocument", json!({ "depth": 3 }), move |r| {
+            let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
+            let (Some(root), Some(owner)) = (r.get("root"), e.owner(&frame)) else { return };
+            e.nodes.borrow_mut().retain(|id, _| id / OF_SESSION != number);
+            let document = e.parse_in(number * OF_SESSION, root, owner.id, None);
+            owner.children.remove_all();
+            owner.children.append(&glib::BoxedAnyObject::new(document));
+            owner.child_count.set(1);
+            owner.shadow_free.set(false);
+            owner.loaded.set(true);
+            e.renew(&owner);
         });
     }
 
@@ -676,19 +821,24 @@ impl Elements {
         if id == 0 || self.forced.borrow().get(&id).map_or(&[][..], |f| f) == on {
             return;
         }
-        self.session.send("CSS.forcePseudoState", json!({ "nodeId": id, "forcedPseudoClasses": on }));
+        self.send(id, "CSS.forcePseudoState", json!({ "forcedPseudoClasses": on }));
         self.forced.borrow_mut().insert(id, on);
         self.load_styles(id);
     }
 
     fn highlight(&self, id: i64) {
-        self.session.send("Overlay.highlightNode", json!({ "nodeId": id, "highlightConfig": highlight_config() }));
+        self.send(id, "Overlay.highlightNode", json!({ "highlightConfig": highlight_config() }));
     }
 
     /// Reads a protocol Node (and the children it carries) into the tree.
     fn parse(&self, v: &Value, parent: i64, store: Option<gio::ListStore>) -> Rc<Node> {
+        self.parse_in(parent - parent % OF_SESSION, v, parent, store)
+    }
+
+    /// `base`: of its session's numbers.
+    fn parse_in(&self, base: i64, v: &Value, parent: i64, store: Option<gio::ListStore>) -> Rc<Node> {
         let node = Rc::new(Node {
-            id: v.get("nodeId").and_then(Value::as_i64).unwrap_or(0),
+            id: base + v.get("nodeId").and_then(Value::as_i64).unwrap_or(0),
             parent: Cell::new(parent),
             kind: v.get("nodeType").and_then(Value::as_i64).unwrap_or(0),
             name: str_of(v, "nodeName").to_string(),
@@ -705,7 +855,21 @@ impl Elements {
                 t => format!("#shadow-root ({t})"),
             },
             shadow_free: Cell::new(v.get("shadowRoots").is_none() && v.get("contentDocument").is_none()),
+            frame: str_of(v, "frameId").to_string(),
         });
+        // (a document has one as well; and one of the page's own process
+        // comes with it)
+        if node.kind == 1
+            && node.name != "HTML"
+            && self.others.borrow().iter().any(|(_, id)| *id == node.frame && !id.is_empty())
+        {
+            let (me, frame) = (self.me.clone(), node.frame.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(e) = me.upgrade() {
+                    e.graft(&frame);
+                }
+            });
+        }
         self.nodes.borrow_mut().insert(node.id, node.clone());
         let mut kids: Vec<Value> = Vec::new();
         if let Some(shadow) = v.get("shadowRoots").and_then(Value::as_array) {
@@ -743,7 +907,7 @@ impl Elements {
         if node.loaded.get() || node.requested.replace(true) {
             return;
         }
-        self.session.send("DOM.requestChildNodes", json!({ "nodeId": node.id, "depth": 1 }));
+        self.send(node.id, "DOM.requestChildNodes", json!({ "depth": 1 }));
     }
 
     /// Shows a node's row again. The row stays: open, and chosen.
@@ -796,7 +960,7 @@ impl Elements {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.session.call("DOM.getDocument", json!({ "depth": 3 }), move |r| {
+        self.page.session.call("DOM.getDocument", json!({ "depth": 3 }), move |r| {
             let Some(e) = weak.upgrade() else { return };
             e.loading.set(false);
             let Ok(r) = r else { return };
@@ -808,8 +972,9 @@ impl Elements {
             e.top.remove_all();
             e.parse(root, 0, Some(e.top.clone()));
             e.expand_default();
-            if let Some(id) = e.pending_reveal.take() {
-                e.reveal_backend(id);
+            let pending = e.pending_reveal.take();
+            if let Some((session, id)) = pending {
+                e.reveal_backend(&session, id);
             }
         });
     }
@@ -864,34 +1029,52 @@ impl Elements {
     }
 
     /// The node a picker or the page's "Inspect" points at.
-    pub fn reveal_backend(self: &Rc<Self>, backend: i64) {
+    pub fn reveal_backend(self: &Rc<Self>, session: &Rc<DevTools>, backend: i64) {
         if self.top.n_items() == 0 {
-            self.pending_reveal.set(Some(backend));
+            *self.pending_reveal.borrow_mut() = Some((session.clone(), backend));
             self.load_document();
             return;
         }
         let weak = Rc::downgrade(self);
-        self.session.call("DOM.pushNodesByBackendIdsToFrontend", json!({ "backendNodeIds": [backend] }), move |r| {
+        let number = self.number(session);
+        session.call("DOM.pushNodesByBackendIdsToFrontend", json!({ "backendNodeIds": [backend] }), move |r| {
             let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
             if let Some(id) = r.pointer("/nodeIds/0").and_then(Value::as_i64) {
-                e.reveal(id);
+                e.reveal(number * OF_SESSION + id);
             }
         });
     }
 
     /// Inspect the element at a point of the page (CSS pixels).
     pub fn inspect_at(self: &Rc<Self>, x: i32, y: i32) {
-        let weak = Rc::downgrade(self);
-        self.session.call(
-            "DOM.getNodeForLocation",
-            json!({ "x": x, "y": y, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": true }),
-            move |r| {
-                let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
-                if let Some(backend) = r.get("backendNodeId").and_then(Value::as_i64) {
-                    e.reveal_backend(backend);
-                }
-            },
-        );
+        self.inspect_in(self.page.session.clone(), x, y);
+    }
+
+    fn inspect_in(self: &Rc<Self>, session: Rc<DevTools>, x: i32, y: i32) {
+        let (weak, s) = (Rc::downgrade(self), session.clone());
+        let params = json!({ "x": x, "y": y, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": true });
+        session.call("DOM.getNodeForLocation", params, move |r| {
+            let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
+            let Some(backend) = r.get("backendNodeId").and_then(Value::as_i64) else { return };
+            if e.others.borrow().is_empty() {
+                return e.reveal_backend(&s, backend);
+            }
+            // a frame of another site knows itself what is there
+            let node = json!({ "backendNodeId": backend });
+            let session = s.clone();
+            session.clone().call("DOM.describeNode", node.clone(), move |r| {
+                let Some(e) = weak.upgrade() else { return };
+                let frame = r.ok().and_then(|r| Some(r.pointer("/node/frameId")?.as_str()?.to_string()));
+                let inner = e.others.borrow().iter().find(|(_, id)| Some(id) == frame.as_ref()).map(|(s, _)| s.clone());
+                let Some(inner) = inner else { return e.reveal_backend(&s, backend) };
+                session.call("DOM.getBoxModel", node, move |r| {
+                    let Some(e) = weak.upgrade() else { return };
+                    let r = r.unwrap_or_default();
+                    let of = |n: usize| r["model"]["content"][n].as_f64().unwrap_or(0.0) as i32;
+                    e.inspect_in(inner, x - of(0), y - of(1));
+                });
+            });
+        });
     }
 
     fn select(self: &Rc<Self>, node: &Rc<Node>) {
@@ -915,8 +1098,10 @@ impl Elements {
             return;
         }
         // $0 in the console
-        self.session.send("DOM.setInspectedNode", json!({ "nodeId": node.id }));
+        self.send(node.id, "DOM.setInspectedNode", json!({}));
         self.load_styles(node.id);
+        let (session, id) = self.on(node.id);
+        self.on_select.borrow().iter().for_each(|f| f(&session, id));
     }
 
     /// The styles again, a moment from now: once for all that changes until
@@ -942,8 +1127,9 @@ impl Elements {
         }
         let request = self.style_request.get() + 1;
         self.style_request.set(request);
+        let (session, id) = self.on(id);
         let weak: Weak<Self> = Rc::downgrade(self);
-        self.session.call("CSS.getMatchedStylesForNode", json!({ "nodeId": id }), move |r| {
+        session.call("CSS.getMatchedStylesForNode", json!({ "nodeId": id }), move |r| {
             let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
             if e.style_request.get() == request {
                 // (typing began since it was asked)
@@ -951,7 +1137,7 @@ impl Elements {
             }
         });
         let weak: Weak<Self> = Rc::downgrade(self);
-        self.session.call("CSS.getComputedStyleForNode", json!({ "nodeId": id }), move |r| {
+        session.call("CSS.getComputedStyleForNode", json!({ "nodeId": id }), move |r| {
             let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
             if e.style_request.get() == request {
                 e.show_computed(&r);
@@ -1027,7 +1213,7 @@ impl Elements {
         let Some(text) = text else { return self.reload_styles() };
         let edit = json!({ "styleSheetId": style["styleSheetId"], "range": style["range"], "text": text });
         let weak = Rc::downgrade(self);
-        self.session.call("CSS.setStyleTexts", json!({ "edits": [edit] }), move |r| {
+        self.on(self.selected.get()).0.call("CSS.setStyleTexts", json!({ "edits": [edit] }), move |r| {
             if let Err(e) = r {
                 log::debug!("devtools: style not changed: {e}");
             }
@@ -1196,7 +1382,12 @@ impl Elements {
             "user-agent" => "user agent stylesheet".to_string(),
             _ => {
                 let sheet = str_of(rule, "styleSheetId");
-                let url = self.sheets.borrow().get(sheet).cloned().unwrap_or_default();
+                let url = self
+                    .sheets
+                    .borrow()
+                    .get(&(self.selected.get() / OF_SESSION, sheet.to_string()))
+                    .cloned()
+                    .unwrap_or_default();
                 let name = url.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
                 let name = if name.is_empty() { "<style>".to_string() } else { name };
                 match rule.pointer("/style/range/startLine").and_then(Value::as_i64) {
@@ -1321,13 +1512,19 @@ impl Elements {
     }
 
     /// The protocol's DOM, CSS and Overlay events.
-    pub fn on_event(self: &Rc<Self>, method: &str, p: &Value) {
-        let id_of = |key: &str| p.get(key).and_then(Value::as_i64).unwrap_or(0);
+    pub fn on_event(self: &Rc<Self>, from: &Rc<DevTools>, method: &str, p: &Value) {
+        let number = self.number(from);
+        let base = number * OF_SESSION;
+        let id_of = |key: &str| base + p.get(key).and_then(Value::as_i64).unwrap_or(0);
         let node = |key: &str| self.nodes.borrow().get(&id_of(key)).cloned();
         match method {
-            "DOM.documentUpdated" => {
-                self.load_document();
-            }
+            "DOM.documentUpdated" => match number {
+                0 => self.load_document(),
+                _ => {
+                    let frame = self.others.borrow()[number as usize - 1].1.clone();
+                    self.graft(&frame);
+                }
+            },
             "DOM.setChildNodes" => {
                 if let (Some(parent), Some(kids)) = (node("parentId"), p.get("nodes").and_then(Value::as_array)) {
                     let shape = parent.shape();
@@ -1372,7 +1569,7 @@ impl Elements {
             "DOM.childNodeCountUpdated" => {
                 if let Some(n) = node("nodeId") {
                     let shape = n.shape();
-                    n.child_count.set(id_of("childNodeCount"));
+                    n.child_count.set(id_of("childNodeCount") - base);
                     self.reshape(&n, shape);
                 }
             }
@@ -1412,7 +1609,8 @@ impl Elements {
             "DOM.inlineStyleInvalidated" => {
                 for id in p.get("nodeIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64) {
                     let weak = Rc::downgrade(self);
-                    self.session.call("DOM.getAttributes", json!({ "nodeId": id }), move |r| {
+                    from.call("DOM.getAttributes", json!({ "nodeId": id }), move |r| {
+                        let id = base + id;
                         let (Some(e), Ok(r)) = (weak.upgrade(), r) else { return };
                         let Some(n) = e.nodes.borrow().get(&id).cloned() else { return };
                         *n.attrs.borrow_mut() = attributes(&r);
@@ -1424,14 +1622,14 @@ impl Elements {
                 if let Some(h) = p.get("header") {
                     self.sheets
                         .borrow_mut()
-                        .insert(str_of(h, "styleSheetId").to_string(), str_of(h, "sourceURL").to_string());
+                        .insert((number, str_of(h, "styleSheetId").to_string()), str_of(h, "sourceURL").to_string());
                 }
             }
             "CSS.styleSheetChanged" => self.reload_styles(),
             "Overlay.inspectNodeRequested" => {
                 self.picker.set_active(false);
                 if let Some(backend) = p.get("backendNodeId").and_then(Value::as_i64) {
-                    self.reveal_backend(backend);
+                    self.reveal_backend(from, backend);
                 }
             }
             "Overlay.inspectModeCanceled" => self.picker.set_active(false),
@@ -1488,6 +1686,7 @@ mod tests {
             label: glib::WeakRef::new(),
             shadow: shadow.into(),
             shadow_free: Cell::new(true),
+            frame: String::new(),
         };
         let manager = adw::StyleManager::default();
         for scheme in [adw::ColorScheme::ForceDark, adw::ColorScheme::ForceLight] {
@@ -1512,5 +1711,34 @@ mod tests {
             }
         );
         manager.set_color_scheme(adw::ColorScheme::Default);
+    }
+
+    #[gtk::test]
+    fn a_frame_of_another_site() {
+        use super::*;
+        adw::init().unwrap();
+        let page = Page::new(DevTools::without_page());
+        let e = Elements::new(page.clone());
+        let target = json!({"sessionId": "s", "targetInfo": {"targetId": "F", "type": "iframe", "url": "u"}});
+        let frame = page.attached(&target).unwrap();
+        e.attached(&frame);
+        let v = json!({"nodeId": 1, "nodeType": 1, "nodeName": "IFRAME", "localName": "iframe", "frameId": "F"});
+        let owner = e.parse(&v, 0, None);
+        assert_eq!((e.number(&frame.session), e.owner("F").map(|n| n.id)), (1, Some(1)));
+        let inner = json!({"nodeId": 1, "nodeType": 9, "nodeName": "#document", "childNodeCount": 1,
+                           "children": [{"nodeId": 2, "nodeType": 1, "nodeName": "B", "localName": "b"}]});
+        let document = e.parse_in(OF_SESSION, &inner, owner.id, None);
+        assert_eq!((document.id, document.parent.get()), (OF_SESSION + 1, 1));
+        assert_eq!(e.on(OF_SESSION + 2).1, 2);
+        assert_eq!(e.on(OF_SESSION + 2).0.id(), Some("s"));
+        // the same number in the page is another node
+        let changed = json!({"nodeId": 2, "name": "id", "value": "x"});
+        e.on_event(&page.session, "DOM.attributeModified", &changed);
+        assert!(e.nodes.borrow()[&(OF_SESSION + 2)].attrs.borrow().is_empty());
+        e.on_event(&frame.session, "DOM.attributeModified", &changed);
+        assert_eq!(e.nodes.borrow()[&(OF_SESSION + 2)].attrs.borrow().len(), 1);
+        e.detached(&frame);
+        assert_eq!(e.nodes.borrow().len(), 1);
+        assert!(e.owner("F").is_some_and(|n| n.children.n_items() == 0));
     }
 }

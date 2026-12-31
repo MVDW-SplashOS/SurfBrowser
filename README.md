@@ -399,8 +399,9 @@ Chrome:
 - **Sharing and recording.** `desktopCapture` asks what to share: a screen or
   window (the system's picker follows), or a tab. `tabCapture` records the
   tab its button was clicked on.
-- **DevTools panels.** Chromium's DevTools show them: "All DevTools" in
-  Surf's DevTools opens those, in a window of their own.
+- **DevTools panels.** The panels and sidebars an extension adds
+  (`devtools_page`) are in Surf's DevTools, beside its own. Surf gives them
+  `chrome.devtools` itself (`surf-ui/src/devtools/extension_panels.rs`).
 - **Popup windows.** `windows.create({type: "popup"})` opens a window with
   only a title.
 - **Toolbar buttons.** A button shows the extension's badge, icon and title
@@ -625,7 +626,9 @@ points the FileChooser portal at SplashFiles.
 DevTools is the browser's own, in GTK and libadwaita
 (`surf-ui/src/devtools/`), not Chrome's web front end: docked beside the
 page, one per tab, speaking the Chrome DevTools Protocol to it
-(`surf-engine/src/devtools.rs`). F12 or Ctrl+Shift+I opens and closes it
+(`surf-engine/src/devtools.rs`). Frames of other sites and workers, which
+Chromium runs apart from the page, have sessions of their own there; the
+panels show them with the page's (`page.rs`). F12 or Ctrl+Shift+I opens and closes it
 (also Developer Tools in the menu), Ctrl+Shift+J opens the Console,
 Ctrl+Shift+C picks an element, and Inspect in the page's menu shows the
 element under the pointer.
@@ -633,7 +636,8 @@ element under the pointer.
 - Elements: the DOM as a tree, kept current as the page changes; the element
   under the pointer highlighted in the page; a search by text, selector or
   XPath; its matched rules (with their file and line, those of its
-  pseudo-elements, and what it inherits) and computed style. A click on a
+  pseudo-elements, and what it inherits), computed style, size, event
+  listeners and properties, and what a screen reader says of it. A click on a
   declaration edits it (`styles.rs`), its box switches it off, `+` adds one;
   `:hov` holds the element in a state. Right click: edit it as HTML, copy its
   HTML or a selector for it, scroll to it, delete it.
@@ -645,17 +649,34 @@ element under the pointer.
   status, type, size and time, filters, and each one's headers, timing,
   payload, web socket messages and response (images shown, JSON formatted),
   or as a cURL command. Its menu keeps the log over pages, turns the cache
-  off and makes the network slow or absent.
+  off, makes the network slow or absent and saves all of it as a HAR file.
 - Sources: the page's scripts, with breakpoints (a click on a line's number,
   or Ctrl+B), steps, a pause on uncaught exceptions, and the calls and
-  variables where the page is paused. Chromium's debugger runs from when the
-  panel is first looked at until DevTools closes.
-- Performance: how busy the page is, how long it took to load, and a
-  recording of the time each function takes.
-- Memory: the JavaScript heap, and snapshots of it by kind of object, with
-  what grew since the one before; they can be saved for Chromium's DevTools.
+  variables where the page is paused. A right click on the number (or
+  Ctrl+Alt+B) gives a breakpoint a condition, or has the line write to the
+  console instead. Scripts with a source map are shown, and stopped in, as
+  they were written (`source_map.rs`); others can be laid out with a
+  statement on each line. Chromium's debugger runs from when the panel is
+  first looked at until DevTools closes.
+- Performance: how busy the page is, how long it took to load, and
+  recordings (also of loading the page): a timeline of what each thread did,
+  with its pictures, requests and long tasks (`trace.rs`, `timeline.rs`), and
+  the time each function takes. They can be saved as a trace.
+- Memory: the JavaScript heap (of the page, a frame or a worker), and
+  snapshots of it by kind of object, with what grew since the one before, the
+  objects of a kind and what keeps each (`heap.rs`); they can be saved.
 - Application: local and session storage, cookies, IndexedDB, Cache Storage
   and service workers, to look at, change (the first three) and delete.
+- Device: the page at the size of a phone or tablet (or any), with touch and
+  what such a device says it is; dark or light, reduced motion, as printed,
+  as seen with poor eyesight; a slower processor, another place, time zone
+  and language; what is painted and what moves. All of it ends when DevTools
+  closes.
+- Audit: how fast the page loads, whether everybody can use it, good practice
+  and search engines, with a score for each (`audit.js`), and the issues
+  Chromium finds. The speed's scores are figured as Lighthouse does, but
+  from this computer and network: they are not Lighthouse's.
+- The panels of extensions (React, Vue, …).
 
 ### How it looks
 
@@ -1006,11 +1027,8 @@ engine/README.md), `adblock` changes its matching between versions.
   build with them (release `cef-158.0.7.25`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- DevTools (Surf's own) has no device emulation, no source maps or conditional
-  breakpoints in Sources, no timeline in Performance, no retainers in Memory,
-  and does not show the scripts and storage of frames of other sites. The
-  button "All DevTools" opens Chromium's in a window, with those and
-  extensions' panels.
+- DevTools has no code coverage, no breakpoints on elements, events or
+  requests, no editing of scripts or files, and no animation inspector.
 - Content blocking: uBO's isolated-world scriptlets run in the page's world
   (see `spikes/adblock`); procedural filters work in the page itself, so
   `:remove-attr` and the like are applied just after the page changes, not

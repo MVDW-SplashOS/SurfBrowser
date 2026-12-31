@@ -1,26 +1,39 @@
 //! The browser's own DevTools, in GTK and libadwaita (not Chrome's web
-//! front end): Elements, Console, Sources, Network, Performance, Memory and
-//! Application, docked beside the page as in Chrome, one per tab. They speak the Chrome DevTools Protocol to the page
-//! (`surf_engine::DevTools`).
+//! front end): Elements, Console, Sources, Network, Performance, Memory,
+//! Application, Device and Audit, and the panels of extensions; docked beside
+//! the page as in Chrome, one per tab. They speak the Chrome DevTools
+//! Protocol to the page (`surf_engine::DevTools`), and to its frames of other
+//! sites and its workers, which have sessions of their own (`page`).
 
+mod audit;
 mod code;
 mod console;
+mod details;
+mod device;
 mod elements;
+mod extension_panels;
+mod heap;
 mod memory;
 mod network;
+mod page;
 mod performance;
 mod remote;
+mod source_map;
 mod sources;
 mod storage;
 mod styles;
+mod timeline;
+mod trace;
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
+use page::Page;
 use serde_json::{Value, json};
-use surf_engine::{DevTools, ListenerId, WebView};
+use surf_engine::{ListenerId, WebView};
 
 /// Width the panel opens with.
 const WIDTH: i32 = 520;
@@ -40,37 +53,43 @@ pub enum Open {
     InspectAt(i32, i32),
 }
 
-/// Shows a line (from 0) of the script at a URL in Sources.
-type OpenSource = Rc<dyn Fn(&str, u32)>;
+/// Shows a line and column (from 0) of the script at a URL in Sources.
+type OpenSource = Rc<dyn Fn(&str, u32, u32)>;
 
 struct Panel {
     root: adw::ToolbarView,
     stack: adw::ViewStack,
-    session: Rc<DevTools>,
+    page: Rc<Page>,
     listener: ListenerId,
     elements: Rc<elements::Elements>,
+    /// Kept here: what tells it of the element holds it weakly.
+    _details: Rc<details::Details>,
     console: Rc<console::Console>,
-    /// Kept here: the event listener holds it weakly.
-    _network: Rc<network::Network>,
+    network: Rc<network::Network>,
     sources: Rc<sources::Sources>,
-    _storage: Rc<storage::Storage>,
-    _performance: Rc<performance::Performance>,
-    _memory: Rc<memory::Memory>,
+    storage: Rc<storage::Storage>,
+    performance: Rc<performance::Performance>,
+    memory: Rc<memory::Memory>,
+    device: Rc<device::Emulation>,
+    audit: Rc<audit::Audit>,
+    extensions: Rc<extension_panels::Extensions>,
 }
 
 impl Drop for Panel {
     fn drop(&mut self) {
-        self.session.disconnect(self.listener);
+        self.page.session.disconnect(self.listener);
         // nothing left highlighted or picking in the page
-        self.session.send("Overlay.setInspectMode", json!({ "mode": "none", "highlightConfig": {} }));
-        self.session.send("Overlay.hideHighlight", json!({}));
+        self.page.send_documents("Overlay.setInspectMode", json!({ "mode": "none", "highlightConfig": {} }));
+        self.page.send_documents("Overlay.hideHighlight", json!({}));
+        self.device.forget();
+        self.performance.forget();
         self.sources.forget();
         // Off again: the page would go on keeping its requests for nobody,
         // and the console tells what was logged before only when it is
         // turned on.
         // (the debugger first: a paused page goes on)
         for domain in LATER.iter().chain(DOMAINS.iter().rev()) {
-            self.session.send(&format!("{domain}.disable"), json!({}));
+            self.page.send_documents(&format!("{domain}.disable"), json!({}));
         }
     }
 }
@@ -80,11 +99,16 @@ const DOMAINS: [&str; 7] = ["Page", "DOM", "CSS", "Overlay", "Runtime", "Log", "
 
 /// Turned on by the panels that need them, when they are looked at: a page
 /// runs slower with a debugger, and stops at its `debugger` statements.
-const LATER: [&str; 6] = ["Debugger", "Profiler", "HeapProfiler", "Performance", "DOMStorage", "ServiceWorker"];
+const LATER: [&str; 6] = ["Debugger", "HeapProfiler", "Performance", "DOMStorage", "ServiceWorker", "Audits"];
+
+/// A tab's dock and its panel.
+type Docked = (glib::WeakRef<gtk::Paned>, Rc<Panel>);
 
 thread_local! {
     /// The open panels: each tab's dock and its panel.
-    static PANELS: RefCell<Vec<(glib::WeakRef<gtk::Paned>, Rc<Panel>)>> = const { RefCell::new(Vec::new()) };
+    /// (Never dropped when Surf ends: closing them needs what is gone then.)
+    static PANELS: RefCell<ManuallyDrop<Vec<Docked>>> =
+        const { RefCell::new(ManuallyDrop::new(Vec::new())) };
 }
 
 fn style() {
@@ -99,6 +123,7 @@ fn style() {
              .devtools-rule { padding: 0; }
              .devtools-declaration { min-height: 0; min-width: 0; padding: 0 4px; font-weight: normal; }
              .devtools-rule check { min-width: 10px; min-height: 10px; padding: 1px; -gtk-icon-size: 10px; }
+             .devtools-side > button { min-width: 0; padding-left: 10px; padding-right: 10px; }
              .devtools-code { font-size: 0.9em; }
              .devtools-elements row { min-height: 0; padding-top: 1px; padding-bottom: 1px; }",
         );
@@ -159,6 +184,31 @@ fn text_view(text: &str) -> gtk::TextView {
     view
 }
 
+/// Empties a list. (Its `remove_all` takes the text away as well that it
+/// shows when there is nothing in it.)
+fn empty(list: &gtk::ListBox) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+}
+
+/// Asks where to, and writes a file.
+fn save_file(root: &gtk::Box, name: &str, bytes: Vec<u8>) {
+    let dialog = gtk::FileDialog::builder().title("Save").modal(true).initial_name(name).build();
+    let window = root.root().and_downcast::<gtk::Window>();
+    let parent = window.clone();
+    dialog.save(window.as_ref(), gio::Cancellable::NONE, move |file| {
+        let Some(path) = file.ok().and_then(|f| f.path()) else { return };
+        glib::spawn_future_local(async move {
+            if let Ok(Err(e)) = gio::spawn_blocking(move || std::fs::write(path, bytes)).await {
+                let alert = adw::AlertDialog::new(Some("The file was not saved"), Some(&e.to_string()));
+                alert.add_response("close", "Close");
+                alert.present(parent.as_ref());
+            }
+        });
+    });
+}
+
 fn panel_of(dock: &gtk::Paned) -> Option<Rc<Panel>> {
     PANELS.with_borrow_mut(|p| {
         p.retain(|(d, _)| d.upgrade().is_some());
@@ -166,8 +216,15 @@ fn panel_of(dock: &gtk::Paned) -> Option<Rc<Panel>> {
     })
 }
 
+/// Ends the panel of a dock, and those whose dock is gone.
+fn forget(dock: &gtk::Paned) {
+    let gone: Vec<_> =
+        PANELS.with_borrow_mut(|p| p.extract_if(.., |(d, _)| d.upgrade().is_none_or(|d| d == *dock)).collect());
+    drop(gone);
+}
+
 fn close(dock: &gtk::Paned) {
-    PANELS.with_borrow_mut(|p| p.retain(|(d, _)| d.upgrade().is_some_and(|d| d != *dock)));
+    forget(dock);
     dock.set_end_child(None::<&gtk::Widget>);
 }
 
@@ -184,6 +241,7 @@ pub fn show(dock: &gtk::Paned, view: &WebView, how: Open) {
             let Some(panel) = Panel::new(view, dock) else { return };
             PANELS.with_borrow_mut(|p| p.push((dock.downgrade(), panel.clone())));
             dock.set_end_child(Some(&panel.root));
+            dock.connect_destroy(forget);
             let width = dock.width();
             if width > WIDTH * 2 {
                 dock.set_position(width - WIDTH);
@@ -206,61 +264,92 @@ pub fn show(dock: &gtk::Paned, view: &WebView, how: Open) {
         Open::InspectAt(x, y) => {
             panel.stack.set_visible_child_name("elements");
             // the view's pixels are the page's CSS pixels at 100 %
-            let zoom = view.zoom_percent().max(1) as f64 / 100.0;
+            // (smaller when a device does not fit)
+            let zoom = view.zoom_percent().max(1) as f64 / 100.0 * panel.device.scale();
             panel.elements.inspect_at((x as f64 / zoom) as i32, (y as f64 / zoom) as i32);
         }
     }
 }
 
+/// An extension stopped: its panels go.
+pub(crate) fn extensions_changed() {
+    let panels: Vec<Rc<Panel>> = PANELS.with_borrow(|p| p.iter().map(|(_, p)| p.clone()).collect());
+    panels.iter().for_each(|p| p.extensions.follow());
+}
+
 impl Panel {
     fn new(view: &WebView, dock: &gtk::Paned) -> Option<Rc<Self>> {
         style();
-        let session = Rc::new(view.devtools()?);
-        let elements = elements::Elements::new(session.clone());
-        let console = console::Console::new(session.clone());
-        let v = view.downgrade();
-        let network = network::Network::new(session.clone(), move || {
-            if let Some(v) = v.upgrade() {
-                v.reload();
+        let page = Page::new(view.devtools()?);
+        let reload = || {
+            let v = view.downgrade();
+            move || {
+                if let Some(v) = v.upgrade() {
+                    v.reload();
+                }
             }
-        });
+        };
+        let elements = elements::Elements::new(page.clone());
+        let details = details::Details::new(&elements);
+        let console = console::Console::new(page.clone());
+        let network = network::Network::new(page.clone(), reload());
+        let sources = sources::Sources::new(page.clone());
+        let performance = performance::Performance::new(page.clone(), reload());
+        let memory = memory::Memory::new(page.clone());
+        let storage = storage::Storage::new(page.clone());
+        let device = device::Emulation::new(page.clone(), Some(view), reload());
+        let audit = audit::Audit::new(page.clone(), reload());
         let stack = adw::ViewStack::new();
-        stack.add_titled_with_icon(&elements.root, Some("elements"), "Elements", "view-list-symbolic");
-        stack.add_titled_with_icon(&console.root, Some("console"), "Console", "utilities-terminal-symbolic");
-        stack.add_titled_with_icon(&network.root, Some("network"), "Network", "network-transmit-receive-symbolic");
-        let sources = sources::Sources::new(session.clone());
-        let performance = performance::Performance::new(session.clone());
-        let memory = memory::Memory::new(session.clone());
-        let storage = storage::Storage::new(session.clone());
-        let more_panels: [(&gtk::Box, &str, &str, &str); 4] = [
+        let all: [(&gtk::Box, &str, &str, &str); 9] = [
+            (&elements.root, "elements", "Elements", "view-list-symbolic"),
+            (&console.root, "console", "Console", "utilities-terminal-symbolic"),
+            (&network.root, "network", "Network", "network-transmit-receive-symbolic"),
             (&sources.root, "sources", "Sources", "text-x-generic-symbolic"),
             (&performance.root, "performance", "Performance", "power-profile-performance-symbolic"),
             (&memory.root, "memory", "Memory", "drive-harddisk-solidstate-symbolic"),
             (&storage.root, "storage", "Application", "folder-symbolic"),
+            (&device.root, "device", "Device", "phone-symbolic"),
+            (&audit.root, "audit", "Audit", "object-select-symbolic"),
         ];
-        for (root, name, title, icon) in more_panels {
+        for (root, name, title, icon) in all {
             stack.add_titled_with_icon(root, Some(name), title, icon);
         }
         let (weak_stack, weak) = (stack.downgrade(), Rc::downgrade(&sources));
-        let open_source: OpenSource = Rc::new(move |url, line| {
+        let open_source: OpenSource = Rc::new(move |url, line, column| {
             if let (Some(stack), Some(sources)) = (weak_stack.upgrade(), weak.upgrade()) {
-                sources.open(url, line);
+                sources.open(url, line, column);
                 stack.set_visible_child_name("sources");
             }
         });
         *console.open_source.borrow_mut() = Some(open_source.clone());
-        *performance.open_source.borrow_mut() = Some(open_source);
+        *performance.open_source.borrow_mut() = Some(open_source.clone());
         let (weak_stack, c) = (stack.downgrade(), Rc::downgrade(&console));
         *sources.on_pause.borrow_mut() = Some(Box::new(move |frame| {
             if let (Some(stack), Some(c)) = (weak_stack.upgrade(), c.upgrade()) {
-                let paused = c.frame.replace(frame.clone()).is_some();
+                let stops = frame.is_some();
+                let paused = c.frame.replace(frame).is_some();
                 // (once: the console is there to be used meanwhile)
-                if frame.is_some() && !paused {
+                if stops && !paused {
                     stack.set_visible_child_name("sources");
                 }
             }
         }));
-        // (seven of them: in a row of their own, icons above their names)
+        let d = Rc::downgrade(&device);
+        *audit.phone.borrow_mut() = Some(Box::new(move || d.upgrade().is_some_and(|d| d.is_mobile())));
+        let (weak_stack, e) = (stack.downgrade(), Rc::downgrade(&elements));
+        *audit.reveal.borrow_mut() = Some(Box::new(move |session, object| {
+            let (weak_stack, e, from) = (weak_stack.clone(), e.clone(), session.clone());
+            session.call("DOM.describeNode", json!({ "objectId": object["objectId"] }), move |r| {
+                let node = r.ok().and_then(|r| r["node"]["backendNodeId"].as_i64());
+                if let (Some(stack), Some(e), Some(node)) = (weak_stack.upgrade(), e.upgrade(), node) {
+                    stack.set_visible_child_name("elements");
+                    e.reveal_backend(&from, node);
+                }
+            });
+        }));
+        let extensions =
+            extension_panels::Extensions::new(view, page.clone(), &stack, &elements, &network, open_source);
+        // (so many: in a row of their own, icons above their names)
         let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Narrow).build();
         let header = adw::HeaderBar::builder()
             .title_widget(&adw::WindowTitle::new("Developer Tools", ""))
@@ -270,19 +359,6 @@ impl Panel {
         let close_button =
             gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close DevTools (F12)").build();
         header.pack_end(&close_button);
-        // the panels of extensions (React, Vue, …), a timeline and the rest
-        // are in Chromium's own
-        let more = gtk::Button::builder()
-            .icon_name("window-new-symbolic")
-            .tooltip_text("All DevTools: Extensions' Panels, Timeline, Lighthouse…")
-            .build();
-        let v = view.downgrade();
-        more.connect_clicked(move |_| {
-            if let Some(v) = v.upgrade() {
-                v.show_chromium_devtools();
-            }
-        });
-        header.pack_end(&more);
         let root = adw::ToolbarView::builder().content(&stack).width_request(NARROWEST).build();
         root.add_top_bar(&header);
         root.add_top_bar(&row(&switcher));
@@ -293,106 +369,157 @@ impl Panel {
             }
         });
 
-        let (e, c, n) = (Rc::downgrade(&elements), Rc::downgrade(&console), Rc::downgrade(&network));
-        let (so, st) = (Rc::downgrade(&sources), Rc::downgrade(&storage));
-        let (pe, me) = (Rc::downgrade(&performance), Rc::downgrade(&memory));
-        let listener = session.connect_event(move |method, params| {
-            let domain = method.split('.').next().unwrap_or("");
-            match domain {
-                "DOM" | "CSS" | "Overlay" => {
-                    if let Some(e) = e.upgrade() {
-                        e.on_event(method, params);
-                    }
+        let panel = Rc::new_cyclic(|me: &std::rc::Weak<Self>| {
+            let me = me.clone();
+            let listener = page.session.connect_any_event(move |from, method, params| {
+                if let Some(panel) = me.upgrade() {
+                    panel.on_event(from, method, params);
                 }
-                "Runtime" | "Log" => {
-                    if let Some(c) = c.upgrade() {
-                        c.on_event(method, params);
-                    }
-                    if let Some(s) = so.upgrade() {
-                        s.on_event(method, params);
-                    }
-                }
-                "Debugger" => {
-                    if let Some(s) = so.upgrade() {
-                        s.on_event(method, params);
-                    }
-                }
-                "DOMStorage" | "ServiceWorker" => {
-                    if let Some(s) = st.upgrade() {
-                        s.on_event(method, params);
-                    }
-                }
-                "HeapProfiler" => {
-                    if let Some(m) = me.upgrade() {
-                        m.on_event(method, params);
-                    }
-                }
-                "Page" if method == "Page.loadEventFired" => {
-                    if let Some(p) = pe.upgrade() {
-                        p.load_times();
-                    }
-                }
-                "Network" => {
-                    if let Some(n) = n.upgrade() {
-                        n.on_event(method, params);
-                    }
-                }
-                "Page" if method == "Page.frameNavigated" => {
-                    let frame = params.get("frame");
-                    // a new page in the tab (not a frame in it): new lists
-                    if frame.is_some_and(|f| f.get("parentId").is_none()) {
-                        if let Some(c) = c.upgrade() {
-                            c.clear();
-                        }
-                        if let Some(n) = n.upgrade() {
-                            let loader = frame.and_then(|f| f.get("loaderId")).and_then(Value::as_str).unwrap_or("");
-                            n.navigated(loader);
-                        }
-                        if let Some(s) = st.upgrade() {
-                            s.on_event(method, params);
-                        }
-                    }
-                }
-                _ => {}
+            });
+            Self {
+                root,
+                stack,
+                page,
+                listener,
+                elements,
+                _details: details,
+                console,
+                network,
+                sources,
+                storage,
+                performance,
+                memory,
+                device,
+                audit,
+                extensions,
             }
         });
         for domain in DOMAINS {
-            session.send(&format!("{domain}.enable"), json!({}));
+            panel.page.session.send(&format!("{domain}.enable"), json!({}));
         }
-        elements.load_document();
-        Some(Rc::new(Self {
-            root,
-            stack,
-            session,
-            listener,
-            elements,
-            console,
-            _network: network,
-            sources,
-            _storage: storage,
-            _performance: performance,
-            _memory: memory,
-        }))
+        panel.page.session.follow_frames();
+        panel.elements.load_document();
+        panel.extensions.follow();
+        Some(panel)
+    }
+
+    /// An event of the page, or of a frame of another site or a worker
+    /// (`from`: its session).
+    fn on_event(&self, from: Option<&str>, method: &str, p: &Value) {
+        match method {
+            "Target.attachedToTarget" => return self.attached(p),
+            "Target.detachedFromTarget" => return self.detached(p["sessionId"].as_str().unwrap_or("")),
+            _ => {}
+        }
+        // (one that is gone, or whose kind is not shown)
+        let Some(session) = self.page.of(from) else { return };
+        let worker = from.is_some_and(|id| self.page.frames().iter().any(|f| f.worker && f.session.id() == Some(id)));
+        if self.page.on_event(from, method, p) {
+            self.console.show_places();
+        }
+        match method.split('.').next().unwrap_or("") {
+            "DOM" | "CSS" | "Overlay" => self.elements.on_event(&session, method, p),
+            "Runtime" | "Log" => {
+                // (the page's log has what its workers say)
+                if !worker {
+                    self.console.on_event(&session, method, p);
+                }
+                self.sources.on_event(&session, method, p);
+            }
+            "Debugger" => self.sources.on_event(&session, method, p),
+            "DOMStorage" | "ServiceWorker" => self.storage.on_event(method, p),
+            "HeapProfiler" => self.memory.on_event(method, p),
+            "Tracing" => self.performance.on_event(method, p),
+            "Audits" => self.audit.on_event(method, p),
+            "Network" => self.network.on_event(&session, method, p),
+            "Page" if from.is_none() => self.page_event(method, p),
+            _ => {}
+        }
+    }
+
+    fn page_event(&self, method: &str, p: &Value) {
+        match method {
+            "Page.loadEventFired" => {
+                self.performance.loaded();
+                self.audit.loaded();
+            }
+            // a new page in the tab (not a frame in it): new lists
+            "Page.frameNavigated" if p["frame"].get("parentId").is_none() => {
+                self.console.clear();
+                self.network.navigated(p["frame"]["loaderId"].as_str().unwrap_or(""));
+                self.storage.on_event(method, p);
+                self.audit.navigated();
+                self.extensions.navigated(p["frame"]["url"].as_str().unwrap_or(""));
+            }
+            _ => {}
+        }
+    }
+
+    /// A frame of another site, or a worker.
+    fn attached(&self, p: &Value) {
+        // (it waits: nothing it does is missed)
+        let id = p["sessionId"].as_str().unwrap_or("");
+        let go = || self.page.session.child(id).send("Runtime.runIfWaitingForDebugger", json!({}));
+        let Some(frame) = self.page.attached(p) else { return go() };
+        let domains: &[&str] = if frame.worker { &["Network"] } else { &DOMAINS };
+        for domain in domains {
+            frame.session.send(&format!("{domain}.enable"), json!({}));
+        }
+        // (it may have some of its own)
+        frame.session.follow_frames();
+        self.sources.attached(&frame);
+        self.elements.attached(&frame);
+        self.network.attached(&frame);
+        self.memory.attached(&frame);
+        self.device.attached(&frame);
+        self.storage.frames_changed();
+        if self.audit.root.is_mapped() && !frame.worker {
+            frame.session.send("Audits.enable", json!({}));
+        }
+        go();
+    }
+
+    fn detached(&self, id: &str) {
+        let Some(at) = self.page.frames().iter().position(|f| f.session.id() == Some(id)) else { return };
+        let Some(frame) = self.page.detached(id) else { return };
+        self.memory.detached(at);
+        self.sources.detached(&frame);
+        self.elements.detached(&frame);
+        self.storage.frames_changed();
+        self.console.show_places();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use surf_engine::DevTools;
+
     use super::*;
+
+    #[gtk::test]
+    fn an_empty_list_says_so() {
+        let (list, says) = (gtk::ListBox::new(), gtk::Label::new(None));
+        list.set_placeholder(Some(&says));
+        list.append(&gtk::Label::new(None));
+        empty(&list);
+        assert!(list.row_at_index(0).is_none() && says.parent().is_some());
+    }
 
     #[gtk::test]
     fn the_panels_fit_a_narrow_window() {
         adw::init().unwrap();
         style();
-        let session = Rc::new(DevTools::without_page());
+        let page = Page::new(DevTools::without_page());
         let widths = [
-            ("elements", elements::Elements::new(session.clone()).root.clone()),
-            ("console", console::Console::new(session.clone()).root.clone()),
-            ("network", network::Network::new(session.clone(), || {}).root.clone()),
-            ("sources", sources::Sources::new(session.clone()).root.clone()),
-            ("performance", performance::Performance::new(session.clone()).root.clone()),
-            ("memory", memory::Memory::new(session.clone()).root.clone()),
-            ("storage", storage::Storage::new(session).root.clone()),
+            ("elements", elements::Elements::new(page.clone()).root.clone()),
+            ("console", console::Console::new(page.clone()).root.clone()),
+            ("network", network::Network::new(page.clone(), || {}).root.clone()),
+            ("sources", sources::Sources::new(page.clone()).root.clone()),
+            ("performance", performance::Performance::new(page.clone(), || {}).root.clone()),
+            ("memory", memory::Memory::new(page.clone()).root.clone()),
+            ("storage", storage::Storage::new(page.clone()).root.clone()),
+            ("device", device::Emulation::new(page.clone(), None, || {}).root.clone()),
+            ("audit", audit::Audit::new(page, || {}).root.clone()),
         ]
         .map(|(name, root)| (name, root.measure(gtk::Orientation::Horizontal, -1).0));
         assert!(widths.iter().all(|(_, width)| *width <= NARROWEST), "{widths:?}");

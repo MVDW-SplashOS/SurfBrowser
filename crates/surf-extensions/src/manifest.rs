@@ -26,8 +26,8 @@ pub struct Manifest {
     pub new_tab: Option<String>,
     /// The word that hands the address bar to it.
     pub keyword: Option<String>,
-    /// It adds panels to Chromium's DevTools.
-    pub devtools: bool,
+    /// The page that adds panels to the developer tools.
+    pub devtools: Option<String>,
     /// Private windows run it on its own ("incognito": "split"): only then
     /// its pages can open there.
     pub split: bool,
@@ -202,7 +202,7 @@ impl Manifest {
             optional_hosts,
             new_tab: v["chrome_url_overrides"]["newtab"].as_str().filter(|p| !p.is_empty()).map(String::from),
             keyword: Some(text(&v["omnibox"]["keyword"]).trim().to_lowercase()).filter(|k| !k.is_empty()),
-            devtools: v["devtools_page"].is_string(),
+            devtools: v["devtools_page"].as_str().filter(|p| !p.is_empty()).map(String::from),
             split: v["incognito"] == "split",
         }
     }
