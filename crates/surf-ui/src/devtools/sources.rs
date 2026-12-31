@@ -655,7 +655,7 @@ impl Sources {
         }
         let wanted = self.wanted.borrow().clone();
         if let Some((_, line, column)) = wanted.filter(|w| w.0 == url || self.file(&w.0).is_some()) {
-            let (url, line, column) = self.wanted.take().map_or((url.into(), line, column), |w| w);
+            let (url, line, column) = self.wanted.take().unwrap_or((url.into(), line, column));
             self.open(&url, line, column);
         }
         self.name_calls();
