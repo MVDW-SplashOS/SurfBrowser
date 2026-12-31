@@ -11,20 +11,26 @@ pub fn new(stack: &adw::ViewStack) -> gtk::Box {
     let tabs = gtk::Box::builder().accessible_role(gtk::AccessibleRole::TabList).build();
     tabs.update_property(&[gtk::accessible::Property::Label("Developer Tools")]);
     let pages = stack.pages();
-    let fill = {
+    let change = {
         let (tabs, stack) = (tabs.downgrade(), stack.downgrade());
-        move |pages: &gtk::SelectionModel| {
+        // (only the ones that changed: the others keep the focus)
+        move |pages: &gtk::SelectionModel, at: u32, removed: u32, added: u32| {
             let (Some(tabs), Some(stack)) = (tabs.upgrade(), stack.upgrade()) else { return };
-            while let Some(tab) = tabs.first_child() {
-                tabs.remove(&tab);
+            let nth = |n: u32| tabs.observe_children().item(n).and_downcast::<gtk::Widget>();
+            for _ in 0..removed {
+                if let Some(tab) = nth(at) {
+                    tabs.remove(&tab);
+                }
             }
-            for page in (0..pages.n_items()).filter_map(|i| pages.item(i).and_downcast::<adw::ViewStackPage>()) {
-                tabs.append(&tab(&stack, &page));
+            for n in at..at + added {
+                let Some(page) = pages.item(n).and_downcast::<adw::ViewStackPage>() else { continue };
+                let before = n.checked_sub(1).and_then(nth);
+                tabs.insert_child_after(&tab(&stack, &page), before.as_ref());
             }
         }
     };
-    fill(&pages);
-    pages.connect_items_changed(move |pages, _, _, _| fill(pages));
+    change(&pages, 0, 0, pages.n_items());
+    pages.connect_items_changed(change);
     // (the stack's list of pages goes when nobody has it)
     let kept = std::cell::Cell::new(Some(pages));
     tabs.connect_destroy(move |_| drop(kept.take()));
@@ -89,4 +95,33 @@ fn tab(stack: &adw::ViewStack, page: &adw::ViewStackPage) -> gtk::ToggleButton {
         tab.set_active(true);
     });
     tab
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    fn the_tabs_follow_the_panels() {
+        adw::init().unwrap();
+        let stack = adw::ViewStack::new();
+        let add = |name: &str| {
+            let panel = gtk::Box::default();
+            stack.add_titled(&panel, Some(name), name);
+            panel
+        };
+        let (_one, two, _three) = (add("One"), add("Two"), add("Three"));
+        let tabs = new(&stack);
+        let names = || -> Vec<String> {
+            let kids = tabs.observe_children();
+            let tab = |i| kids.item(i).and_downcast::<gtk::Widget>().and_then(|t| t.tooltip_text());
+            (0..kids.n_items()).filter_map(tab).map(|t| t.to_string()).collect()
+        };
+        assert_eq!(names(), ["One", "Two", "Three"]);
+        let first = tabs.first_child();
+        stack.remove(&two);
+        add("Four");
+        assert_eq!(names(), ["One", "Three", "Four"]);
+        assert_eq!(tabs.first_child(), first);
+    }
 }

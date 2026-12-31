@@ -1092,7 +1092,7 @@ class DeviceTest(SurfTest):
 
     def test_surroundings(self):
         surf, page = self.surf, self.page
-        self.pick("Colours", "Dark", 2)
+        self.pick("Colors", "Dark", 2)
         until("dark", lambda: page.js("matchMedia('(prefers-color-scheme: dark)').matches"))
         self.pick("Processor", "2 Times Slower", 1)
         self.pick("Place", "Amsterdam", 2)
@@ -1123,7 +1123,7 @@ class AuditTest(SurfTest):
         self.addCleanup(surf.keys, "F12")
         surf.find("Audit", "page tab").click()
         surf.click("Reload and Audit")
-        surf.containing("Judged as a computer's page", wait=60)
+        surf.containing("Judged as a computer’s page", wait=60)
 
     def test_a_bad_page(self):
         surf = self.surf
@@ -1251,7 +1251,7 @@ class PausesTest(SurfTest):
 
     def test_a_request(self):
         surf, page = self.surf, self.page
-        enter(surf, "Part of a Request's Address", "data/")
+        enter(surf, "Part of a Request’s Address", "data/")
         surf.containing("Requests with data/")
         page.js("setTimeout(() => ask().then(() => window.asked = 1)); 0")
         surf.containing("Paused on a request: ")
@@ -1308,7 +1308,7 @@ class PausesTest(SurfTest):
                 break
         surf.containing("attributes of <p#p>")
         page.js("setTimeout(change); 0")
-        surf.containing("Paused: an element's attribute changes")
+        surf.containing("Paused: an element’s attribute changes")
         surf.containing("change  a.js:6")
         self.resume()
         until("the change", lambda: page.js("window.changed") == 1)
