@@ -10,6 +10,7 @@ use gtk::{gdk, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
+use super::page::Page;
 use super::remote;
 
 /// Messages kept; older ones go.
@@ -31,13 +32,22 @@ pub(crate) struct Console {
     scroller: gtk::ScrolledWindow,
     pub entry: gtk::Entry,
     filter: gtk::SearchEntry,
-    session: Rc<DevTools>,
+    page: Rc<Page>,
+    /// Where what is typed runs: the page, a frame, an extension's scripts
+    /// (by what tells them from others; none: the page).
+    places: gtk::DropDown,
+    place_names: gtk::StringList,
+    place_ids: RefCell<Vec<String>>,
     history: RefCell<Vec<String>>,
     /// Position in the history while stepping through it with Up/Down.
     history_at: Cell<usize>,
     rows: Cell<usize>,
     /// Messages since the panel was last looked at (for its badge).
     pub unseen_errors: Cell<u32>,
+    /// Shows a line (from 0) of a script in Sources.
+    pub open_source: RefCell<Option<super::OpenSource>>,
+    /// The call the page is paused in: what is typed runs there.
+    pub frame: RefCell<Option<(Rc<DevTools>, String)>>,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -57,8 +67,18 @@ fn source(url: &str, line: Option<i64>) -> String {
     }
 }
 
+/// A script's URL, line and column (from 0).
+type From<'a> = (&'a str, Option<i64>, i64);
+
+const NOWHERE: From<'static> = ("", None, 0);
+
+fn place_of(v: &Value) -> From<'_> {
+    let of = |key: &str| v.get(key).and_then(Value::as_i64);
+    (str_of(v, "url"), of("lineNumber"), of("columnNumber").unwrap_or(0))
+}
+
 impl Console {
-    pub fn new(session: Rc<DevTools>) -> Rc<Self> {
+    pub fn new(page: Rc<Page>) -> Rc<Self> {
         let list =
             gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["devtools-console"]).build();
         let scroller =
@@ -76,6 +96,15 @@ impl Console {
             .build();
         let bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
         bar.append(&filter);
+        let place_names = gtk::StringList::new(&[]);
+        let places = gtk::DropDown::builder()
+            .model(&place_names)
+            .factory(&super::sources::file_factory())
+            .width_request(110)
+            .visible(false)
+            .build();
+        super::name(&places, "Where Code Runs");
+        bar.append(&places);
         bar.append(&clear);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         root.append(&bar);
@@ -89,17 +118,22 @@ impl Console {
             scroller,
             entry,
             filter,
-            session,
+            page,
+            places,
+            place_names,
+            place_ids: RefCell::default(),
             history: RefCell::default(),
             history_at: Cell::new(0),
             rows: Cell::new(0),
             unseen_errors: Cell::new(0),
+            open_source: RefCell::default(),
+            frame: RefCell::default(),
         });
         let weak = Rc::downgrade(&console);
         clear.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
                 c.clear();
-                c.session.send("Runtime.discardConsoleEntries", json!({}));
+                c.page.all().iter().for_each(|s| s.send("Runtime.discardConsoleEntries", json!({})));
             }
         });
         let weak = Rc::downgrade(&console);
@@ -157,9 +191,9 @@ impl Console {
         self.unseen_errors.set(0);
     }
 
-    /// Adds a row: an icon for its level, the text, its source, and the
-    /// objects to open.
-    fn add(&self, level: Level, text: &str, source: &str, objects: Vec<gtk::Widget>) {
+    /// Adds a row: an icon for its level, the text, its source (a URL and a
+    /// line, from 0), and the objects to open.
+    fn add(&self, level: Level, text: &str, from: From, objects: Vec<gtk::Widget>) {
         let at_end = {
             let adj = self.scroller.vadjustment();
             adj.value() + adj.page_size() >= adj.upper() - 8.0
@@ -193,16 +227,29 @@ impl Console {
             body.append(&o);
         }
         row.append(&body);
+        let source = source(from.0, from.1);
         if !source.is_empty() {
-            row.append(
-                &gtk::Label::builder()
-                    .label(source)
-                    .valign(gtk::Align::Start)
-                    .ellipsize(gtk::pango::EllipsizeMode::Start)
-                    .max_width_chars(24)
-                    .css_classes(["dim-label", "caption"])
-                    .build(),
-            );
+            let label = gtk::Label::builder()
+                .label(source)
+                .valign(gtk::Align::Start)
+                .ellipsize(gtk::pango::EllipsizeMode::Start)
+                .max_width_chars(24)
+                .css_classes(["dim-label", "caption"])
+                .build();
+            match (from.1, &*self.open_source.borrow()) {
+                (Some(line), Some(open)) => {
+                    let button = gtk::Button::builder()
+                        .child(&label)
+                        .tooltip_text("Show in Sources")
+                        .valign(gtk::Align::Start)
+                        .css_classes(["flat", "devtools-declaration"])
+                        .build();
+                    let (open, url, column) = (open.clone(), from.0.to_string(), from.2.max(0) as u32);
+                    button.connect_clicked(move |_| open(&url, line.max(0) as u32, column));
+                    row.append(&button);
+                }
+                _ => row.append(&label),
+            }
         }
         let list_row = gtk::ListBoxRow::builder().child(&row).activatable(false).build();
         list_row.set_widget_name(text);
@@ -229,6 +276,36 @@ impl Console {
         }
     }
 
+    /// Lists where code can run, when that is not the page alone.
+    pub fn show_places(&self) {
+        let mut places = vec![(String::new(), "top".to_string())];
+        let contexts = self.page.contexts.borrow();
+        let first = contexts.iter().find(|c| c.main && c.session.is_none()).map(|c| c.frame.clone());
+        for c in contexts.iter().filter(|c| !(c.session.is_none() && c.main && Some(&c.frame) == first.as_ref())) {
+            let origin = c.origin.split_once("://").map_or(c.origin.as_str(), |(_, host)| host);
+            // (Surf's own worlds have no use here)
+            let label = match (c.main, c.name.as_str(), origin) {
+                (true, _, "") => "frame".to_string(),
+                (true, _, origin) => origin.to_string(),
+                (false, name, _) if c.origin.starts_with("chrome-extension:") && !name.is_empty() => name.to_string(),
+                _ => continue,
+            };
+            places.push((c.unique.clone(), label));
+        }
+        drop(contexts);
+        let (ids, labels): (Vec<String>, Vec<String>) = places.into_iter().unzip();
+        if *self.place_ids.borrow() == ids {
+            return;
+        }
+        let chosen = self.place_ids.borrow().get(self.places.selected() as usize).cloned().unwrap_or_default();
+        let at = ids.iter().position(|id| *id == chosen).unwrap_or(0);
+        self.places.set_visible(ids.len() > 1);
+        *self.place_ids.borrow_mut() = ids;
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.place_names.splice(0, self.place_names.n_items(), &labels);
+        self.places.set_selected(at as u32);
+    }
+
     fn evaluate(self: &Rc<Self>, expression: &str) {
         {
             let mut history = self.history.borrow_mut();
@@ -237,54 +314,69 @@ impl Console {
             }
             self.history_at.set(history.len());
         }
-        self.add(Level::Input, expression, "", Vec::new());
-        let session = self.session.clone();
+        self.add(Level::Input, expression, NOWHERE, Vec::new());
+        let place = self.place_ids.borrow().get(self.places.selected() as usize).cloned().unwrap_or_default();
+        let context = self.page.contexts.borrow().iter().find(|c| c.unique == place && !place.is_empty()).cloned();
+        let mut session = context
+            .as_ref()
+            .and_then(|c| self.page.of(c.session.as_deref()))
+            .unwrap_or_else(|| self.page.session.clone());
         let this = Rc::downgrade(self);
-        self.session.call(
-            "Runtime.evaluate",
-            json!({
-                "expression": expression,
-                "objectGroup": "console",
-                "includeCommandLineAPI": true,
-                "generatePreview": true,
-                "userGesture": true,
-                "replMode": true,
-            }),
-            move |r| {
-                let Some(console) = this.upgrade() else { return };
-                match r {
-                    Err(e) => console.add(Level::Error, &e, "", Vec::new()),
-                    Ok(r) => {
-                        if let Some(details) = r.get("exceptionDetails") {
-                            let text = details
-                                .get("exception")
-                                .map(|e| str_of(e, "description").to_string())
-                                .filter(|d| !d.is_empty())
-                                .unwrap_or_else(|| str_of(details, "text").to_string());
-                            console.add(Level::Error, &format!("Uncaught {text}"), "", Vec::new());
-                        } else if let Some(result) = r.get("result") {
-                            if remote::expandable(result) {
-                                let w = remote::widget(&session, None, result, true);
-                                console.add(Level::Result, "", "", vec![w]);
-                            } else {
-                                console.add(Level::Result, &remote::short(result, true), "", Vec::new());
-                            }
+        let mut params = json!({
+            "expression": expression,
+            "objectGroup": "console",
+            "includeCommandLineAPI": true,
+            "generatePreview": true,
+        });
+        let method = match &*self.frame.borrow() {
+            Some((paused, frame)) => {
+                session = paused.clone();
+                params["callFrameId"] = frame.as_str().into();
+                "Debugger.evaluateOnCallFrame"
+            }
+            None => {
+                params["userGesture"] = true.into();
+                params["replMode"] = true.into();
+                if let Some(c) = &context {
+                    params["uniqueContextId"] = c.unique.as_str().into();
+                }
+                "Runtime.evaluate"
+            }
+        };
+        session.clone().call(method, params, move |r| {
+            let Some(console) = this.upgrade() else { return };
+            match r {
+                Err(e) => console.add(Level::Error, &e, NOWHERE, Vec::new()),
+                Ok(r) => {
+                    if let Some(details) = r.get("exceptionDetails") {
+                        let text = details
+                            .get("exception")
+                            .map(|e| str_of(e, "description").to_string())
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or_else(|| str_of(details, "text").to_string());
+                        console.add(Level::Error, &format!("Uncaught {text}"), NOWHERE, Vec::new());
+                    } else if let Some(result) = r.get("result") {
+                        if remote::expandable(result) {
+                            let w = remote::widget(&session, None, result, true);
+                            console.add(Level::Result, "", NOWHERE, vec![w]);
+                        } else {
+                            console.add(Level::Result, &remote::short(result, true), NOWHERE, Vec::new());
                         }
                     }
                 }
-            },
-        );
+            }
+        });
     }
 
     /// The protocol's Runtime and Log events.
-    pub fn on_event(self: &Rc<Self>, method: &str, params: &Value) {
+    pub fn on_event(self: &Rc<Self>, from: &Rc<DevTools>, method: &str, params: &Value) {
         match method {
             "Runtime.consoleAPICalled" => {
                 let args = params.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
                 let kind = str_of(params, "type");
                 if kind == "clear" {
                     self.clear();
-                    self.add(Level::Verbose, "Console was cleared", "", Vec::new());
+                    self.add(Level::Verbose, "Console was cleared", NOWHERE, Vec::new());
                     return;
                 }
                 // (console.groupEnd(): nothing to say)
@@ -298,10 +390,8 @@ impl Console {
                     _ => Level::Info,
                 };
                 let frame = params.pointer("/stackTrace/callFrames/0");
-                let src = frame
-                    .map(|f| source(str_of(f, "url"), f.get("lineNumber").and_then(Value::as_i64)))
-                    .unwrap_or_default();
-                let objects = remote::widgets(&self.session, &args);
+                let src = frame.map_or(NOWHERE, place_of);
+                let objects = remote::widgets(from, &args);
                 // a format string takes the objects into the text; otherwise
                 // objects are shown by their widgets, the rest as text
                 let formatted = args.first().is_some_and(|a| a.get("type").and_then(Value::as_str) == Some("string"))
@@ -315,7 +405,7 @@ impl Console {
                 if kind == "assert" {
                     text = format!("Assertion failed: {text}");
                 }
-                self.add(level, &text, &src, objects);
+                self.add(level, &text, src, objects);
             }
             "Runtime.exceptionThrown" => {
                 let Some(details) = params.get("exceptionDetails") else { return };
@@ -325,8 +415,8 @@ impl Console {
                     .filter(|d| !d.is_empty())
                     .map(|d| format!("Uncaught {d}"))
                     .unwrap_or_else(|| str_of(details, "text").to_string());
-                let src = source(str_of(details, "url"), details.get("lineNumber").and_then(Value::as_i64));
-                self.add(Level::Error, &text, &src, Vec::new());
+                let src = place_of(details);
+                self.add(Level::Error, &text, src, Vec::new());
             }
             "Log.entryAdded" => {
                 let Some(entry) = params.get("entry") else { return };
@@ -336,8 +426,8 @@ impl Console {
                     "verbose" => Level::Verbose,
                     _ => Level::Info,
                 };
-                let src = source(str_of(entry, "url"), entry.get("lineNumber").and_then(Value::as_i64));
-                self.add(level, str_of(entry, "text"), &src, Vec::new());
+                let src = place_of(entry);
+                self.add(level, str_of(entry, "text"), src, Vec::new());
             }
             _ => {}
         }
@@ -357,18 +447,19 @@ mod tests {
     fn what_a_page_says() {
         use super::*;
         adw::init().unwrap();
-        let console = Console::new(Rc::new(DevTools::without_page()));
+        let console = Console::new(Page::new(DevTools::without_page()));
+        let page = console.page.session.clone();
         let has = |text: &str| crate::test_widgets::has(&console.list, text);
         for level in ["error", "warning", "verbose", "info"] {
             let entry = json!({"level": level, "text": format!("log {level}"), "url": "https://a.example/x.js", "lineNumber": 1});
-            console.on_event("Log.entryAdded", &json!({"entry": entry}));
+            console.on_event(&page, "Log.entryAdded", &json!({"entry": entry}));
             assert!(has(&format!("log {level}")));
         }
-        console.on_event("Log.entryAdded", &json!({}));
-        console.on_event("Runtime.exceptionThrown", &json!({}));
-        console.on_event("Runtime.exceptionThrown", &json!({"exceptionDetails": {"text": "Uncaught 5"}}));
+        console.on_event(&page, "Log.entryAdded", &json!({}));
+        console.on_event(&page, "Runtime.exceptionThrown", &json!({}));
+        console.on_event(&page, "Runtime.exceptionThrown", &json!({"exceptionDetails": {"text": "Uncaught 5"}}));
         assert!(has("Uncaught 5"));
-        console.on_event("Page.other", &json!({}));
+        console.on_event(&page, "Page.other", &json!({}));
         // no page: it says why
         let before = console.rows.get();
         console.step_history(true);
@@ -379,11 +470,32 @@ mod tests {
         assert_eq!(console.entry.text(), "1 + 1");
         // the oldest go
         for n in 0..MAX_ROWS {
-            console.add(Level::Info, &format!("row {n}"), "", Vec::new());
+            console.add(Level::Info, &format!("row {n}"), NOWHERE, Vec::new());
         }
         assert_eq!(console.rows.get(), MAX_ROWS);
         assert!(!has("log error"));
-        console.on_event("Runtime.consoleAPICalled", &json!({"type": "clear", "args": []}));
+        // where code runs: listed when there is a choice
+        let context = |id: i64, origin: &str, name: &str, main: bool| {
+            json!({"context": {"id": id, "uniqueId": id.to_string(), "origin": origin, "name": name,
+                               "auxData": {"isDefault": main, "frameId": id.to_string()}}})
+        };
+        console.page.on_event(None, "Runtime.executionContextCreated", &context(1, "https://a.example", "", true));
+        console.show_places();
+        assert!(!console.places.is_visible());
+        for c in [
+            context(2, "https://b.example", "", true),
+            context(3, "chrome-extension://x", "Tool", false),
+            context(4, "", "surf", false),
+        ] {
+            console.page.on_event(None, "Runtime.executionContextCreated", &c);
+        }
+        console.show_places();
+        assert_eq!(*console.place_ids.borrow(), ["", "2", "3"]);
+        console.places.set_selected(2);
+        console.page.on_event(None, "Runtime.executionContextDestroyed", &json!({"executionContextId": 2}));
+        console.show_places();
+        assert_eq!(console.places.selected(), 1);
+        console.on_event(&page, "Runtime.consoleAPICalled", &json!({"type": "clear", "args": []}));
         assert!(has("Console was cleared"));
     }
 }

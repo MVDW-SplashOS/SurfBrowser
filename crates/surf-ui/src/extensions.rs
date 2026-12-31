@@ -192,6 +192,7 @@ pub(crate) fn extension_loaded(path: &Path, error: Option<&str>) {
 
 /// Toolbars, menus, shortcuts and the dialog follow the running set.
 fn running_changed() {
+    crate::devtools::extensions_changed();
     let toolbars: Vec<_> = PIN_LISTENERS.with_borrow(|l| l.clone());
     for f in toolbars {
         f();
