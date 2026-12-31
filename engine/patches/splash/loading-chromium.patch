@@ -1,0 +1,23 @@
+--- a/content/browser/renderer_host/frame_tree_node.cc
++++ b/content/browser/renderer_host/frame_tree_node.cc
+@@ -690,15 +690,11 @@
+   // When loading tree is null, ignore invoking NodeLoadingStateChanged as the
+   // frame tree is already deleted. This can happen when prerendering gets
+   // cancelled and DidStopLoading is called during FrameTree destruction.
+-  if (loading_tree && !loading_tree->IsLoadingIncludingInnerFrameTrees()) {
+-    // If `loading_tree->IsLoadingIncludingInnerFrameTrees()` is now false, this
+-    // was the last FrameTreeNode to be loading, and the FrameTree as a whole
+-    // has now stopped loading. Notify the FrameTree.
+-    // It doesn't matter whether we pass LOADING_UI_REQUESTED or
+-    // LOADING_WITHOUT_UI as the previous_frame_tree_loading_state param,
+-    // because the previous value is only used to detect when the FrameTree's
+-    // overall loading state hasn't changed, and we know that the new state will
+-    // be LoadingState::NONE.
++  // Also when other frames go on (then LOADING_WITHOUT_UI): the main frame may
++  // be the one that stopped, and nothing else says that its loading is over.
++  // It doesn't matter that the previous state may have been LOADING_WITHOUT_UI:
++  // it is only used to detect that the main frame still loads.
++  if (loading_tree) {
+     loading_tree->NodeLoadingStateChanged(*this,
+                                           LoadingState::LOADING_UI_REQUESTED);
+   }

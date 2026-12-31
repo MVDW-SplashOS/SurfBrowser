@@ -1,0 +1,16 @@
+--- a/libcef/browser/browser_contents_delegate.cc
++++ b/libcef/browser/browser_contents_delegate.cc
+@@ -177,7 +177,12 @@
+       source->GetController().GetLastCommittedEntryIndex();
+   const int max_index = source->GetController().GetEntryCount() - 1;
+ 
+-  const bool is_loading = source->IsLoading();
++  // As Chrome's own reload button: only what the main frame loads.
++  // WebContents::IsLoading() counts every frame, and nothing is said when the
++  // last one still loading goes away by being removed while its process winds
++  // it up (RenderFrameHostImpl::ResetLoadingState, pending deletion): the
++  // browser then loaded for good, with nothing left for StopLoad to stop.
++  const bool is_loading = should_show_loading_ui;
+   const bool can_go_back = (current_index > 0);
+   const bool can_go_forward = (current_index < max_index);
+ 

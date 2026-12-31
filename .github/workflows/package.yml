@@ -36,7 +36,7 @@ permissions:
 
 env:
   UBLOCK_VERSION: "1.77.4"
-  CEF_RELEASE: "158.0.7.24"
+  CEF_RELEASE: "158.0.7.25"
   # Pre-releases have full debug information (optimized all the same), so a
   # hang or crash at a user's can be read. For a final release: "false".
   PRERELEASE: "true"
