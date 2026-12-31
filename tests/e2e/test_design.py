@@ -52,7 +52,7 @@ class SameEverywhereTest(SurfTest):
                 surf.gone(title, "dialog")
 
     def test_the_tabs_of_devtools(self):
-        """All of them fit, and the open one says its name."""
+        """All of them can be opened, and only the open one says its name."""
         surf = self.surf
         surf.go(self.web.url("/"))
         surf.keys("F12")
@@ -60,8 +60,9 @@ class SameEverywhereTest(SurfTest):
         for name in names:
             surf.find(name, "page tab").click()
             until(f"{name} open", lambda name=name: surf.find(name, "page tab").has(S.SELECTED))
-            labels = [w for w in surf.all(role="label") if w.showing and w.name in names]
-            self.assertEqual([w.name for w in labels], [name])
+            # (only the tabs' own labels: a panel may have its name in it too)
+            named = [t.name for t in surf.all(role="page tab") if t.name in names and t.all(t.name, "label")]
+            self.assertEqual(named, [name])
         surf.keys("F12")
         surf.gone("Elements", "page tab")
 
