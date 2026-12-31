@@ -174,11 +174,11 @@ class LivePageTest(SurfTest):
         # (their target, the element, is nothing the accessibility bus can
         # give: with the keyboard)
         page.js("scrollTo(0, 9999); 0")
-        # (Delete Element is the last: Up goes there from the top. A scrolled
-        # list tells its rows' places a few pixels off: this one, or the one
-        # above it)
+        # (each but the first, which opens a dialog, and Pause When, the fifth.
+        # A scrolled list tells its rows' places a few pixels off: this one,
+        # or the one above it)
         there = page.js("document.body.children.length")
-        for steps in (1, 2, 3, 4):
+        for steps in (1, 2, 3, 5):
             surf.point(row, 3)
             time.sleep(0.5)
             for _ in range(steps):
