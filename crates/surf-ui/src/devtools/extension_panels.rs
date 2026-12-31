@@ -471,12 +471,12 @@ impl Extensions {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
             .build();
         if let Some(name) = p["name"].as_str().filter(|n| !n.is_empty()) {
-            content.append(&gtk::Label::builder().label(name).xalign(0.0).css_classes(["heading"]).build());
+            content.append(&super::heading(name));
         }
         let scroller = gtk::ScrolledWindow::builder().child(&content).vexpand(true);
         slot.root.append(&scroller.hscrollbar_policy(gtk::PolicyType::Never).build());

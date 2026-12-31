@@ -71,8 +71,6 @@ fn ask(view: &WebView, devices: Vec<CastDevice>) {
     let searching = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
-        .margin_top(18)
-        .margin_bottom(18)
         .valign(gtk::Align::Center)
         .vexpand(true)
         .build();
@@ -89,16 +87,16 @@ fn ask(view: &WebView, devices: Vec<CastDevice>) {
     );
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .margin_top(6)
-        .margin_bottom(18)
-        .margin_start(18)
-        .margin_end(18)
+        .spacing(24)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
         .build();
     let what = adw::ComboRow::builder().title("Show").build();
     let what_box = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
-        .margin_bottom(12)
         .visible(false)
         .build();
     what_box.append(&what);
@@ -112,8 +110,8 @@ fn ask(view: &WebView, devices: Vec<CastDevice>) {
     let dialog = adw::Dialog::builder()
         // (of one size: devices come and go while it is open)
         .title("Cast to a Device")
-        .content_width(380)
-        .content_height(300)
+        .content_width(crate::ui::FORM_WIDTH)
+        .content_height(400)
         .child(&toolbar)
         .build();
     let picker = Rc::new(Picker {

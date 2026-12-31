@@ -88,6 +88,47 @@ pub fn search_entry(placeholder: &str) -> gtk::SearchEntry {
     search
 }
 
+// How large the dialogs are, so that one that opens from the same menu looks
+// like the one before it: a list to look through, a few rows to fill in or
+// read (as high as they need), and a list beside its folders.
+pub(crate) const LIST_DIALOG: (i32, i32) = (640, 600);
+pub(crate) const FORM_WIDTH: i32 = 460;
+pub(crate) const FOLDERS_DIALOG: (i32, i32) = (860, 600);
+
+/// A dialog's list, scrolled, with the edges and the width that
+/// AdwPreferencesPage gives the others.
+pub(crate) fn list_page(content: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    content.set_valign(gtk::Align::Start);
+    let clamp = adw::Clamp::builder()
+        .child(content)
+        .maximum_size(600)
+        .tightening_threshold(400)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build()
+}
+
+/// What a list shows in place of rows when there are none.
+pub(crate) fn empty_page(icon: &str, title: &str, description: &str) -> adw::StatusPage {
+    adw::StatusPage::builder().icon_name(icon).title(title).description(description).vexpand(true).hexpand(true).build()
+}
+
+/// What it shows when a search finds nothing.
+pub(crate) fn nothing_found() -> adw::StatusPage {
+    empty_page("edit-find-symbolic", "No Results Found", "Try a different search")
+}
+
+/// The row of a group that has nothing in it yet.
+pub(crate) fn none_row(text: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder().title(text).css_classes(["dim-label"]).build();
+    // (nothing to do with it: the keys go on to what there is)
+    row.set_focusable(false);
+    row
+}
+
 /// A button at the end of a row in a list.
 pub fn row_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder()
@@ -98,17 +139,34 @@ pub fn row_button(icon: &str, tooltip: &str) -> gtk::Button {
         .build()
 }
 
+// A toolbar popover's width: a few lines, or a list of things.
+pub(crate) const POPOVER: i32 = 300;
+pub(crate) const LIST_POPOVER: i32 = 360;
+
 /// What a popover of the toolbar holds: the same edges and gaps in all.
+/// (12 px from the edge: 8 are the popover's own.)
 pub fn popover_content(width: i32) -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
+        .margin_top(4)
+        .margin_bottom(4)
+        .margin_start(4)
+        .margin_end(4)
         .width_request(width)
         .build()
+}
+
+/// Something to do in a popover, looking like a menu's entry: its words begin
+/// where the popover's others do (6 px in), and all of the line is clicked.
+pub(crate) fn popover_button(label: &str) -> gtk::Button {
+    static STYLED: std::sync::Once = std::sync::Once::new();
+    STYLED.call_once(|| style("button.popover-button { padding: 0 6px; min-height: 32px; font-weight: normal; }"));
+    let button = gtk::Button::builder().label(label).hexpand(true).css_classes(["flat", "popover-button"]).build();
+    if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+        label.set_xalign(0.0);
+    }
+    button
 }
 
 /// A flat icon button for header bars.
@@ -269,4 +327,46 @@ pub fn on_middle_click(widget: &impl IsA<gtk::Widget>, f: impl Fn() + 'static) {
         }
     });
     widget.add_controller(click);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("ui.rs") {
+                found.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+
+    /// Gaps are steps of 6 px (3 between things that belong together), and
+    /// the dialogs of the sizes in this file.
+    #[test]
+    fn everything_is_on_the_grid() {
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 50);
+        let gaps = ["spacing(", "margin_top(", "margin_bottom(", "margin_start(", "margin_end("];
+        let more = ["top_margin(", "bottom_margin(", "left_margin(", "right_margin("];
+        let mut wrong = Vec::new();
+        for (file, text) in &files {
+            for (n, line) in text.lines().enumerate() {
+                let numbers = |name: &str| -> Vec<i32> {
+                    let after = line.split(name).skip(1);
+                    after.filter_map(|rest| rest.split(')').next()?.parse().ok()).collect()
+                };
+                let off = |name: &&str| numbers(name).iter().any(|v| ![0, 3, 6, 12, 18, 24].contains(v));
+                let sized = numbers("content_width(").iter().any(|v| *v > 100);
+                if gaps.iter().chain(&more).any(off) || sized {
+                    wrong.push(format!("{file}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "off the grid:\n{}", wrong.join("\n"));
+    }
 }

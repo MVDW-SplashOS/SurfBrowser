@@ -109,7 +109,7 @@ fn popover(
     let url = view.uri();
     let site = surf_engine::site_of(&url);
     // compact: the site and Report, the tweaks, the permissions, one footer line
-    let content = crate::ui::popover_content(280);
+    let content = crate::ui::popover_content(crate::ui::POPOVER);
     let popover = gtk::Popover::builder().child(&content).build();
     let Some(site) = site else {
         content.append(
@@ -134,8 +134,7 @@ fn popover(
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build(),
     );
-    let report =
-        gtk::Button::builder().label("Report a Broken Site…").halign(gtk::Align::Start).css_classes(["flat"]).build();
+    let report = crate::ui::popover_button("Report a Broken Site…");
     content.append(&header);
 
     let section = |title: &str| {
@@ -151,7 +150,7 @@ fn popover(
     };
     // a line: icon, words, switch (the words toggle it too)
     let line = |icon: Option<&str>, name: &str, active: bool, sensitive: bool| {
-        let row = gtk::Box::builder().spacing(10).margin_start(6).margin_end(6).build();
+        let row = gtk::Box::builder().spacing(12).margin_start(6).margin_end(6).build();
         if let Some(icon) = icon {
             row.append(&gtk::Image::from_icon_name(icon));
         }
@@ -228,12 +227,10 @@ fn popover(
     }
 
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    // what can be done, as in a menu
+    let more = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     if surf_engine::can_clear_data() && crate::clear_data::site_of(&url).is_some() {
-        let clear = gtk::Button::builder()
-            .label("Clear Cookies and Site Data…")
-            .halign(gtk::Align::Start)
-            .css_classes(["flat"])
-            .build();
+        let clear = crate::ui::popover_button("Clear Cookies and Site Data…");
         let (v, weak) = (view.clone(), button.downgrade());
         clear.connect_clicked(move |_| {
             if let Some(button) = weak.upgrade() {
@@ -241,21 +238,16 @@ fn popover(
             }
             crate::clear_data::ask_site(&v);
         });
-        content.append(&clear);
+        more.append(&clear);
     }
-    content.append(&report);
-    let footer = gtk::Box::builder().spacing(6).build();
-    let reset = gtk::Button::builder()
-        .label("Reset Permissions")
-        .sensitive(!(answers.is_empty() && apps.is_empty()))
-        .hexpand(true)
-        .halign(gtk::Align::Start)
-        .css_classes(["flat"])
-        .build();
-    let settings = gtk::Button::builder().label("Settings").css_classes(["flat"]).action_name("win.settings").build();
-    footer.append(&reset);
-    footer.append(&settings);
-    content.append(&footer);
+    let reset = crate::ui::popover_button("Reset Permissions");
+    reset.set_sensitive(!(answers.is_empty() && apps.is_empty()));
+    let settings = crate::ui::popover_button("Settings");
+    settings.set_action_name(Some("win.settings"));
+    for button in [&reset, &report, &settings] {
+        more.append(button);
+    }
+    content.append(&more);
 
     let (v, weak) = (view.clone(), button.downgrade());
     reset.connect_clicked(move |_| {

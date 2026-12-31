@@ -231,8 +231,8 @@ pub(super) fn file_factory() -> gtk::SignalListItemFactory {
 }
 
 fn section(title: &str, child: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-    section.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading"]).build());
+    let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    section.append(&super::heading(title));
     section.append(child);
     section
 }
@@ -314,16 +314,13 @@ impl Sources {
                 }
             },
         );
-        let empty = gtk::Label::builder()
-            .label("The page has no scripts or style sheets")
-            .css_classes(["dim-label"])
-            .can_target(false)
-            .build();
+        let empty = super::nothing("The page has no scripts or style sheets");
         let overlay = gtk::Overlay::builder().child(&code.root).vexpand(true).build();
         overlay.add_overlay(&empty);
 
         let status = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["heading", "warning"]).build();
-        let list = || gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["card"]).build();
+        let list =
+            || gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["boxed-list"]).build();
         let calls = list();
         let scopes = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let paused_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).visible(false).build();
@@ -332,23 +329,16 @@ impl Sources {
         paused_box.append(&section("Variables", &scopes));
         let breakpoint_list = list();
         breakpoint_list.set_selection_mode(gtk::SelectionMode::None);
-        breakpoint_list.set_placeholder(Some(
-            &gtk::Label::builder()
-                .label("Click a line's number to pause there, right-click it for a condition")
-                .wrap(true)
-                .justify(gtk::Justification::Center)
-                .margin_top(6)
-                .margin_bottom(6)
-                .css_classes(["dim-label"])
-                .build(),
-        ));
+        breakpoint_list.set_placeholder(Some(&super::no_rows(
+            "Click a line’s number to pause there, right-click it for a condition",
+        )));
         let state = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .margin_bottom(8)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
             .build();
         state.append(&paused_box);
         state.append(&section("Breakpoints", &breakpoint_list));
@@ -741,7 +731,7 @@ impl Sources {
         super::empty(&self.change_list);
         self.changes.set_visible(self.edits.any());
         for url in self.edits.urls() {
-            let row = gtk::Box::builder().spacing(6).margin_start(8).margin_end(2).build();
+            let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(3).build();
             let label = line_label(&network::name_of(&url));
             label.set_tooltip_text(Some(&url));
             label.set_hexpand(true);
@@ -1194,7 +1184,7 @@ impl Sources {
         self.mark_breakpoints();
         super::empty(&self.breakpoint_list);
         for b in self.breakpoints.borrow().iter() {
-            let row = gtk::Box::builder().spacing(6).margin_start(8).margin_end(2).build();
+            let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(3).build();
             let what = match b.kind {
                 Mark::Pause => String::new(),
                 Mark::Condition => format!("  when {}", b.expression),
@@ -1389,8 +1379,8 @@ impl Sources {
                 *self.frames.borrow_mut() = frames.clone();
                 for _ in &frames {
                     let label = line_label("");
-                    label.set_margin_start(8);
-                    label.set_margin_end(8);
+                    label.set_margin_start(12);
+                    label.set_margin_end(12);
                     label.set_margin_top(3);
                     label.set_margin_bottom(3);
                     self.calls.append(&gtk::ListBoxRow::builder().child(&label).build());

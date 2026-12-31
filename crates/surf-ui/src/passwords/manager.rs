@@ -24,29 +24,16 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let banner = adw::Banner::builder().button_label("Unlock").build();
     // what it said when the user closed it: not again in this dialog
     let closed: Rc<RefCell<Option<glib::GString>>> = Rc::default();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .valign(gtk::Align::Start)
-        .build();
-    let clamp = adw::Clamp::builder()
-        .maximum_size(640)
-        .child(&list)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    let scroller =
-        gtk::ScrolledWindow::builder().child(&clamp).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
-    let empty = adw::StatusPage::builder()
-        .icon_name("dialog-password-symbolic")
-        .title("No Passwords")
-        .description("Surf offers to save a password when you sign in to a site")
-        .build();
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let empty = ui::empty_page(
+        "dialog-password-symbolic",
+        "No Passwords",
+        "Surf offers to save a password when you sign in to a site",
+    );
     let stack = gtk::Stack::new();
-    stack.add_named(&scroller, Some("list"));
+    stack.add_named(&ui::list_page(&list), Some("list"));
     stack.add_named(&empty, Some("empty"));
+    stack.add_named(&ui::nothing_found(), Some("none"));
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&search));
     let menu = gio::Menu::new();
@@ -67,7 +54,9 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
         c.replace(b.upgrade().map(|b| b.title()));
     }));
     view.set_content(Some(&stack));
-    let dialog = adw::Dialog::builder().title("Passwords").content_width(680).content_height(600).child(&view).build();
+    let (width, height) = ui::LIST_DIALOG;
+    let dialog =
+        adw::Dialog::builder().title("Passwords").content_width(width).content_height(height).child(&view).build();
 
     let fill = {
         let (list, search, stack, banner) = (list.downgrade(), search.clone(), stack.downgrade(), banner.downgrade());
@@ -84,7 +73,11 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
             for entry in found {
                 list.append(&row(entry));
             }
-            stack.set_visible_child_name(if list.first_child().is_some() { "list" } else { "empty" });
+            stack.set_visible_child_name(match (list.first_child().is_some(), query.is_empty()) {
+                (true, _) => "list",
+                (false, true) => "empty",
+                (false, false) => "none",
+            });
             banner.set_title(if loaded.locked {
                 "Your keyring is locked"
             } else {

@@ -115,15 +115,9 @@ impl Animations {
         bar.append(&speed);
         bar.append(&clear);
         let list = gtk::ListBox::new();
-        let none = gtk::Label::builder()
-            .label("What moves in the page shows here when it starts.\nReload the page to see what starts with it.")
-            .wrap(true)
-            .justify(gtk::Justification::Center)
-            .margin_top(24)
-            .margin_start(12)
-            .margin_end(12)
-            .css_classes(["dim-label"])
-            .build();
+        let none = super::nothing(
+            "What moves in the page shows here when it starts.\nReload the page to see what starts with it.",
+        );
         list.set_placeholder(Some(&none));
         let details = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).visible(false).build();
         details.set_margin_start(12);
@@ -213,8 +207,8 @@ impl Animations {
             return;
         }
         let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(12).margin_end(12).build();
-        row.set_margin_top(4);
-        row.set_margin_bottom(4);
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
         row.append(&super::code::line(&animation.title()));
         let timing = super::code::line(&animation.timing());
         timing.set_css_classes(&["caption", "dim-label"]);

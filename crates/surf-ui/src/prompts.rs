@@ -372,7 +372,7 @@ fn present_client_certificate(view: &WebView, request: ClientCertificateRequest)
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .max_content_height(280)
+        .max_content_height(300)
         .child(&list)
         .build();
     alert.set_extra_child(Some(&scrolled));

@@ -144,19 +144,19 @@ fn lines(prefs: &Prefs, s: &Value, key: String, title: &str, subtitle: &str) -> 
     let view = gtk::TextView::builder()
         .monospace(s["monospace"].as_bool().unwrap_or(false))
         .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(8)
-        .bottom_margin(8)
-        .left_margin(8)
-        .right_margin(8)
+        .top_margin(12)
+        .bottom_margin(12)
+        .left_margin(12)
+        .right_margin(12)
         .build();
     view.buffer().set_text(prefs.get(&key).as_str().unwrap_or_default());
     let scroller = gtk::ScrolledWindow::builder()
         .child(&view)
-        .min_content_height(140)
+        .min_content_height(144)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .css_classes(["card"])
         .build();
-    let header = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+    let header = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).build();
     header.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading"]).build());
     for text in [subtitle, s["placeholder"].as_str().unwrap_or_default()] {
         if !text.is_empty() {
@@ -167,7 +167,7 @@ fn lines(prefs: &Prefs, s: &Value, key: String, title: &str, subtitle: &str) -> 
     }
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
+        .spacing(12)
         .margin_top(12)
         .margin_bottom(12)
         .margin_start(12)

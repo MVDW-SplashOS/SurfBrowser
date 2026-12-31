@@ -2,7 +2,7 @@
 
 import time
 
-from surf import SurfTest, until
+from surf import S, SurfTest, until
 
 PAGES = {"/": "<title>Page</title>words", "/two": "<title>Two</title>two"}
 
@@ -32,6 +32,38 @@ class SameEverywhereTest(SurfTest):
                 time.sleep(0.5)
                 surf.keys("Esc")
                 surf.gone(title, "dialog")
+
+    def test_a_search_that_finds_nothing(self):
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        for action, title in (
+            ("win.history", "History"),
+            ("win.bookmarks", "Bookmarks"),
+            ("win.passwords", "Passwords"),
+            ("win.search-tabs", "Search Tabs"),
+        ):
+            with self.subTest(title):
+                surf.do(action)
+                surf.find(title, "dialog")
+                time.sleep(0.5)
+                surf.type("qqqq")
+                until("the empty list", lambda: [w for w in surf.all("No Results Found") if w.showing])
+                surf.keys("Esc")
+                surf.gone(title, "dialog")
+
+    def test_the_tabs_of_devtools(self):
+        """All of them fit, and the open one says its name."""
+        surf = self.surf
+        surf.go(self.web.url("/"))
+        surf.keys("F12")
+        names = ("Elements", "Console", "Network", "Sources", "Performance", "Memory", "Application", "Device", "Animations", "Coverage", "Audit")  # fmt: skip
+        for name in names:
+            surf.find(name, "page tab").click()
+            until(f"{name} open", lambda name=name: surf.find(name, "page tab").has(S.SELECTED))
+            labels = [w for w in surf.all(role="label") if w.showing and w.name in names]
+            self.assertEqual([w.name for w in labels], [name])
+        surf.keys("F12")
+        surf.gone("Elements", "page tab")
 
     def test_escape_in_the_address_bar(self):
         surf = self.surf

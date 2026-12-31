@@ -411,7 +411,7 @@ fn content(view: &WebView) -> gtk::Widget {
     let buttons = gtk::Box::builder().spacing(6).homogeneous(true).build();
     buttons.append(&original);
     buttons.append(&go);
-    let all = crate::ui::popover_content(320);
+    let all = crate::ui::popover_content(crate::ui::LIST_POPOVER);
     for w in [list.upcast_ref::<gtk::Widget>(), status.upcast_ref(), bar.upcast_ref(), buttons.upcast_ref()] {
         all.append(w);
     }

@@ -167,10 +167,6 @@ pub(crate) struct Audit {
     pub phone: RefCell<Option<Box<dyn Fn() -> bool>>>,
 }
 
-fn heading(text: &str) -> gtk::Label {
-    gtk::Label::builder().label(text).xalign(0.0).css_classes(["heading"]).build()
-}
-
 fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
     let label = gtk::Label::builder().label(text).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar);
     label.css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>()).build()
@@ -186,12 +182,9 @@ impl Audit {
             &["dim-label"],
         );
         let result = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).visible(false).build();
-        let issues = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build();
-        let none = wrapped("Chromium has found nothing wrong", &["dim-label"]);
-        none.set_margin_top(6);
-        none.set_margin_bottom(6);
-        none.set_margin_start(8);
-        issues.set_placeholder(Some(&none));
+        let issues =
+            gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        issues.set_placeholder(Some(&super::no_rows("Chromium has found nothing wrong")));
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
@@ -203,7 +196,7 @@ impl Audit {
         content.append(&run);
         content.append(&status);
         content.append(&result);
-        content.append(&heading("Issues"));
+        content.append(&super::heading("Issues"));
         content.append(&issues);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let scroller = gtk::ScrolledWindow::builder().child(&content).vexpand(true);
@@ -294,8 +287,8 @@ impl Audit {
             self.result.remove(&c);
         }
         let phone = self.phone.borrow().as_ref().is_some_and(|p| p());
-        self.status.set_label(if phone { "Judged as a phone's page." } else { "Judged as a computer's page." });
-        let grid = gtk::Grid::builder().column_spacing(12).row_spacing(8).column_homogeneous(true).build();
+        self.status.set_label(if phone { "Judged as a phone’s page." } else { "Judged as a computer’s page." });
+        let grid = gtk::Grid::builder().column_spacing(12).row_spacing(12).column_homogeneous(true).build();
         for (i, (group, score)) in GROUPS.iter().zip(scores(result, phone)).enumerate() {
             let cell = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             cell.append(&wrapped(group, &["caption", "dim-label"]));
@@ -313,8 +306,9 @@ impl Audit {
         }
         self.result.append(&grid);
         for group in GROUPS {
-            self.result.append(&heading(group));
-            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build();
+            self.result.append(&super::heading(group));
+            let list =
+                gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
             let add =
                 |child: &gtk::Widget| list.append(&gtk::ListBoxRow::builder().child(child).activatable(false).build());
             if group == GROUPS[0] {
@@ -342,7 +336,7 @@ impl Audit {
     fn wrong(self: &Rc<Self>, check: &Value) -> gtk::Expander {
         let found = check["found"].as_array().cloned().unwrap_or_default();
         let title = format!("{} ({})", check["title"].as_str().unwrap_or(""), found.len());
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_start(24).build();
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).margin_start(24).build();
         content.set_margin_bottom(6);
         content.append(&wrapped(check["why"].as_str().unwrap_or(""), &["dim-label"]));
         for one in found {
@@ -369,7 +363,7 @@ impl Audit {
             content.append(&button);
         }
         let expander = gtk::Expander::builder().label_widget(&row(false, &title)).child(&content).build();
-        expander.set_margin_start(8);
+        expander.set_margin_start(12);
         expander
     }
 
@@ -390,9 +384,9 @@ impl Audit {
             return;
         }
         let (title, address) = issue(&p["issue"]);
-        let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(8).margin_end(8).build();
-        row.set_margin_top(4);
-        row.set_margin_bottom(4);
+        let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(12).margin_end(12).build();
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
         row.append(&wrapped(&title, &[]));
         if !address.is_empty() {
             let label = super::code::line(&address);
@@ -419,7 +413,7 @@ impl Audit {
 
 /// Well or not, and what.
 fn row(good: bool, text: &str) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(4).margin_bottom(4).build();
+    let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(6).margin_bottom(6).build();
     let (icon, class, says) = if good {
         ("object-select-symbolic", "success", "Good")
     } else {
@@ -479,7 +473,7 @@ mod tests {
         for expander in crate::test_widgets::all::<gtk::Expander>(&audit.root) {
             expander.set_expanded(true);
         }
-        for text in ["75", "Check 1 (1)", "2 : 1  #a", "934 ms", "Judged as a computer's page."] {
+        for text in ["75", "Check 1 (1)", "2 : 1  #a", "934 ms", "Judged as a computer’s page."] {
             assert!(crate::test_widgets::has(&audit.root, text), "{text}");
         }
         let added =

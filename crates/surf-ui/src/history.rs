@@ -14,7 +14,7 @@ use gtk::glib;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use crate::{db, favicons};
+use crate::{db, favicons, ui};
 
 /// Kept at most; the oldest go.
 const LIMIT: usize = 20_000;
@@ -432,33 +432,14 @@ const SHOWN: usize = 500;
 /// loads an address.
 pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let history = store();
-    let search = crate::ui::search_entry("Search History");
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let empty = adw::StatusPage::builder()
-        .icon_name("document-open-recent-symbolic")
-        .title("No History")
-        .description("Pages you visit are listed here")
-        .vexpand(true)
-        .build();
-    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-    content.append(&list);
-    let scroller = gtk::ScrolledWindow::builder()
-        .child(
-            &adw::Clamp::builder()
-                .child(&content)
-                .maximum_size(720)
-                .margin_top(12)
-                .margin_bottom(12)
-                .margin_start(12)
-                .margin_end(12)
-                .build(),
-        )
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
+    let search = ui::search_entry("Search History");
+    // a group of rows for each day
+    let days = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
+    let empty = ui::empty_page("document-open-recent-symbolic", "No History", "Pages you visit are listed here");
     let stack = gtk::Stack::new();
-    stack.add_named(&scroller, Some("list"));
+    stack.add_named(&ui::list_page(&days), Some("list"));
     stack.add_named(&empty, Some("empty"));
+    stack.add_named(&ui::nothing_found(), Some("none"));
 
     let clear = gtk::Button::builder().label("Clear History…").build();
     let header = adw::HeaderBar::new();
@@ -467,13 +448,15 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     view.set_content(Some(&stack));
-    let dialog = adw::Dialog::builder().title("History").content_width(760).content_height(640).child(&view).build();
+    let (width, height) = ui::LIST_DIALOG;
+    let dialog =
+        adw::Dialog::builder().title("History").content_width(width).content_height(height).child(&view).build();
 
     let fill: Rc<dyn Fn()> = {
-        let (list, search, stack, dialog) = (list.clone(), search.clone(), stack.clone(), dialog.downgrade());
+        let (days, search, stack, dialog) = (days.clone(), search.clone(), stack.clone(), dialog.downgrade());
         Rc::new(move || {
-            while let Some(c) = list.first_child() {
-                list.remove(&c);
+            while let Some(c) = days.first_child() {
+                days.remove(&c);
             }
             let query = search.text().to_string();
             let entries = if query.trim().is_empty() {
@@ -483,8 +466,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
                 e.sort_by_key(|e| std::cmp::Reverse(e.last));
                 e
             };
-            stack.set_visible_child_name(if entries.is_empty() { "empty" } else { "list" });
+            stack.set_visible_child_name(match (entries.is_empty(), query.trim().is_empty()) {
+                (false, _) => "list",
+                (true, true) => "empty",
+                (true, false) => "none",
+            });
             let mut day = String::new();
+            let mut group = adw::PreferencesGroup::new();
             for e in entries {
                 let when = glib::DateTime::from_unix_local(e.last).ok();
                 let this_day = when.as_ref().map(day_label).unwrap_or_default();
@@ -496,26 +484,14 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
                     .activatable(true)
                     .build();
                 if this_day != day {
-                    // a day's header goes on its first row
-                    day = this_day.clone();
-                    let label = gtk::Label::builder().label(&this_day).xalign(0.0).css_classes(["heading"]).build();
-                    let header_row =
-                        gtk::ListBoxRow::builder().child(&label).activatable(false).selectable(false).build();
-                    label.set_margin_top(12);
-                    label.set_margin_bottom(6);
-                    label.set_margin_start(6);
-                    header_row.add_css_class("history-day");
-                    list.append(&header_row);
+                    group = adw::PreferencesGroup::builder().title(&this_day).build();
+                    days.append(&group);
+                    day = this_day;
                 }
                 row.add_prefix(&favicons::image(&e.url));
                 let time = when.and_then(|w| w.format("%H:%M").ok()).map(|t| t.to_string()).unwrap_or_default();
                 row.add_suffix(&gtk::Label::builder().label(&time).css_classes(["dim-label", "numeric"]).build());
-                let remove = gtk::Button::builder()
-                    .icon_name("user-trash-symbolic")
-                    .tooltip_text("Remove from History")
-                    .valign(gtk::Align::Center)
-                    .css_classes(["flat"])
-                    .build();
+                let remove = ui::row_button("user-trash-symbolic", "Remove from History");
                 let url = e.url.clone();
                 remove.connect_clicked(move |_| store().remove(&url));
                 row.add_suffix(&remove);
@@ -526,16 +502,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>, open: Rc<dyn Fn(&str)>) {
                         d.close();
                     }
                 });
-                list.append(&row);
+                group.add(&row);
             }
         })
     };
     fill();
     let f = fill.clone();
     search.connect_search_changed(move |_| f());
-    // a list of rows with day headers: no boxed look for headers
-    list.remove_css_class("boxed-list");
-    list.add_css_class("navigation-sidebar");
     let f = Rc::downgrade(&fill);
     // (the dialog keeps the closure; once it is gone this does nothing)
     store().connect_changed(move || {

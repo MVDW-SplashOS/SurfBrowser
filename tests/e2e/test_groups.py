@@ -202,7 +202,7 @@ class TabSearchTest(Tabs):
     def test_nothing(self):
         surf = self.surf
         self.search("no such tab")
-        surf.containing("No Tabs Found")
+        surf.containing("No Results Found")
         surf.keys("Enter")
         surf.close("Search Tabs")
 

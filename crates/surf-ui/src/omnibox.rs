@@ -484,7 +484,7 @@ impl Inner {
 }
 
 fn row(s: &Suggestion, first: bool, engine: &str) -> gtk::ListBoxRow {
-    let line = gtk::Box::builder().spacing(10).margin_top(2).margin_bottom(2).build();
+    let line = gtk::Box::builder().spacing(12).margin_top(3).margin_bottom(3).build();
     let (icon, title, detail) = match s {
         Suggestion::Go { url, title, starred } => {
             let icon = if *starred {

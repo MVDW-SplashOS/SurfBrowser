@@ -330,11 +330,11 @@ impl Elements {
 
         let rules = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .margin_bottom(8)
+            .spacing(12)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
             .build();
         let computed = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         let computed_filter =
@@ -358,8 +358,8 @@ impl Elements {
         let switcher = gtk::StackSwitcher::builder()
             .stack(&stack)
             .halign(gtk::Align::Center)
-            .margin_top(4)
-            .margin_bottom(4)
+            .margin_top(6)
+            .margin_bottom(6)
             .css_classes(["devtools-side"])
             .build();
         let styles = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -368,7 +368,7 @@ impl Elements {
         let states: Vec<gtk::CheckButton> =
             STATES.iter().map(|s| gtk::CheckButton::builder().label(format!(":{s}")).build()).collect();
         let states_box = crate::ui::popover_content(-1);
-        states_box.set_spacing(2);
+        states_box.set_spacing(3);
         states.iter().for_each(|b| states_box.append(b));
         let states_button = gtk::MenuButton::builder()
             .label(":hov")
@@ -662,17 +662,17 @@ impl Elements {
         let text = gtk::TextView::builder()
             .monospace(true)
             .wrap_mode(gtk::WrapMode::WordChar)
-            .left_margin(8)
-            .right_margin(8)
-            .top_margin(8)
-            .bottom_margin(8)
+            .left_margin(12)
+            .right_margin(12)
+            .top_margin(12)
+            .bottom_margin(12)
             .build();
         text.update_property(&[gtk::accessible::Property::Label("HTML")]);
         text.buffer().set_text(html);
         let scroller =
             gtk::ScrolledWindow::builder().child(&text).min_content_height(300).css_classes(["card"]).build();
         let dialog = adw::AlertDialog::builder().heading("Edit as HTML").extra_child(&scroller).build();
-        dialog.set_content_width(640);
+        dialog.set_content_width(crate::ui::LIST_DIALOG.0);
         dialog.add_responses(&[("cancel", "_Cancel"), ("apply", "_Apply")]);
         dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
         dialog.set_close_response("cancel");
@@ -1268,7 +1268,7 @@ impl Elements {
         let editable = rule.style.get("styleSheetId").is_some() && rule.style.get("range").is_some();
         let block = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
+            .spacing(3)
             .css_classes(["card", "devtools-rule"])
             .build();
         if !rule.media.is_empty() {
@@ -1276,15 +1276,15 @@ impl Elements {
                 &gtk::Label::builder()
                     .label(&rule.media)
                     .xalign(0.0)
-                    .margin_start(8)
-                    .margin_end(8)
+                    .margin_start(12)
+                    .margin_end(12)
                     .margin_top(6)
                     .wrap(true)
                     .css_classes(["monospace", "caption", "dim-label"])
                     .build(),
             );
         }
-        let head = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(6).build();
+        let head = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_top(6).build();
         head.append(
             &gtk::Label::builder()
                 .label(format!("{} {{", rule.selector))
@@ -1328,7 +1328,7 @@ impl Elements {
             if !is(p, "disabled") && !holds(p) {
                 label.set_tooltip_text(Some("Unknown property or value"));
             }
-            let row = gtk::Box::builder().spacing(4).margin_start(8).margin_end(8).build();
+            let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).build();
             if !(editable && p.get("range").is_some()) {
                 row.set_margin_start(24);
                 label.set_selectable(true);
@@ -1364,7 +1364,7 @@ impl Elements {
             row.append(&button);
             block.append(&row);
         }
-        let foot = gtk::Box::builder().spacing(4).margin_start(8).margin_end(8).margin_bottom(6).build();
+        let foot = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_bottom(6).build();
         foot.append(&gtk::Label::builder().label("}").css_classes(["monospace", "heading"]).build());
         if editable {
             let add = gtk::Button::builder()
@@ -1447,7 +1447,7 @@ impl Elements {
         rules.extend(self.rules_in(r.get("matchedCSSRules")));
         self.append_rules(None, &rules, |_| true);
         let heading = |text: &str| {
-            gtk::Label::builder().label(text).xalign(0.0).margin_top(4).css_classes(["heading", "dim-label"]).build()
+            gtk::Label::builder().label(text).xalign(0.0).margin_top(6).css_classes(["heading", "dim-label"]).build()
         };
         for pseudo in r.get("pseudoElements").and_then(Value::as_array).into_iter().flatten() {
             let mut rules = self.rules_in(pseudo.get("matches"));
@@ -1511,7 +1511,7 @@ impl Elements {
         props.sort();
         for (name, value) in props {
             let row =
-                gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(1).margin_bottom(1).build();
+                gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(3).margin_bottom(3).build();
             row.append(
                 &gtk::Label::builder()
                     .label(&name)

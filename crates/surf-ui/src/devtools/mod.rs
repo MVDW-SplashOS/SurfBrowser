@@ -26,6 +26,7 @@ mod source_map;
 mod sources;
 mod storage;
 mod styles;
+mod tabs;
 mod timeline;
 mod trace;
 
@@ -130,9 +131,10 @@ fn style() {
              .devtools-network row { min-height: 0; padding: 0; } .devtools-network .error { color: @error_color; }
              .devtools-prompt { border-radius: 0; box-shadow: none; }
              .devtools-rule { padding: 0; }
-             .devtools-declaration { min-height: 0; min-width: 0; padding: 0 4px; font-weight: normal; }
+             .devtools-declaration { min-height: 0; min-width: 0; padding: 0 3px; font-weight: normal; }
              .devtools-rule check { min-width: 10px; min-height: 10px; padding: 1px; -gtk-icon-size: 10px; }
-             .devtools-side > button { min-width: 0; padding-left: 10px; padding-right: 10px; }
+             .devtools-side > button { min-width: 0; padding-left: 12px; padding-right: 12px; }
+             .devtools-tab { padding: 0 6px; min-width: 20px; }
              .devtools-code { font-size: 0.9em; }
              .devtools-elements row { min-height: 0; padding-top: 1px; padding-bottom: 1px; }",
         );
@@ -184,13 +186,50 @@ fn text_view(text: &str) -> gtk::TextView {
         .editable(false)
         .monospace(true)
         .wrap_mode(gtk::WrapMode::WordChar)
-        .left_margin(8)
-        .right_margin(8)
+        .left_margin(6)
+        .right_margin(6)
         .top_margin(6)
         .bottom_margin(6)
         .build();
     view.buffer().set_text(&network::broken_up(text));
     view
+}
+
+/// What a part of a panel is about.
+fn heading(text: &str) -> gtk::Label {
+    gtk::Label::builder().label(text).xalign(0.0).css_classes(["heading"]).build()
+}
+
+/// What stands in the middle of an empty part of a panel.
+fn nothing(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .css_classes(["dim-label"])
+        .can_target(false)
+        .build()
+}
+
+/// What a boxed list shows in place of rows.
+fn no_rows(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .css_classes(["dim-label"])
+        .build()
 }
 
 /// Empties a list. (Its `remove_all` takes the text away as well that it
@@ -210,7 +249,7 @@ fn save_file(root: &gtk::Box, name: &str, bytes: Vec<u8>) {
         let Some(path) = file.ok().and_then(|f| f.path()) else { return };
         glib::spawn_future_local(async move {
             if let Ok(Err(e)) = gio::spawn_blocking(move || std::fs::write(path, bytes)).await {
-                let alert = adw::AlertDialog::new(Some("The file was not saved"), Some(&e.to_string()));
+                let alert = adw::AlertDialog::new(Some("Could Not Save the File"), Some(&e.to_string()));
                 alert.add_response("close", "Close");
                 alert.present(parent.as_ref());
             }
@@ -382,19 +421,16 @@ impl Panel {
         }));
         let extensions =
             extension_panels::Extensions::new(view, page.clone(), &stack, &elements, &network, open_source);
-        // (so many: in a row of their own, icons above their names)
-        let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Narrow).build();
-        let header = adw::HeaderBar::builder()
-            .title_widget(&adw::WindowTitle::new("Developer Tools", ""))
-            .show_start_title_buttons(false)
-            .show_end_title_buttons(false)
-            .build();
-        let close_button =
-            gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close DevTools (F12)").build();
-        header.pack_end(&close_button);
+        let tabs = row(&tabs::new(&stack));
+        tabs.set_hexpand(true);
+        let close_button = crate::ui::icon_button("window-close-symbolic", "Close DevTools (F12)");
+        close_button.add_css_class("flat");
+        let header =
+            gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
+        header.append(&tabs);
+        header.append(&close_button);
         let root = adw::ToolbarView::builder().content(&stack).width_request(NARROWEST).build();
         root.add_top_bar(&header);
-        root.add_top_bar(&row(&switcher));
         let d = dock.downgrade();
         close_button.connect_clicked(move |_| {
             if let Some(d) = d.upgrade() {

@@ -129,7 +129,7 @@ impl Coverage {
             .css_classes(["dim-label"])
             .build();
         let filter = gtk::SearchEntry::builder().placeholder_text("Filter").visible(false).build();
-        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build();
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
         list.set_visible(false);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -312,15 +312,15 @@ impl Coverage {
                 network::size_text(file.length as f64)
             );
             let label = gtk::Label::builder().label(text).css_classes(["caption", "numeric", "dim-label"]).build();
-            let top = gtk::Box::builder().spacing(8).build();
+            let top = gtk::Box::builder().spacing(6).build();
             top.append(&name);
             top.append(&label);
             // (how full it is: what is used)
             let bar = gtk::LevelBar::builder().max_value(100.0).value(100.0 - part).build();
             bar.update_property(&[gtk::accessible::Property::Label("Used")]);
-            let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-            content.set_margin_start(8);
-            content.set_margin_end(8);
+            let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).build();
+            content.set_margin_start(12);
+            content.set_margin_end(12);
             content.set_margin_top(6);
             content.set_margin_bottom(6);
             content.append(&top);

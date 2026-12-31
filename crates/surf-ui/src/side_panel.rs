@@ -56,7 +56,7 @@ impl SidePanel {
             .css_classes(["side-panel"])
             .build();
         let header =
-            gtk::Box::builder().spacing(6).margin_start(12).margin_end(6).margin_top(4).margin_bottom(4).build();
+            gtk::Box::builder().spacing(6).margin_start(12).margin_end(6).margin_top(6).margin_bottom(6).build();
         let title = gtk::Label::builder()
             .hexpand(true)
             .xalign(0.0)

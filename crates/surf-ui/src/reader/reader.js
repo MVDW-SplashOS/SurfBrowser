@@ -92,12 +92,14 @@ function surfReaderView(dark) {
     blockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid var(--line); color: var(--dim); }
     table { border-collapse: collapse; } td, th { border: 1px solid var(--line); padding: .3em .5em; }
     .surf-reader-bar { position: sticky; top: 0; display: flex; gap: 6px; align-items: center;
-      padding: 8px 12px; background: var(--bg); border-bottom: 1px solid var(--line);
+      padding: 6px 12px; background: var(--bg); border-bottom: 1px solid var(--line);
       font: 14px sans-serif; z-index: 1; }
     .surf-reader-bar .gap { flex: 1; }
-    .surf-reader-bar button { font: 600 14px sans-serif; color: var(--fg); background: transparent;
-      border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-    .surf-reader-bar .theme { width: 26px; height: 26px; border-radius: 50%; padding: 0; }
+    .surf-reader-bar button { font: 700 14px sans-serif; color: var(--fg); height: 34px; box-sizing: border-box;
+      background: color-mix(in srgb, currentColor 10%, transparent); border: 0; border-radius: 9px;
+      padding: 6px 12px; cursor: pointer; }
+    .surf-reader-bar button:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
+    .surf-reader-bar .theme { width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; padding: 0; }
     .surf-reader-bar .theme.light { background: #fff; }
     .surf-reader-bar .theme.sepia { background: #f4ecd8; }
     .surf-reader-bar .theme.dark { background: #1e1e1e; }

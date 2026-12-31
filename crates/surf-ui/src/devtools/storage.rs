@@ -188,7 +188,7 @@ fn factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let row = gtk::Box::builder().spacing(8).homogeneous(true).margin_start(8).margin_end(8).build();
+        let row = gtk::Box::builder().spacing(6).homogeneous(true).margin_start(6).margin_end(6).build();
         let (key, value) = (super::code::line(""), super::code::line(""));
         value.add_css_class("dim-label");
         row.append(&key);
@@ -253,7 +253,7 @@ impl Storage {
         selection.set_selected(gtk::INVALID_LIST_POSITION);
         let view =
             gtk::ListView::builder().model(&selection).factory(&factory()).css_classes(["devtools-network"]).build();
-        let empty = gtk::Label::builder().wrap(true).css_classes(["dim-label"]).can_target(false).build();
+        let empty = super::nothing("");
         let overlay = gtk::Overlay::builder()
             .child(&gtk::ScrolledWindow::builder().child(&view).hscrollbar_policy(gtk::PolicyType::Never).build())
             .vexpand(true)
@@ -276,7 +276,7 @@ impl Storage {
         let usage = gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["caption", "dim-label"]).build();
         let clear_site = gtk::Button::builder().label("Clear Site Data…").css_classes(["flat"]).build();
         let footer =
-            gtk::Box::builder().spacing(6).margin_start(8).margin_end(6).margin_top(2).margin_bottom(2).build();
+            gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
         footer.append(&usage);
         footer.append(&clear_site);
 
@@ -657,8 +657,8 @@ impl Storage {
         self.edit.set_visible(self.add.is_sensitive());
         if let Some(object) = &entry.object {
             let value = remote::widget(&self.place_session(), None, object, true);
-            value.set_margin_start(8);
-            value.set_margin_end(8);
+            value.set_margin_start(12);
+            value.set_margin_end(12);
             self.detail.append(&gtk::ScrolledWindow::builder().child(&value).vexpand(true).build());
             return;
         }
@@ -809,7 +809,7 @@ impl Storage {
         }
         let heading = if entry.is_some() { "Edit Entry" } else { "Add Entry" };
         let dialog = adw::AlertDialog::builder().heading(heading).extra_child(&rows).prefer_wide_layout(true).build();
-        dialog.set_content_width(440);
+        dialog.set_content_width(crate::ui::FORM_WIDTH);
         dialog.add_responses(&[("cancel", "_Cancel"), ("save", "_Save")]);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("save"));
