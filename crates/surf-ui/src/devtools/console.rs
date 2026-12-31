@@ -10,6 +10,7 @@ use gtk::{gdk, glib};
 use serde_json::{Value, json};
 use surf_engine::DevTools;
 
+use super::console_selection::Selection;
 use super::page::Page;
 use super::remote;
 
@@ -79,8 +80,7 @@ fn place_of(v: &Value) -> From<'_> {
 
 impl Console {
     pub fn new(page: Rc<Page>) -> Rc<Self> {
-        let list =
-            gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["devtools-console"]).build();
+        let list = gtk::ListBox::builder().css_classes(["devtools-console"]).build();
         let scroller =
             gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
         let entry = gtk::Entry::builder()
@@ -132,8 +132,29 @@ impl Console {
         let weak = Rc::downgrade(&console);
         clear.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.clear();
-                c.page.all().iter().for_each(|s| s.send("Runtime.discardConsoleEntries", json!({})));
+                c.discard();
+            }
+        });
+        let weak = Rc::downgrade(&console);
+        let selection = Selection::new(&console.root, &console.list, &console.scroller, move || {
+            if let Some(c) = weak.upgrade() {
+                c.discard();
+            }
+        });
+        // (as long as the list is there)
+        let selection = Cell::new(Some(selection));
+        console.list.connect_destroy(move |_| drop(selection.take()));
+        // at its end the list stays there when more comes (its height changes
+        // later than its rows do)
+        let adj = console.scroller.vadjustment();
+        let follows = Rc::new(Cell::new(true));
+        let f = follows.clone();
+        adj.connect_value_changed(move |a| f.set(a.value() + a.page_size() >= a.upper() - 8.0));
+        adj.connect_changed(move |a| {
+            if follows.get() {
+                // (now it is being laid out, and would not move)
+                let a = a.clone();
+                glib::idle_add_local_once(move || a.set_value(a.upper()));
             }
         });
         let weak = Rc::downgrade(&console);
@@ -185,6 +206,12 @@ impl Console {
         self.entry.set_position(-1);
     }
 
+    /// Empties it, and the browser's own list of messages.
+    fn discard(&self) {
+        self.clear();
+        self.page.all().iter().for_each(|s| s.send("Runtime.discardConsoleEntries", json!({})));
+    }
+
     pub fn clear(&self) {
         self.list.remove_all();
         self.rows.set(0);
@@ -194,10 +221,6 @@ impl Console {
     /// Adds a row: an icon for its level, the text, its source (a URL and a
     /// line, from 0), and the objects to open.
     fn add(&self, level: Level, text: &str, from: From, objects: Vec<gtk::Widget>) {
-        let at_end = {
-            let adj = self.scroller.vadjustment();
-            adj.value() + adj.page_size() >= adj.upper() - 8.0
-        };
         let row = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(3).margin_bottom(3).build();
         let icon = match level {
             Level::Error => Some("dialog-error-symbolic"),
@@ -269,10 +292,6 @@ impl Console {
                 self.list.remove(&first);
             }
             self.rows.set(self.rows.get() - 1);
-        }
-        if at_end {
-            let adj = self.scroller.vadjustment();
-            glib::idle_add_local_once(move || adj.set_value(adj.upper()));
         }
     }
 
