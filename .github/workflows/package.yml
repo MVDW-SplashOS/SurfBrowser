@@ -37,6 +37,9 @@ permissions:
 env:
   UBLOCK_VERSION: "1.77.4"
   CEF_RELEASE: "158.0.7.24"
+  # Pre-releases have full debug information (optimized all the same), so a
+  # hang or crash at a user's can be read. For a final release: "false".
+  PRERELEASE: "true"
 
 jobs:
   package:
@@ -54,6 +57,12 @@ jobs:
 
       - name: Checkout the sources
         uses: actions/checkout@v4
+
+      - name: Debug information in pre-releases
+        if: env.PRERELEASE == 'true'
+        run: |
+          echo "CARGO_PROFILE_RELEASE_DEBUG=full" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_STRIP=none" >> "$GITHUB_ENV"
 
       - name: Read the package version from Cargo.toml
         id: version
@@ -143,7 +152,7 @@ jobs:
         with:
           tag_name: "v${{ steps.version.outputs.version }}"
           name: "surf_browser ${{ steps.version.outputs.version }}"
-          prerelease: true
+          prerelease: ${{ env.PRERELEASE == 'true' }}
           fail_on_unmatched_files: true
           files: |
             ${{ steps.package.outputs.tarball }}
