@@ -284,13 +284,15 @@ class Widget:
         """The widgets under this one with that name (or whose name `name`
         says yes to) and role."""
         found = []
+        # (what a switch is to the accessibility bus depends on libadwaita)
+        roles = ("check box", "switch") if role == "check box" else (role,)
 
         def look(w):
             try:
                 if showing and not w.showing and w.role not in ("application", "frame", "window"):
                     return
                 fits = name is None or (name(w.name) if callable(name) else w.name == name)
-                if fits and (role is None or w.role == role):
+                if fits and (role is None or w.role in roles):
                     found.append(w)
                 kids = list(w.children())
             except (GLib.Error, RuntimeError):
